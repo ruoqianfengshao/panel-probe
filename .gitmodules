@@ -1,0 +1,6 @@
+[submodule "vendor/monitor-agent"]
+	path = vendor/monitor-agent
+	url = https://github.com/monitor-probe/agent.git
+[submodule "vendor/monitor-server"]
+	path = vendor/monitor-server
+	url = https://github.com/monitor-probe/monitor.git

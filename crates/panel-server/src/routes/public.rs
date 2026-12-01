@@ -1,0 +1,525 @@
+use axum::{
+    body::Body,
+    extract::{ConnectInfo, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{Html, IntoResponse, Response},
+    Json,
+};
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::json;
+use std::net::SocketAddr;
+use tokio_util::io::ReaderStream;
+
+use crate::auth::client_ip;
+use crate::subscription::render::node_to_share_uri;
+use crate::subscription::{
+    build_user_nodes, detect_client_from_ua, generate_user_subscription, is_browser_ua,
+};
+use crate::AppState;
+
+#[derive(Debug, Deserialize)]
+pub struct SubQuery {
+    pub client: Option<String>,
+}
+
+async fn effective_sub_base_url(state: &AppState, headers: &HeaderMap) -> String {
+    if let Ok(Some(val)) = state.db.get_setting("sub_base_url").await {
+        if let Some(s) = val.as_str().filter(|v| !v.trim().is_empty()) {
+            return s.trim_end_matches('/').to_string();
+        }
+    }
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("http");
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost:8080");
+    format!("{proto}://{host}")
+}
+
+/// Public UA-adaptive subscription endpoint (`GET /s/:token`).
+pub async fn subscription_handler(
+    Path(token): Path<String>,
+    Query(query): Query<SubQuery>,
+    headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    State(state): State<AppState>,
+) -> Response {
+    let ip = client_ip(&headers, peer.as_ref());
+    if !state.sub_limiter.allow(ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
+    }
+
+    let Ok(Some(user)) = state.db.get_user_by_sub_token(&token).await else {
+        return (StatusCode::NOT_FOUND, "subscription not found").into_response();
+    };
+
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+
+    // If opened in a regular browser without explicit `?client=...`, serve SPA Portal
+    if query.client.is_none() && is_browser_ua(ua) {
+        return serve_spa_index(&state).await;
+    }
+
+    let now = Utc::now().timestamp();
+    let timed_open_valid = user.sub_open_until.map(|until| until > now).unwrap_or(false);
+    if !user.sub_enabled && !timed_open_valid {
+        return (
+            StatusCode::FORBIDDEN,
+            "subscription pulling is currently locked by administrator",
+        )
+            .into_response();
+    }
+
+    let client = detect_client_from_ua(ua, query.client.as_deref());
+    let base_url = effective_sub_base_url(&state, &headers).await;
+
+    let (body, etag, content_type) =
+        match generate_user_subscription(&state.db, &state.sub_cache, &user, &client, &base_url).await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!("subscription render failed: {e:#}");
+                return (StatusCode::INTERNAL_SERVER_ERROR, "render error").into_response();
+            }
+        };
+
+    // Audit subscription fetch
+    let _ = state
+        .db
+        .append_audit_log(
+            &user.id,
+            "sub_fetch",
+            &client,
+            json!({ "ua": ua }),
+            &ip.to_string(),
+        )
+        .await;
+
+    // ETag conditional response
+    if let Some(inm) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        if inm.trim() == etag {
+            return StatusCode::NOT_MODIFIED.into_response();
+        }
+    }
+
+    let plan_limit = if let Some(pid) = &user.plan_id {
+        state
+            .db
+            .get_plan(pid)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.traffic_limit_bytes)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let total = user.traffic_limit_bytes.unwrap_or(plan_limit).max(0);
+    let expire = user.expires_at.unwrap_or(0);
+    let userinfo = format!(
+        "upload={}; download={}; total={}; expire={}",
+        user.traffic_used_up, user.traffic_used_down, total, expire
+    );
+
+    let mut resp = Response::new(Body::from(body));
+    *resp.status_mut() = StatusCode::OK;
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    if let Ok(ev) = HeaderValue::from_str(&etag) {
+        h.insert(header::ETAG, ev);
+    }
+    if let Ok(ui) = HeaderValue::from_str(&userinfo) {
+        h.insert("subscription-userinfo", ui);
+    }
+    h.insert(
+        "profile-update-interval",
+        HeaderValue::from_static("12"),
+    );
+    resp
+}
+
+/// Public friend self-service portal JSON (`GET /api/portal/:token`).
+pub async fn portal_info_handler(
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    State(state): State<AppState>,
+) -> Response {
+    let ip = client_ip(&headers, peer.as_ref());
+    if !state.sub_limiter.allow(ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
+    }
+    let Ok(Some(user)) = state.db.get_user_by_sub_token(&token).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "invalid token" }))).into_response();
+    };
+    let plan = match &user.plan_id {
+        Some(pid) => state.db.get_plan(pid).await.ok().flatten(),
+        None => None,
+    };
+    let effective_limit = user
+        .traffic_limit_bytes
+        .or_else(|| plan.as_ref().map(|p| p.traffic_limit_bytes))
+        .unwrap_or(0);
+    let reset_day = plan.as_ref().and_then(|p| p.reset_day);
+    let now = Utc::now().timestamp();
+    let pull_allowed = user.sub_enabled || user.sub_open_until.map(|u| u > now).unwrap_or(false);
+
+    let nodes_list = build_user_nodes(&state.db, &user)
+        .await
+        .map(|(n, _)| n)
+        .unwrap_or_default();
+    let share_links: Vec<serde_json::Value> = nodes_list
+        .iter()
+        .filter_map(|n| {
+            node_to_share_uri(n).map(|uri| {
+                json!({
+                    "name": n.name,
+                    "protocol": n.protocol,
+                    "uri": uri
+                })
+            })
+        })
+        .collect();
+
+    let base_url = effective_sub_base_url(&state, &headers).await;
+    let sub_url = format!("{base_url}/s/{token}");
+
+    Json(json!({
+        "username": user.username,
+        "status": user.status,
+        "plan_name": plan.map(|p| p.name).unwrap_or_else(|| "Custom".into()),
+        "traffic_used_up": user.traffic_used_up,
+        "traffic_used_down": user.traffic_used_down,
+        "traffic_limit_bytes": effective_limit,
+        "reset_day": reset_day,
+        "expires_at": user.expires_at,
+        "pull_allowed": pull_allowed,
+        "sub_open_until": user.sub_open_until,
+        "sub_url": sub_url,
+        "nodes": share_links
+    }))
+    .into_response()
+}
+
+/// Zero-copy streaming handler for locally cached rule-providers (`GET /rules/:name`).
+pub async fn serve_rule_provider(
+    Path(name): Path<String>,
+    State(state): State<AppState>,
+) -> Response {
+    let clean_name = name.trim_end_matches(".yaml").trim_end_matches(".mrs").trim_end_matches(".srs").trim_end_matches(".list");
+    let Ok(Some(rp)) = state.db.get_rule_provider_by_name(clean_name).await else {
+        return (StatusCode::NOT_FOUND, "rule provider not found").into_response();
+    };
+    if rp.local_file_path.is_empty() {
+        return (StatusCode::NOT_FOUND, "rule provider not cached yet").into_response();
+    }
+    let path = state.config.data_dir.join("rules").join(&rp.local_file_path);
+    let Ok(file) = tokio::fs::File::open(&path).await else {
+        return (StatusCode::NOT_FOUND, "rule file missing").into_response();
+    };
+    let stream = ReaderStream::new(file);
+    let body = Body::from_stream(stream);
+    let ct = match rp.format.as_str() {
+        "yaml" => "text/yaml; charset=utf-8",
+        "text" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    ([(header::CONTENT_TYPE, ct)], body).into_response()
+}
+
+/// Kernel release cache & streaming relay (`GET /assets/kernels/:kernel/:version/:arch`).
+pub async fn relay_kernel_binary(
+    Path((kernel, version, arch)): Path<(String, String, String)>,
+    State(state): State<AppState>,
+) -> Response {
+    if !matches!(kernel.as_str(), "sing-box" | "xray" | "snell") {
+        return (StatusCode::BAD_REQUEST, "unsupported kernel").into_response();
+    }
+    if !matches!(arch.as_str(), "x86_64" | "aarch64" | "amd64" | "arm64") {
+        return (StatusCode::BAD_REQUEST, "unsupported arch").into_response();
+    }
+    let norm_arch = match arch.as_str() {
+        "x86_64" | "amd64" => "amd64",
+        _ => "arm64",
+    };
+    // Sanitize version
+    if !version
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+    {
+        return (StatusCode::BAD_REQUEST, "invalid version").into_response();
+    }
+
+    let cache_name = format!("{kernel}-{version}-linux-{norm_arch}.bin");
+    let cache_path = state.config.data_dir.join("kernels").join(&cache_name);
+    if !cache_path.exists() {
+        let gh_proxy = state
+            .db
+            .get_setting("gh_proxy_url")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(ToOwned::to_owned))
+            .unwrap_or_default();
+        let upstream = kernel_upstream_url(&kernel, &version, norm_arch);
+        let url = if gh_proxy.trim().is_empty() {
+            upstream
+        } else {
+            format!("{}/{upstream}", gh_proxy.trim().trim_end_matches('/'))
+        };
+        if let Err(e) = download_and_extract_kernel(&kernel, &url, &cache_path).await {
+            tracing::warn!("kernel relay failed for {kernel} {version} {norm_arch}: {e:#}");
+            return (
+                StatusCode::BAD_GATEWAY,
+                format!("failed to fetch kernel archive from upstream: {e:#}"),
+            )
+                .into_response();
+        }
+    }
+
+    let Ok(file) = tokio::fs::File::open(&cache_path).await else {
+        return (StatusCode::NOT_FOUND, "kernel cache missing").into_response();
+    };
+    let stream = ReaderStream::new(file);
+    (
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        Body::from_stream(stream),
+    )
+        .into_response()
+}
+
+fn kernel_upstream_url(kernel: &str, version: &str, norm_arch: &str) -> String {
+    let v_clean = version.trim_start_matches('v');
+    match kernel {
+        "sing-box" => format!(
+            "https://github.com/SagerNet/sing-box/releases/download/v{v_clean}/sing-box-{v_clean}-linux-{norm_arch}.tar.gz"
+        ),
+        "xray" => {
+            let xray_arch = if norm_arch == "amd64" { "64" } else { "arm64-v8a" };
+            format!("https://github.com/XTLS/Xray-core/releases/download/v{v_clean}/Xray-linux-{xray_arch}.zip")
+        }
+        "snell" => format!(
+            "https://dl.nssurge.com/snell/snell-server-v{v_clean}-linux-{norm_arch}.zip"
+        ),
+        _ => String::new(),
+    }
+}
+
+async fn download_and_extract_kernel(
+    kernel: &str,
+    url: &str,
+    dest_path: &std::path::Path,
+) -> anyhow::Result<()> {
+    let resp = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()?
+        .get(url)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("upstream HTTP {}", resp.status());
+    }
+    let bytes = resp.bytes().await?;
+    let dest = dest_path.to_path_buf();
+    let kernel_name = kernel.to_string();
+    let is_tar_gz = url.ends_with(".tar.gz");
+
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let tmp = dest.with_extension("tmp");
+        if is_tar_gz {
+            let gz = flate2::read::GzDecoder::new(&bytes[..]);
+            let mut archive = tar::Archive::new(gz);
+            for entry in archive.entries()? {
+                let mut entry = entry?;
+                let path = entry.path()?;
+                if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
+                    if fname == kernel_name || fname == "sing-box" {
+                        let mut out = std::fs::File::create(&tmp)?;
+                        std::io::copy(&mut entry, &mut out)?;
+                        std::fs::rename(&tmp, &dest)?;
+                        return Ok(());
+                    }
+                }
+            }
+            anyhow::bail!("binary not found in tar.gz");
+        } else {
+            // Extract `xray` or `snell-server` binary from .zip archive
+            let cursor = std::io::Cursor::new(&bytes[..]);
+            let mut archive = zip::ZipArchive::new(cursor)?;
+            for i in 0..archive.len() {
+                let mut file = archive.by_index(i)?;
+                let name = file.name().rsplit('/').next().unwrap_or("");
+                if name == kernel_name || name == "xray" || name == "snell-server" {
+                    let mut out = std::fs::File::create(&tmp)?;
+                    std::io::copy(&mut file, &mut out)?;
+                    std::fs::rename(&tmp, &dest)?;
+                    return Ok(());
+                }
+            }
+            anyhow::bail!("binary '{kernel_name}' not found in zip archive");
+        }
+    })
+    .await??;
+    Ok(())
+}
+
+/// Serves prebuilt `node-agent` binaries from `<data_dir>/agent/` or `/app/agent/`.
+pub async fn serve_agent_binary(
+    Path(filename): Path<String>,
+    State(state): State<AppState>,
+) -> Response {
+    if !matches!(
+        filename.as_str(),
+        "node-agent-linux-x86_64" | "node-agent-linux-aarch64"
+    ) {
+        return (StatusCode::NOT_FOUND, "agent binary not found").into_response();
+    }
+    let candidate_data = state.config.data_dir.join("agent").join(&filename);
+    let candidate_app = std::path::Path::new("/app/agent").join(&filename);
+    let path = if candidate_data.exists() {
+        candidate_data
+    } else if candidate_app.exists() {
+        candidate_app
+    } else {
+        return (StatusCode::NOT_FOUND, "agent binary not staged on server").into_response();
+    };
+
+    let Ok(file) = tokio::fs::File::open(&path).await else {
+        return (StatusCode::NOT_FOUND, "cannot open agent binary").into_response();
+    };
+    let stream = ReaderStream::new(file);
+    (
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        Body::from_stream(stream),
+    )
+        .into_response()
+}
+
+/// Proxies `/status` and `/status/*` to the internal `monitor-probe/monitor` server.
+pub async fn proxy_status_page(
+    State(state): State<AppState>,
+    req: axum::extract::Request,
+) -> Response {
+    let Some(monitor_url) = &state.config.monitor_url else {
+        return Html("<h2>Monitor Probe not running</h2><p>Start monitor-probe/monitor and pass --monitor-url to enable the public status page.</p>").into_response();
+    };
+    let path_and_q = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/");
+    let stripped = path_and_q
+        .strip_prefix("/status")
+        .unwrap_or(path_and_q);
+    let target_path = if stripped.is_empty() { "/" } else { stripped };
+    let target_url = format!("{}{}", monitor_url.trim_end_matches('/'), target_path);
+
+    match state.http.get(&target_url).send().await {
+        Ok(up) => {
+            let status = StatusCode::from_u16(up.status().as_u16()).unwrap_or(StatusCode::OK);
+            let ct = up
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .cloned()
+                .unwrap_or_else(|| HeaderValue::from_static("text/html; charset=utf-8"));
+            let ct_str = ct.to_str().unwrap_or("");
+            let bytes = up.bytes().await.unwrap_or_default();
+
+            let body = if ct_str.contains("text/html") || ct_str.contains("javascript") {
+                let text = String::from_utf8_lossy(&bytes)
+                    .replace("\"/assets/", "\"/status/assets/")
+                    .replace("'/assets/", "'/status/assets/")
+                    .replace("\"/api/", "\"/status/api/")
+                    .replace("'/api/", "'/status/api/");
+                Body::from(text)
+            } else {
+                Body::from(bytes)
+            };
+            let mut resp = Response::new(body);
+            *resp.status_mut() = status;
+            resp.headers_mut().insert(header::CONTENT_TYPE, ct);
+            resp
+        }
+        Err(_) => (StatusCode::BAD_GATEWAY, "status backend unreachable").into_response(),
+    }
+}
+
+/// Proxies `/status/api/ws` WebSocket to internal `monitor-probe/monitor` `/api/ws`.
+pub async fn proxy_status_ws(
+    ws: axum::extract::WebSocketUpgrade,
+    State(state): State<AppState>,
+) -> Response {
+    let Some(monitor_url) = state.config.monitor_url.clone() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "monitor-probe not configured").into_response();
+    };
+    ws.on_upgrade(move |client_ws| async move {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as TungMsg;
+        use axum::extract::ws::Message as AxumMsg;
+
+        let upstream = monitor_url
+            .trim_end_matches('/')
+            .replacen("http://", "ws://", 1)
+            .replacen("https://", "wss://", 1)
+            + "/api/ws";
+        let Ok((up_ws, _)) = tokio_tungstenite::connect_async(&upstream).await else {
+            return;
+        };
+        let (mut c_tx, mut c_rx) = client_ws.split();
+        let (mut u_tx, mut u_rx) = up_ws.split();
+        let c2u = async {
+            while let Some(Ok(m)) = c_rx.next().await {
+                let mapped = match m {
+                    AxumMsg::Text(t) => TungMsg::Text(t.to_string().into()),
+                    AxumMsg::Binary(b) => TungMsg::Binary(b),
+                    AxumMsg::Ping(p) => TungMsg::Ping(p),
+                    AxumMsg::Pong(p) => TungMsg::Pong(p),
+                    AxumMsg::Close(_) => break,
+                };
+                if u_tx.send(mapped).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let u2c = async {
+            while let Some(Ok(m)) = u_rx.next().await {
+                let mapped = match m {
+                    TungMsg::Text(t) => AxumMsg::Text(t.to_string().into()),
+                    TungMsg::Binary(b) => AxumMsg::Binary(b),
+                    TungMsg::Ping(p) => AxumMsg::Ping(p),
+                    TungMsg::Pong(p) => AxumMsg::Pong(p),
+                    TungMsg::Close(_) => break,
+                    _ => continue,
+                };
+                if c_tx.send(mapped).await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            _ = c2u => {}
+            _ = u2c => {}
+        }
+    })
+}
+
+pub async fn serve_spa_index(state: &AppState) -> Response {
+    let index_path = state.config.web_dir.join("index.html");
+    match tokio::fs::read_to_string(&index_path).await {
+        Ok(html) => Html(html).into_response(),
+        Err(_) => Html(
+            "<!doctype html><html><body><h3>Panel-Probe Frontend not built yet</h3><p>Run <code>pnpm --dir web build</code>.</p></body></html>",
+        )
+        .into_response(),
+    }
+}

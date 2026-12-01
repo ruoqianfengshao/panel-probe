@@ -1,0 +1,21 @@
+services:
+  panel-probe:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: panel-probe
+    restart: unless-stopped
+    ports:
+      - "8080:8080"   # Public sub / status / agent gateway (put Caddy/Nginx TLS in front)
+      - "127.0.0.1:8081:8081" # Isolated Admin listener (access via SSH tunnel or VPN)
+    environment:
+      PANEL_LISTEN: "0.0.0.0:8080"
+      PANEL_ADMIN_LISTEN: "0.0.0.0:8081"
+      PANEL_MASTER_KEY: "CHANGE_ME_TO_32_BYTE_HEX_OR_RANDOM_PASSPHRASE"
+      PANEL_ADMIN_USER: "admin"
+      PANEL_ADMIN_PASS: "CHANGE_ME_STRONG_PASSWORD"
+    volumes:
+      - panel_data:/data
+
+volumes:
+  panel_data:

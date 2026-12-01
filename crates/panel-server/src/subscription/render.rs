@@ -1,0 +1,571 @@
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::db::models::{RuleProviderRow, SubTemplateRow};
+use super::parser::{sanitize_node_name, ProxyNode};
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ProxyGroupSpec {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub group_type: String, // select | url-test | fallback | load-balance
+    #[serde(default)]
+    pub include_all: bool,
+    #[serde(default)]
+    pub filter_regex: String,
+    #[serde(default)]
+    pub extra_proxies: Vec<String>,
+    /// Optional client-side relay/chain: forces proxies in this group to route via `dialer_proxy`.
+    #[serde(default)]
+    pub dialer_proxy: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub interval: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RenameRule {
+    pub pattern: String,
+    pub replace: String,
+}
+
+pub fn apply_rename_rules(nodes: &mut [ProxyNode], rules: &[RenameRule]) {
+    let compiled: Vec<(Regex, &str)> = rules
+        .iter()
+        .filter_map(|r| Regex::new(&r.pattern).ok().map(|re| (re, r.replace.as_str())))
+        .collect();
+    if compiled.is_empty() {
+        return;
+    }
+    for n in nodes {
+        let mut name = n.name.clone();
+        for (re, rep) in &compiled {
+            name = re.replace_all(&name, *rep).into_owned();
+        }
+        n.name = sanitize_node_name(&name);
+    }
+}
+
+pub fn render_subscription(
+    client: &str,
+    nodes: &[ProxyNode],
+    template: Option<&SubTemplateRow>,
+    rule_providers: &[RuleProviderRow],
+    sub_base_url: &str,
+) -> (String, &'static str) {
+    let mut working = nodes.to_vec();
+    let groups: Vec<ProxyGroupSpec> = template
+        .and_then(|t| serde_json::from_value(t.proxy_groups.clone()).ok())
+        .unwrap_or_else(|| {
+            vec![ProxyGroupSpec {
+                name: "🚀 节点选择".into(),
+                group_type: "select".into(),
+                include_all: true,
+                filter_regex: String::new(),
+                extra_proxies: vec!["DIRECT".into()],
+                dialer_proxy: None,
+                url: None,
+                interval: None,
+            }]
+        });
+
+    if let Some(tpl) = template {
+        if let Ok(rules) = serde_json::from_value::<Vec<RenameRule>>(tpl.rename_rules.clone()) {
+            apply_rename_rules(&mut working, &rules);
+        }
+    }
+
+    // Apply client-side dialer-proxy chaining overrides if any group specifies a chain
+    for g in &groups {
+        if let Some(dp) = g.dialer_proxy.as_ref().filter(|s| !s.trim().is_empty()) {
+            let re = if g.filter_regex.is_empty() {
+                None
+            } else {
+                Regex::new(&g.filter_regex).ok()
+            };
+            for n in &mut working {
+                if n.name != *dp && (re.as_ref().map(|r| r.is_match(&n.name)).unwrap_or(g.include_all)) {
+                    n.dialer_proxy = Some(dp.clone());
+                }
+            }
+        }
+    }
+
+    match client {
+        "mihomo" | "clash" => (
+            render_mihomo_yaml(&working, template, &groups, rule_providers, sub_base_url),
+            "text/yaml; charset=utf-8",
+        ),
+        "sing-box" | "singbox" => (
+            render_singbox_json(&working, template, &groups, rule_providers, sub_base_url),
+            "application/json; charset=utf-8",
+        ),
+        "surge" => (render_surge_ini(&working, &groups), "text/plain; charset=utf-8"),
+        _ => (render_base64_uris(&working), "text/plain; charset=utf-8"),
+    }
+}
+
+fn render_mihomo_yaml(
+    nodes: &[ProxyNode],
+    template: Option<&SubTemplateRow>,
+    groups: &[ProxyGroupSpec],
+    rule_providers: &[RuleProviderRow],
+    sub_base_url: &str,
+) -> String {
+    let mut root: serde_yaml::Mapping = template
+        .and_then(|t| serde_yaml::from_str::<serde_yaml::Mapping>(&t.template_body).ok())
+        .unwrap_or_default();
+
+    let proxy_values: Vec<serde_yaml::Value> = nodes.iter().map(node_to_mihomo_yaml).collect();
+    root.insert(
+        serde_yaml::Value::String("proxies".into()),
+        serde_yaml::Value::Sequence(proxy_values),
+    );
+
+    let mut group_vals = Vec::new();
+    for g in groups {
+        let mut gm = serde_yaml::Mapping::new();
+        gm.insert("name".into(), g.name.clone().into());
+        gm.insert("type".into(), g.group_type.clone().into());
+
+        let re = if g.filter_regex.is_empty() {
+            None
+        } else {
+            Regex::new(&g.filter_regex).ok()
+        };
+        let mut member_names: Vec<serde_yaml::Value> = g
+            .extra_proxies
+            .iter()
+            .map(|s| serde_yaml::Value::String(s.clone()))
+            .collect();
+        for n in nodes {
+            let matched = if let Some(r) = &re {
+                r.is_match(&n.name)
+            } else {
+                g.include_all
+            };
+            if matched {
+                member_names.push(serde_yaml::Value::String(n.name.clone()));
+            }
+        }
+        if member_names.is_empty() {
+            member_names.push(serde_yaml::Value::String("DIRECT".into()));
+        }
+        gm.insert("proxies".into(), serde_yaml::Value::Sequence(member_names));
+        if matches!(g.group_type.as_str(), "url-test" | "fallback" | "load-balance") {
+            gm.insert(
+                "url".into(),
+                g.url
+                    .clone()
+                    .unwrap_or_else(|| "https://www.gstatic.com/generate_204".into())
+                    .into(),
+            );
+            gm.insert("interval".into(), g.interval.unwrap_or(300).into());
+        }
+        group_vals.push(serde_yaml::Value::Mapping(gm));
+    }
+    root.insert(
+        serde_yaml::Value::String("proxy-groups".into()),
+        serde_yaml::Value::Sequence(group_vals),
+    );
+
+    // Inject locally-hosted rule-providers if any
+    if !rule_providers.is_empty() {
+        let mut rp_map = serde_yaml::Mapping::new();
+        let base = sub_base_url.trim_end_matches('/');
+        for rp in rule_providers {
+            let mut item = serde_yaml::Mapping::new();
+            item.insert("type".into(), "http".into());
+            item.insert("behavior".into(), rp.behavior.clone().into());
+            item.insert("format".into(), rp.format.clone().into());
+            let url = if base.is_empty() {
+                format!("/rules/{}", rp.name)
+            } else {
+                format!("{base}/rules/{}", rp.name)
+            };
+            item.insert("url".into(), url.into());
+            item.insert("path".into(), format!("./ruleset/{}.{}", rp.name, rp.format).into());
+            item.insert("interval".into(), 86400.into());
+            rp_map.insert(rp.name.clone().into(), serde_yaml::Value::Mapping(item));
+        }
+        root.insert(
+            serde_yaml::Value::String("rule-providers".into()),
+            serde_yaml::Value::Mapping(rp_map),
+        );
+    }
+
+    serde_yaml::to_string(&serde_yaml::Value::Mapping(root)).unwrap_or_default()
+}
+
+fn node_to_mihomo_yaml(n: &ProxyNode) -> serde_yaml::Value {
+    let mut m = serde_yaml::Mapping::new();
+    m.insert("name".into(), n.name.clone().into());
+    m.insert("server".into(), n.server.clone().into());
+    m.insert("port".into(), (n.port as u64).into());
+    m.insert("udp".into(), true.into());
+
+    match n.protocol.as_str() {
+        "vless" | "vless-reality" => {
+            m.insert("type".into(), "vless".into());
+            m.insert("uuid".into(), n.uuid.clone().into());
+            if !n.flow.is_empty() {
+                m.insert("flow".into(), n.flow.clone().into());
+            }
+            m.insert("tls".into(), n.tls.into());
+            if !n.sni.is_empty() {
+                m.insert("servername".into(), n.sni.clone().into());
+            }
+            if !n.reality_public_key.is_empty() {
+                let mut ro = serde_yaml::Mapping::new();
+                ro.insert("public-key".into(), n.reality_public_key.clone().into());
+                ro.insert("short-id".into(), n.reality_short_id.clone().into());
+                m.insert("reality-opts".into(), serde_yaml::Value::Mapping(ro));
+                m.insert("client-fingerprint".into(), "chrome".into());
+            }
+            if n.network == "ws" && !n.ws_path.is_empty() {
+                m.insert("network".into(), "ws".into());
+                let mut ws = serde_yaml::Mapping::new();
+                ws.insert("path".into(), n.ws_path.clone().into());
+                m.insert("ws-opts".into(), serde_yaml::Value::Mapping(ws));
+            }
+        }
+        "hy2" | "hysteria2" => {
+            m.insert("type".into(), "hysteria2".into());
+            m.insert("password".into(), n.password.clone().into());
+            if !n.sni.is_empty() {
+                m.insert("sni".into(), n.sni.clone().into());
+            }
+            if n.skip_cert_verify {
+                m.insert("skip-cert-verify".into(), true.into());
+            }
+            if !n.obfs_password.is_empty() {
+                m.insert("obfs".into(), "salamander".into());
+                m.insert("obfs-password".into(), n.obfs_password.clone().into());
+            }
+        }
+        "tuic" => {
+            m.insert("type".into(), "tuic".into());
+            m.insert("uuid".into(), n.uuid.clone().into());
+            m.insert("password".into(), n.password.clone().into());
+            if !n.sni.is_empty() {
+                m.insert("sni".into(), n.sni.clone().into());
+            }
+            if n.skip_cert_verify {
+                m.insert("skip-cert-verify".into(), true.into());
+            }
+            m.insert("congestion-controller".into(), "bbr".into());
+        }
+        "ss" | "ss2022" | "shadowsocks" => {
+            m.insert("type".into(), "ss".into());
+            m.insert("cipher".into(), n.method.clone().into());
+            m.insert("password".into(), n.password.clone().into());
+        }
+        "trojan" => {
+            m.insert("type".into(), "trojan".into());
+            m.insert("password".into(), n.password.clone().into());
+            if !n.sni.is_empty() {
+                m.insert("sni".into(), n.sni.clone().into());
+            }
+            if n.skip_cert_verify {
+                m.insert("skip-cert-verify".into(), true.into());
+            }
+        }
+        "anytls" => {
+            m.insert("type".into(), "anytls".into());
+            m.insert("password".into(), n.password.clone().into());
+            if !n.sni.is_empty() {
+                m.insert("sni".into(), n.sni.clone().into());
+            }
+            if n.skip_cert_verify {
+                m.insert("skip-cert-verify".into(), true.into());
+            }
+            m.insert("client-fingerprint".into(), "chrome".into());
+        }
+        "vmess" => {
+            m.insert("type".into(), "vmess".into());
+            m.insert("uuid".into(), n.uuid.clone().into());
+            m.insert("alterId".into(), 0.into());
+            m.insert("cipher".into(), "auto".into());
+            m.insert("tls".into(), n.tls.into());
+            if !n.sni.is_empty() {
+                m.insert("servername".into(), n.sni.clone().into());
+            }
+        }
+        "snell" => {
+            m.insert("type".into(), "snell".into());
+            m.insert("psk".into(), n.password.clone().into());
+            m.insert("version".into(), 4.into());
+        }
+        _ => {}
+    }
+
+    if let Some(dp) = &n.dialer_proxy {
+        m.insert("dialer-proxy".into(), dp.clone().into());
+    }
+    serde_yaml::Value::Mapping(m)
+}
+
+fn render_singbox_json(
+    nodes: &[ProxyNode],
+    template: Option<&SubTemplateRow>,
+    groups: &[ProxyGroupSpec],
+    rule_providers: &[RuleProviderRow],
+    sub_base_url: &str,
+) -> String {
+    let mut root: Value = template
+        .and_then(|t| serde_json::from_str::<Value>(&t.template_body).ok())
+        .unwrap_or_else(|| json!({ "log": { "level": "info" }, "outbounds": [] }));
+
+    let mut outbounds: Vec<Value> = Vec::new();
+    for g in groups {
+        let re = if g.filter_regex.is_empty() {
+            None
+        } else {
+            Regex::new(&g.filter_regex).ok()
+        };
+        let mut members: Vec<String> = g.extra_proxies.clone();
+        for n in nodes {
+            let matched = if let Some(r) = &re {
+                r.is_match(&n.name)
+            } else {
+                g.include_all
+            };
+            if matched {
+                members.push(n.name.clone());
+            }
+        }
+        if members.is_empty() {
+            members.push("DIRECT".into());
+        }
+        let sb_type = if g.group_type == "url-test" { "urltest" } else { "selector" };
+        outbounds.push(json!({
+            "type": sb_type,
+            "tag": g.name,
+            "outbounds": members
+        }));
+    }
+
+    for n in nodes {
+        outbounds.push(node_to_singbox_outbound(n));
+    }
+    outbounds.push(json!({ "type": "direct", "tag": "DIRECT" }));
+    outbounds.push(json!({ "type": "block", "tag": "BLOCK" }));
+
+    root["outbounds"] = Value::Array(outbounds);
+
+    if !rule_providers.is_empty() {
+        let base = sub_base_url.trim_end_matches('/');
+        let rsets: Vec<Value> = rule_providers
+            .iter()
+            .filter(|r| r.format == "srs")
+            .map(|r| {
+                let url = if base.is_empty() {
+                    format!("/rules/{}", r.name)
+                } else {
+                    format!("{base}/rules/{}", r.name)
+                };
+                json!({
+                    "tag": r.name,
+                    "type": "remote",
+                    "format": "binary",
+                    "url": url,
+                    "download_detour": "DIRECT"
+                })
+            })
+            .collect();
+        if !rsets.is_empty() {
+            root["route"]["rule_set"] = Value::Array(rsets);
+        }
+    }
+
+    serde_json::to_string_pretty(&root).unwrap_or_default()
+}
+
+fn node_to_singbox_outbound(n: &ProxyNode) -> Value {
+    let mut ob = match n.protocol.as_str() {
+        "vless" | "vless-reality" => {
+            let mut tls = json!({
+                "enabled": n.tls,
+                "server_name": n.sni,
+                "insecure": n.skip_cert_verify,
+                "utls": { "enabled": true, "fingerprint": "chrome" }
+            });
+            if !n.reality_public_key.is_empty() {
+                tls["reality"] = json!({
+                    "enabled": true,
+                    "public_key": n.reality_public_key,
+                    "short_id": n.reality_short_id
+                });
+            }
+            json!({
+                "type": "vless",
+                "tag": n.name,
+                "server": n.server,
+                "server_port": n.port,
+                "uuid": n.uuid,
+                "flow": n.flow,
+                "tls": tls
+            })
+        }
+        "hy2" | "hysteria2" => json!({
+            "type": "hysteria2",
+            "tag": n.name,
+            "server": n.server,
+            "server_port": n.port,
+            "password": n.password,
+            "tls": { "enabled": true, "server_name": n.sni, "insecure": n.skip_cert_verify }
+        }),
+        "tuic" => json!({
+            "type": "tuic",
+            "tag": n.name,
+            "server": n.server,
+            "server_port": n.port,
+            "uuid": n.uuid,
+            "password": n.password,
+            "congestion_control": "bbr",
+            "tls": { "enabled": true, "server_name": n.sni, "insecure": n.skip_cert_verify }
+        }),
+        "ss" | "ss2022" | "shadowsocks" => json!({
+            "type": "shadowsocks",
+            "tag": n.name,
+            "server": n.server,
+            "server_port": n.port,
+            "method": n.method,
+            "password": n.password
+        }),
+        "trojan" => json!({
+            "type": "trojan",
+            "tag": n.name,
+            "server": n.server,
+            "server_port": n.port,
+            "password": n.password,
+            "tls": { "enabled": true, "server_name": n.sni, "insecure": n.skip_cert_verify }
+        }),
+        "anytls" => json!({
+            "type": "anytls",
+            "tag": n.name,
+            "server": n.server,
+            "server_port": n.port,
+            "password": n.password,
+            "tls": { "enabled": true, "server_name": n.sni, "insecure": n.skip_cert_verify }
+        }),
+        _ => json!({
+            "type": "vmess",
+            "tag": n.name,
+            "server": n.server,
+            "server_port": n.port,
+            "uuid": n.uuid
+        }),
+    };
+    if let Some(dp) = &n.dialer_proxy {
+        ob["detour"] = Value::String(dp.clone());
+    }
+    ob
+}
+
+fn render_surge_ini(nodes: &[ProxyNode], groups: &[ProxyGroupSpec]) -> String {
+    let mut lines = vec!["[Proxy]".to_string(), "DIRECT = direct".to_string()];
+    let mut names = Vec::new();
+    for n in nodes {
+        let line = match n.protocol.as_str() {
+            "trojan" => format!(
+                "{} = trojan, {}, {}, password={}, sni={}, skip-cert-verify={}",
+                n.name, n.server, n.port, n.password, n.sni, n.skip_cert_verify
+            ),
+            "ss" | "ss2022" | "shadowsocks" => format!(
+                "{} = ss, {}, {}, encrypt-method={}, password={}",
+                n.name, n.server, n.port, n.method, n.password
+            ),
+            "hy2" | "hysteria2" => format!(
+                "{} = hysteria2, {}, {}, password={}, sni={}, skip-cert-verify={}",
+                n.name, n.server, n.port, n.password, n.sni, n.skip_cert_verify
+            ),
+            "snell" => format!(
+                "{} = snell, {}, {}, psk={}, version=4",
+                n.name, n.server, n.port, n.password
+            ),
+            _ => continue,
+        };
+        names.push(n.name.clone());
+        lines.push(line);
+    }
+    lines.push("\n[Proxy Group]".to_string());
+    let joined = if names.is_empty() {
+        "DIRECT".to_string()
+    } else {
+        names.join(", ")
+    };
+    for g in groups {
+        lines.push(format!("{} = {}, {}", g.name, g.group_type, joined));
+    }
+    lines.push("\n[Rule]\nFINAL,DIRECT".to_string());
+    lines.join("\n")
+}
+
+pub fn node_to_share_uri(n: &ProxyNode) -> Option<String> {
+    let enc_name = url_encode(&n.name);
+    match n.protocol.as_str() {
+        "vless" | "vless-reality" => {
+            let mut params = vec![format!("type={}", if n.network.is_empty() { "tcp" } else { &n.network })];
+            if !n.reality_public_key.is_empty() {
+                params.push("security=reality".into());
+                params.push(format!("pbk={}", n.reality_public_key));
+                params.push(format!("sid={}", n.reality_short_id));
+                params.push("fp=chrome".into());
+            } else if n.tls {
+                params.push("security=tls".into());
+            }
+            if !n.sni.is_empty() {
+                params.push(format!("sni={}", n.sni));
+            }
+            if !n.flow.is_empty() {
+                params.push(format!("flow={}", n.flow));
+            }
+            Some(format!("vless://{}@{}:{}?{}#{}", n.uuid, n.server, n.port, params.join("&"), enc_name))
+        }
+        "hy2" | "hysteria2" => {
+            let mut params = Vec::new();
+            if !n.sni.is_empty() {
+                params.push(format!("sni={}", n.sni));
+            }
+            if n.skip_cert_verify {
+                params.push("insecure=1".into());
+            }
+            if !n.obfs_password.is_empty() {
+                params.push("obfs=salamander".into());
+                params.push(format!("obfs-password={}", url_encode(&n.obfs_password)));
+            }
+            let qs = if params.is_empty() { String::new() } else { format!("?{}", params.join("&")) };
+            Some(format!("hysteria2://{}@{}:{}{}#{}", url_encode(&n.password), n.server, n.port, qs, enc_name))
+        }
+        "tuic" => Some(format!(
+            "tuic://{}:{}@{}:{}?congestion_control=bbr&sni={}#{}",
+            n.uuid, url_encode(&n.password), n.server, n.port, n.sni, enc_name
+        )),
+        "trojan" => Some(format!(
+            "trojan://{}@{}:{}?sni={}#{}",
+            url_encode(&n.password), n.server, n.port, n.sni, enc_name
+        )),
+        "anytls" => Some(format!(
+            "anytls://{}@{}:{}?sni={}#{}",
+            url_encode(&n.password), n.server, n.port, n.sni, enc_name
+        )),
+        "ss" | "ss2022" | "shadowsocks" => {
+            let cred = B64.encode(format!("{}:{}", n.method, n.password));
+            Some(format!("ss://{}@{}:{}#{}", cred, n.server, n.port, enc_name))
+        }
+        _ => None,
+    }
+}
+
+fn render_base64_uris(nodes: &[ProxyNode]) -> String {
+    let uris: Vec<String> = nodes.iter().filter_map(node_to_share_uri).collect();
+    B64.encode(uris.join("\n"))
+}
+
+fn url_encode(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}

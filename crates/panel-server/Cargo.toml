@@ -1,0 +1,44 @@
+[package]
+name = "panel-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+shared-proto = { path = "../shared-proto" }
+anyhow.workspace = true
+argon2 = "0.5"
+axum = { version = "0.8", features = ["ws", "macros"] }
+base64.workspace = true
+chacha20poly1305 = "0.10"
+chrono.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+futures-util.workspace = true
+hex.workspace = true
+hmac.workspace = true
+instant-acme = "0.7"
+lru = "0.12"
+mime_guess = "2"
+rand = "0.8"
+rcgen = "0.13"
+regex = "1"
+reqwest.workspace = true
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml = "0.9"
+sha2.workspace = true
+sha1 = "0.10"
+tar = { version = "0.4", default-features = false }
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "fs", "trace", "compression-gzip", "limit"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url = "2"
+uuid.workspace = true
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }

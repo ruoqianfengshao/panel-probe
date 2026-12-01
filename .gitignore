@@ -1,0 +1,22 @@
+# Rust build artifacts
+/target/
+vendor/*/target/
+Cargo.lock
+
+# Frontend dependencies & build outputs
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+
+# Runtime data, SQLite databases & secrets
+data/
+agent-data/
+*.db
+*.db-wal
+*.db-shm
+.master.key
+.env
+
+# OS & editor files
+.DS_Store
+*.swp

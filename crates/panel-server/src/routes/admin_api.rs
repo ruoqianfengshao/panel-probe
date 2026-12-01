@@ -1,0 +1,1648 @@
+use axum::{
+    extract::{ConnectInfo, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+
+use crate::acme::{generate_reality_keypair, generate_self_signed, issue_acme_dns01};
+use crate::auth::{client_ip, extract_cookie, AdminUser, SESSION_COOKIE};
+use crate::crypto::{hash_password, random_token, sha256_hex, verify_password};
+use crate::db::models::UserSubConfigRow;
+use crate::ssrf::fetch_url_bounded;
+use crate::subscription::parser::parse_external_content;
+use crate::subscription::render::render_subscription;
+use crate::subscription::rules::sync_rule_provider;
+use crate::AppState;
+
+fn err_json(code: StatusCode, msg: impl Into<String>) -> Response {
+    (code, Json(json!({ "error": msg.into() }))).into_response()
+}
+
+// ==========================================
+// 1. Auth
+// ==========================================
+
+#[derive(Deserialize)]
+pub struct LoginReq {
+    pub username: String,
+    pub password: String,
+}
+
+pub async fn login(
+    headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    State(state): State<AppState>,
+    Json(req): Json<LoginReq>,
+) -> Response {
+    let ip = client_ip(&headers, peer.as_ref());
+    if !state.login_limiter.allow(ip) {
+        return err_json(StatusCode::TOO_MANY_REQUESTS, "too many login attempts");
+    }
+    let Ok(Some((uid, uname, hash))) = state.db.find_admin_for_login(&req.username).await else {
+        return err_json(StatusCode::UNAUTHORIZED, "invalid credentials");
+    };
+    if !verify_password(&req.password, &hash) {
+        return err_json(StatusCode::UNAUTHORIZED, "invalid credentials");
+    }
+
+    let raw_token = random_token(32);
+    let token_hash = sha256_hex(&raw_token);
+    let expires_at = Utc::now().timestamp() + 7 * 86400;
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    if let Err(e) = state
+        .db
+        .create_session(
+            uuid::Uuid::new_v4().to_string(),
+            uid.clone(),
+            token_hash,
+            ip.to_string(),
+            ua,
+            expires_at,
+        )
+        .await
+    {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
+    }
+
+    let _ = state
+        .db
+        .append_audit_log(&uid, "admin_login", &uname, json!({}), &ip.to_string())
+        .await;
+    state
+        .notifier
+        .send("info", "Admin Login", format!("Admin '{uname}' logged in from {ip}"));
+
+    let is_https = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        == Some("https");
+    let secure_attr = if is_https { "; Secure" } else { "" };
+    let cookie = format!(
+        "{SESSION_COOKIE}={raw_token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800{secure_attr}"
+    );
+
+    let mut resp = Json(json!({ "ok": true, "username": uname })).into_response();
+    if let Ok(hv) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, hv);
+    }
+    resp
+}
+
+pub async fn logout(headers: HeaderMap, State(state): State<AppState>) -> Response {
+    if let Some(tok) = extract_cookie(&headers, SESSION_COOKIE) {
+        let _ = state.db.delete_session(&sha256_hex(&tok)).await;
+    }
+    let mut resp = Json(json!({ "ok": true })).into_response();
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_static("pp_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"),
+    );
+    resp
+}
+
+pub async fn me(admin: AdminUser) -> Json<Value> {
+    Json(json!({ "user_id": admin.user_id, "username": admin.username }))
+}
+
+#[derive(Deserialize)]
+pub struct ChangePasswordReq {
+    pub new_password: String,
+}
+
+pub async fn change_password(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<ChangePasswordReq>,
+) -> Response {
+    if req.new_password.len() < 8 {
+        return err_json(StatusCode::BAD_REQUEST, "password must be at least 8 characters");
+    }
+    let Ok(hash) = hash_password(&req.new_password) else {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, "hash failed");
+    };
+    if let Err(e) = state.db.update_admin_password(&admin.user_id, &hash).await {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+// ==========================================
+// 2. Dashboard Overview & Probe Bridge
+// ==========================================
+
+pub async fn overview(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    let nodes = state.db.list_nodes().await.unwrap_or_default();
+    let users = state.db.list_users().await.unwrap_or_default();
+    let inbounds = state.db.list_inbounds(None).await.unwrap_or_default();
+    let forwards = state.db.list_forward_rules(None).await.unwrap_or_default();
+    let daily = state.db.get_daily_traffic(30).await.unwrap_or_default();
+
+    let live_sessions = state.hub.sessions.read().await;
+    let online_nodes = nodes.iter().filter(|n| n.status == "online" || live_sessions.contains_key(&n.id)).count();
+
+    let total_used_up: i64 = users.iter().map(|u| u.traffic_used_up).sum();
+    let total_used_down: i64 = users.iter().map(|u| u.traffic_used_down).sum();
+    let active_members = users.iter().filter(|u| u.role == "member" && u.status == "active").count();
+
+    // Aggregate daily stats by date for 30-day chart
+    let mut by_date: std::collections::BTreeMap<String, (i64, i64)> = std::collections::BTreeMap::new();
+    for d in daily {
+        let e = by_date.entry(d.stat_date).or_insert((0, 0));
+        e.0 += d.uplink_bytes;
+        e.1 += d.downlink_bytes;
+    }
+    let chart: Vec<Value> = by_date
+        .into_iter()
+        .map(|(date, (up, down))| json!({ "date": date, "up": up, "down": down }))
+        .collect();
+
+    // Optional live monitor-probe nodes summary
+    let probe_nodes = fetch_probe_nodes(&state).await;
+
+    Json(json!({
+        "nodes_total": nodes.len(),
+        "nodes_online": online_nodes,
+        "inbounds_count": inbounds.len(),
+        "forwards_count": forwards.len(),
+        "members_active": active_members,
+        "members_total": users.iter().filter(|u| u.role == "member").count(),
+        "total_used_up": total_used_up,
+        "total_used_down": total_used_down,
+        "traffic_30d": chart,
+        "probe_connected": probe_nodes.is_some(),
+        "probe_nodes": probe_nodes.unwrap_or(Value::Array(vec![])),
+    }))
+    .into_response()
+}
+
+async fn fetch_probe_nodes(state: &AppState) -> Option<Value> {
+    let base = state.config.monitor_url.as_ref()?;
+    let url = format!("{}/api/nodes", base.trim_end_matches('/'));
+    let resp = state.http.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json::<Value>().await.ok()
+}
+
+// ==========================================
+// 3. Nodes & Kernels
+// ==========================================
+
+pub async fn list_nodes(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    let Ok(nodes) = state.db.list_nodes().await else {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, "db error");
+    };
+    let sessions = state.hub.sessions.read().await;
+    let probe_nodes = fetch_probe_nodes(&state).await;
+
+    let mut out = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        let kernels = state.db.list_node_kernels(&n.id).await.unwrap_or_default();
+        let live = sessions.get(&n.id);
+        out.push(json!({
+            "node": n,
+            "kernels": kernels,
+            "live": live.map(|l| json!({
+                "arch": l.arch,
+                "hostname": l.hostname,
+                "system_metrics": l.system_metrics,
+                "active_ips": l.active_ips,
+                "active_ip_lists": l.active_ip_lists,
+                "connected_at": l.connected_at,
+            }))
+        }));
+    }
+
+    Json(json!({
+        "items": out,
+        "probe_nodes": probe_nodes.unwrap_or(Value::Array(vec![]))
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct CreateNodeReq {
+    pub name: String,
+    #[serde(default)]
+    pub region_code: String,
+    #[serde(default)]
+    pub flag_emoji: String,
+    pub public_host: String,
+    #[serde(default)]
+    pub probe_node_id: Option<String>,
+    #[serde(default)]
+    pub probe_token: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default = "default_billing")]
+    pub billing_cycle: String,
+    #[serde(default)]
+    pub price_cents: i64,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub traffic_reset_day: Option<i64>,
+}
+fn default_billing() -> String { "monthly".into() }
+fn default_currency() -> String { "USD".into() }
+
+pub async fn create_node(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<CreateNodeReq>,
+) -> Response {
+    let id = uuid::Uuid::new_v4().to_string();
+    let raw_token = random_token(24);
+    let token_hash = sha256_hex(&raw_token);
+
+    let mut probe_node_id = req.probe_node_id.clone();
+    let mut probe_token = req
+        .probe_token
+        .clone()
+        .filter(|s| !s.trim().is_empty());
+
+    // Auto-provision in internal monitor-probe/monitor if configured and no explicit probe_token passed
+    if probe_token.is_none() {
+        if let Some((pid, ptok)) = try_auto_provision_probe_node(&state, &req.name).await {
+            probe_node_id = Some(pid);
+            probe_token = Some(ptok);
+        }
+    }
+
+    match state
+        .db
+        .create_node(
+            id.clone(),
+            req.name,
+            req.region_code,
+            req.flag_emoji,
+            req.public_host,
+            token_hash,
+            probe_node_id,
+            req.tags,
+            req.billing_cycle,
+            req.price_cents,
+            req.currency,
+            req.expires_at,
+            req.traffic_reset_day,
+        )
+        .await
+    {
+        Ok(node) => {
+            let _ = state
+                .db
+                .append_audit_log(&admin.user_id, "create_node", &id, json!({}), "")
+                .await;
+            let agent_url = state
+                .db
+                .get_setting("agent_ws_url")
+                .await
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_str().map(ToOwned::to_owned))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "https://YOUR_PANEL_HOST".into());
+            let probe_arg = probe_token
+                .as_ref()
+                .map(|t| format!(" --probe-token {t}"))
+                .unwrap_or_default();
+            let install_cmd = format!(
+                "curl -fsSL {agent_url}/install-agent.sh | sudo bash -s -- --server {agent_url} --token {raw_token}{probe_arg}"
+            );
+            Json(json!({
+                "node": node,
+                "agent_token": raw_token,
+                "probe_token": probe_token,
+                "install_command": install_cmd
+            }))
+            .into_response()
+        }
+        Err(e) => err_json(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn try_auto_provision_probe_node(
+    state: &AppState,
+    name: &str,
+) -> Option<(String, String)> {
+    let base = state.config.monitor_url.as_ref()?.trim_end_matches('/');
+    let mon_pass = state
+        .db
+        .get_setting("monitor_admin_password")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        .filter(|s| !s.trim().is_empty())?;
+
+    let login_resp = state
+        .http
+        .post(format!("{base}/api/auth/login"))
+        .json(&json!({ "password": mon_pass }))
+        .send()
+        .await
+        .ok()?;
+    if !login_resp.status().is_success() {
+        return None;
+    }
+    let cookie = login_resp
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|s| s.split(';').next())
+        .collect::<Vec<_>>()
+        .join("; ");
+
+    let create_resp = state
+        .http
+        .post(format!("{base}/api/nodes"))
+        .header(header::COOKIE, &cookie)
+        .json(&json!({ "name": name }))
+        .send()
+        .await
+        .ok()?;
+    if !create_resp.status().is_success() {
+        return None;
+    }
+    let created: Value = create_resp.json().await.ok()?;
+    let pid = created["id"].as_i64()?.to_string();
+
+    let tok_resp = state
+        .http
+        .get(format!("{base}/api/nodes/{pid}/token"))
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .ok()?;
+    let tok_val: Value = tok_resp.json().await.ok()?;
+    let ptok = tok_val["token"].as_str()?.to_string();
+    Some((pid, ptok))
+}
+
+pub async fn update_node(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<CreateNodeReq>,
+) -> Response {
+    match state
+        .db
+        .update_node(
+            &id,
+            &req.name,
+            &req.region_code,
+            &req.flag_emoji,
+            &req.public_host,
+            req.probe_node_id,
+            req.tags,
+            &req.billing_cycle,
+            req.price_cents,
+            &req.currency,
+            req.expires_at,
+            req.traffic_reset_day,
+        )
+        .await
+    {
+        Ok(()) => {
+            state.sub_cache.invalidate();
+            Json(json!({ "ok": true })).into_response()
+        }
+        Err(e) => err_json(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+pub async fn rotate_node_token(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let raw_token = random_token(24);
+    let hash = sha256_hex(&raw_token);
+    if let Err(e) = state.db.rotate_node_token(&id, &hash).await {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    Json(json!({ "agent_token": raw_token })).into_response()
+}
+
+pub async fn delete_node(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    if let Err(e) = state.db.delete_node(&id).await {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    state.sub_cache.invalidate();
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn sync_node_now(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    state.hub.sync_node(&state, &id).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct NodeOpReq {
+    pub op: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+pub async fn exec_node_op(
+    Path(id): Path<String>,
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<NodeOpReq>,
+) -> Response {
+    let _ = state
+        .db
+        .append_audit_log(&admin.user_id, "node_op", &id, json!({ "op": req.op }), "")
+        .await;
+    match state.hub.exec_node_op(&id, &req.op, req.params).await {
+        Ok(res) => Json(json!(res)).into_response(),
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpdateKernelReq {
+    pub kernel_type: String,
+    pub desired_version: String,
+    pub enabled: bool,
+}
+
+pub async fn update_node_kernel(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpdateKernelReq>,
+) -> Response {
+    if let Err(e) = state
+        .db
+        .upsert_node_kernel(&id, &req.kernel_type, &req.desired_version, req.enabled)
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    state.hub.sync_node(&state, &id).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+// ==========================================
+// 4. Certificates & Reality Keypair Tool
+// ==========================================
+
+pub async fn list_certificates(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    match state.db.list_certificates().await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpsertCertReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub domain: String,
+    pub provider: String, // self_signed | custom | cloudflare | alidns
+    #[serde(default)]
+    pub credentials: Option<Value>,
+    #[serde(default)]
+    pub cert_pem: String,
+    #[serde(default)]
+    pub key_pem: String,
+    #[serde(default = "default_true")]
+    pub auto_renew: bool,
+}
+fn default_true() -> bool { true }
+
+pub async fn upsert_certificate(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpsertCertReq>,
+) -> Response {
+    let id = req.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let creds_enc = match req.credentials {
+        Some(v) if !v.is_null() => match state.cipher.encrypt_str(&v.to_string()) {
+            Ok(b) => Some(b),
+            Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        },
+        _ => None,
+    };
+
+    let (mut cert_pem, mut key_pem, mut expires_at) = (req.cert_pem, req.key_pem, None);
+    if req.provider == "self_signed" && cert_pem.trim().is_empty() {
+        match generate_self_signed(&req.domain) {
+            Ok((c, k, exp)) => {
+                cert_pem = c;
+                key_pem = k;
+                expires_at = Some(exp);
+            }
+            Err(e) => return err_json(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        }
+    }
+
+    let key_enc = if !key_pem.trim().is_empty() {
+        match state.cipher.encrypt_str(&key_pem) {
+            Ok(b) => Some(b),
+            Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        }
+    } else {
+        None
+    };
+
+    if let Err(e) = state
+        .db
+        .upsert_certificate(
+            id.clone(),
+            req.domain,
+            req.provider,
+            creds_enc,
+            cert_pem,
+            key_enc,
+            expires_at,
+            req.auto_renew,
+        )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+
+    Json(json!({ "ok": true, "id": id })).into_response()
+}
+
+pub async fn issue_certificate(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let Ok(Some(cert)) = state.db.get_certificate_secret(&id).await else {
+        return err_json(StatusCode::NOT_FOUND, "certificate not found");
+    };
+    let res = if cert.provider == "self_signed" {
+        match generate_self_signed(&cert.domain) {
+            Ok((c, k, exp)) => match state.cipher.encrypt_str(&k) {
+                Ok(k_enc) => state.db.update_certificate_material(&cert.id, &c, k_enc, exp).await,
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        }
+    } else {
+        issue_acme_dns01(&state.db, &state.cipher, &cert)
+            .await
+            .map(|_| ())
+    };
+
+    match res {
+        Ok(()) => {
+            state.hub.sync_all_online(&state).await;
+            Json(json!({ "ok": true })).into_response()
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            let _ = state.db.set_certificate_error(&cert.id, &msg).await;
+            err_json(StatusCode::BAD_REQUEST, msg)
+        }
+    }
+}
+
+pub async fn delete_certificate(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let _ = state.db.delete_certificate(&id).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn gen_reality_keypair(_admin: AdminUser) -> Json<Value> {
+    Json(json!(generate_reality_keypair()))
+}
+
+// ==========================================
+// 5. Inbounds, Templates, Outbounds, Forwards
+// ==========================================
+
+pub async fn list_inbound_templates(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    match state.db.list_inbound_templates().await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct NodeFilterQuery {
+    pub node_id: Option<String>,
+}
+
+pub async fn list_inbounds(
+    Query(q): Query<NodeFilterQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    match state.db.list_inbounds(q.node_id.as_deref()).await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpsertInboundReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub node_id: String,
+    #[serde(default)]
+    pub template_id: Option<String>,
+    pub tag: String,
+    pub kernel_type: String,
+    pub protocol: String,
+    pub listen_port: i64,
+    #[serde(default)]
+    pub public_port: Option<i64>,
+    #[serde(default)]
+    pub cert_id: Option<String>,
+    pub settings: Value,
+    #[serde(default)]
+    pub override_json: Option<Value>,
+    #[serde(default = "default_acct")]
+    pub accounting_mode: String,
+    #[serde(default = "default_mult")]
+    pub traffic_multiplier: f64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+fn default_acct() -> String { "per_user".into() }
+fn default_mult() -> f64 { 1.0 }
+
+fn enrich_inbound_settings(protocol: &str, mut settings: Value) -> Value {
+    if protocol == "vless-reality" {
+        let needs_keys = settings
+            .get("private_key")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true);
+        if needs_keys {
+            let kp = generate_reality_keypair();
+            if let Some(m) = settings.as_object_mut() {
+                m.insert("private_key".into(), Value::String(kp.private_key));
+                m.insert("public_key".into(), Value::String(kp.public_key));
+                m.entry("short_id").or_insert_with(|| Value::String(kp.short_id));
+            }
+        }
+    }
+    if protocol == "ss2022" {
+        let needs_srv = settings
+            .get("server_password")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true);
+        if needs_srv {
+            let method = settings
+                .get("method")
+                .and_then(|v| v.as_str())
+                .unwrap_or("2022-blake3-aes-128-gcm");
+            let len = if method.contains("256") || method.contains("chacha20") { 32 } else { 16 };
+            let mut buf = vec![0u8; len];
+            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut buf);
+            let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &buf);
+            if let Some(m) = settings.as_object_mut() {
+                m.insert("server_password".into(), Value::String(b64));
+            }
+        }
+    }
+    settings
+}
+
+pub async fn create_inbound(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpsertInboundReq>,
+) -> Response {
+    let id = req.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let settings = enrich_inbound_settings(&req.protocol, req.settings);
+    let override_val = req.override_json.unwrap_or_else(|| json!({}));
+
+    if let Err(e) = state
+        .db
+        .create_inbound(
+            id.clone(),
+            req.node_id.clone(),
+            req.template_id,
+            req.tag,
+            req.kernel_type,
+            req.protocol,
+            req.listen_port,
+            req.public_port,
+            req.cert_id,
+            settings,
+            override_val,
+            req.accounting_mode,
+            req.traffic_multiplier,
+            req.enabled,
+        )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+
+    state.sub_cache.invalidate();
+    state.hub.sync_node(&state, &req.node_id).await;
+    Json(json!({ "ok": true, "id": id })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct BatchDeployReq {
+    pub template_id: String,
+    pub node_ids: Vec<String>,
+    #[serde(default)]
+    pub port_override: Option<i64>,
+    #[serde(default)]
+    pub cert_id: Option<String>,
+}
+
+pub async fn batch_deploy_inbound(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<BatchDeployReq>,
+) -> Response {
+    let Ok(templates) = state.db.list_inbound_templates().await else {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, "db error");
+    };
+    let Some(tpl) = templates.into_iter().find(|t| t.id == req.template_id) else {
+        return err_json(StatusCode::NOT_FOUND, "template not found");
+    };
+
+    let port = req.port_override.unwrap_or(tpl.default_port);
+    let mut created_ids = Vec::new();
+    for nid in &req.node_ids {
+        let id = uuid::Uuid::new_v4().to_string();
+        let tag = format!("{}-{}", tpl.protocol, port);
+        let settings = enrich_inbound_settings(&tpl.protocol, tpl.settings.clone());
+        if state
+            .db
+            .create_inbound(
+                id.clone(),
+                nid.clone(),
+                Some(tpl.id.clone()),
+                tag,
+                tpl.kernel_type.clone(),
+                tpl.protocol.clone(),
+                port,
+                None,
+                req.cert_id.clone(),
+                settings,
+                json!({}),
+                if tpl.protocol == "snell" { "shared_node".into() } else { "per_user".into() },
+                1.0,
+                true,
+            )
+            .await
+            .is_ok()
+        {
+            created_ids.push(id);
+            state.hub.sync_node(&state, nid).await;
+        }
+    }
+    state.sub_cache.invalidate();
+    Json(json!({ "ok": true, "created_ids": created_ids })).into_response()
+}
+
+pub async fn update_inbound(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpsertInboundReq>,
+) -> Response {
+    let settings = enrich_inbound_settings(&req.protocol, req.settings);
+    let override_val = req.override_json.unwrap_or_else(|| json!({}));
+    if let Err(e) = state
+        .db
+        .update_inbound(
+            &id,
+            &req.tag,
+            req.listen_port,
+            req.public_port,
+            req.cert_id,
+            settings,
+            override_val,
+            &req.accounting_mode,
+            req.traffic_multiplier,
+            req.enabled,
+        )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    state.sub_cache.invalidate();
+    state.hub.sync_node(&state, &req.node_id).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn delete_inbound(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let node_id = state.db.get_inbound(&id).await.ok().flatten().map(|i| i.node_id);
+    let _ = state.db.delete_inbound(&id).await;
+    state.sub_cache.invalidate();
+    if let Some(nid) = node_id {
+        state.hub.sync_node(&state, &nid).await;
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn list_outbounds(
+    Query(q): Query<NodeFilterQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    match state.db.list_node_outbounds(q.node_id.as_deref()).await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpsertOutboundReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub node_id: String,
+    pub tag: String,
+    pub outbound_type: String,
+    pub settings: Value,
+    #[serde(default)]
+    pub routing_rules: Option<Value>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+pub async fn upsert_outbound(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpsertOutboundReq>,
+) -> Response {
+    let id = req.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if let Err(e) = state
+        .db
+        .upsert_node_outbound(
+            id.clone(),
+            req.node_id.clone(),
+            req.tag,
+            req.outbound_type,
+            req.settings,
+            req.routing_rules.unwrap_or_else(|| json!([])),
+            req.enabled,
+        )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    state.hub.sync_node(&state, &req.node_id).await;
+    Json(json!({ "ok": true, "id": id })).into_response()
+}
+
+pub async fn delete_outbound(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let _ = state.db.delete_node_outbound(&id).await;
+    state.hub.sync_all_online(&state).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn list_forwards(
+    Query(q): Query<NodeFilterQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    match state.db.list_forward_rules(q.node_id.as_deref()).await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpsertForwardReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub node_id: String,
+    #[serde(default = "default_engine")]
+    pub engine: String,
+    #[serde(default = "default_proto")]
+    pub protocol: String,
+    pub listen_port: i64,
+    pub target_host: String,
+    pub target_port: i64,
+    #[serde(default)]
+    pub target_inbound_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+fn default_engine() -> String { "userspace".into() }
+fn default_proto() -> String { "tcp+udp".into() }
+
+pub async fn upsert_forward(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpsertForwardReq>,
+) -> Response {
+    let id = req.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if let Err(e) = state
+        .db
+        .upsert_forward_rule(
+            id.clone(),
+            req.name,
+            req.node_id.clone(),
+            req.engine,
+            req.protocol,
+            req.listen_port,
+            req.target_host,
+            req.target_port,
+            req.target_inbound_id,
+            req.enabled,
+        )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    state.sub_cache.invalidate();
+    state.hub.sync_node(&state, &req.node_id).await;
+    Json(json!({ "ok": true, "id": id })).into_response()
+}
+
+pub async fn delete_forward(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let _ = state.db.delete_forward_rule(&id).await;
+    state.sub_cache.invalidate();
+    state.hub.sync_all_online(&state).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+// ==========================================
+// 6. Plans & Users
+// ==========================================
+
+pub async fn list_plans(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    match state.db.list_plans().await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpsertPlanReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub traffic_limit_bytes: i64,
+    #[serde(default)]
+    pub reset_day: Option<i64>,
+    #[serde(default)]
+    pub max_concurrent_ips: i64,
+    #[serde(default)]
+    pub allowed_tags: Vec<String>,
+    #[serde(default)]
+    pub allowed_inbound_ids: Vec<String>,
+    #[serde(default)]
+    pub default_template_id: Option<String>,
+}
+
+pub async fn upsert_plan(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpsertPlanReq>,
+) -> Response {
+    let id = req.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if let Err(e) = state
+        .db
+        .upsert_plan(
+            id.clone(),
+            req.name,
+            req.traffic_limit_bytes,
+            req.reset_day,
+            req.max_concurrent_ips,
+            req.allowed_tags,
+            req.allowed_inbound_ids,
+            req.default_template_id,
+        )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    state.sub_cache.invalidate();
+    state.hub.sync_all_online(&state).await;
+    Json(json!({ "ok": true, "id": id })).into_response()
+}
+
+pub async fn delete_plan(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let _ = state.db.delete_plan(&id).await;
+    state.sub_cache.invalidate();
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn list_users(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    match state.db.list_users().await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CreateMemberReq {
+    pub username: String,
+    #[serde(default)]
+    pub plan_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub sub_enabled: bool,
+    #[serde(default)]
+    pub traffic_limit_bytes: Option<i64>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub max_concurrent_ips: Option<i64>,
+    #[serde(default)]
+    pub notes: String,
+}
+
+pub async fn create_user(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<CreateMemberReq>,
+) -> Response {
+    let id = uuid::Uuid::new_v4().to_string();
+    let proxy_uuid = uuid::Uuid::new_v4().to_string();
+    let proxy_pw = random_token(18);
+    let sub_token = random_token(24);
+
+    if let Err(e) = state
+        .db
+        .create_member(
+            id.clone(),
+            req.username.clone(),
+            req.plan_id,
+            proxy_uuid,
+            proxy_pw,
+            sub_token.clone(),
+            req.sub_enabled,
+            req.traffic_limit_bytes,
+            req.expires_at,
+            req.max_concurrent_ips,
+            req.notes,
+        )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+
+    let _ = state
+        .db
+        .append_audit_log(&admin.user_id, "create_user", &req.username, json!({}), "")
+        .await;
+    state.sub_cache.invalidate();
+    state.hub.sync_all_online(&state).await;
+    Json(json!({ "ok": true, "id": id, "sub_token": sub_token })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct UpdateMemberReq {
+    #[serde(default)]
+    pub plan_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub sub_enabled: bool,
+    #[serde(default)]
+    pub sub_open_until: Option<i64>,
+    #[serde(default)]
+    pub traffic_limit_bytes: Option<i64>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub max_concurrent_ips: Option<i64>,
+    #[serde(default = "default_active")]
+    pub status: String,
+    #[serde(default)]
+    pub notes: String,
+}
+fn default_active() -> String { "active".into() }
+
+pub async fn update_user(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpdateMemberReq>,
+) -> Response {
+    if let Err(e) = state
+        .db
+        .update_member(
+            &id,
+            req.plan_id,
+            req.sub_enabled,
+            req.sub_open_until,
+            req.traffic_limit_bytes,
+            req.expires_at,
+            req.max_concurrent_ips,
+            &req.status,
+            &req.notes,
+        )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    state.sub_cache.invalidate();
+    state.hub.sync_all_online(&state).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct TimedSubReq {
+    pub minutes: i64,
+}
+
+pub async fn open_timed_sub(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<TimedSubReq>,
+) -> Response {
+    let Ok(Some(u)) = state.db.get_user(&id).await else {
+        return err_json(StatusCode::NOT_FOUND, "user not found");
+    };
+    let until = Utc::now().timestamp() + req.minutes.clamp(1, 1440) * 60;
+    if let Err(e) = state
+        .db
+        .update_member(
+            &id,
+            u.plan_id,
+            u.sub_enabled,
+            Some(until),
+            u.traffic_limit_bytes,
+            u.expires_at,
+            u.max_concurrent_ips,
+            &u.status,
+            &u.notes,
+        )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    Json(json!({ "ok": true, "sub_open_until": until })).into_response()
+}
+
+pub async fn reset_user_creds(
+    Path(id): Path<String>,
+    admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let new_uuid = uuid::Uuid::new_v4().to_string();
+    let new_pw = random_token(18);
+    let new_sub = random_token(24);
+    if let Err(e) = state
+        .db
+        .reset_user_credentials(&id, &new_uuid, &new_pw, &new_sub)
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    let _ = state
+        .db
+        .append_audit_log(&admin.user_id, "reset_creds", &id, json!({}), "")
+        .await;
+    state.sub_cache.invalidate();
+    state.hub.sync_all_online(&state).await;
+    Json(json!({ "ok": true, "sub_token": new_sub })).into_response()
+}
+
+pub async fn reset_user_traffic(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    if let Err(e) = state.db.reset_user_traffic(&id).await {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    state.sub_cache.invalidate();
+    state.hub.sync_all_online(&state).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn delete_user(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let _ = state.db.delete_user(&id).await;
+    state.sub_cache.invalidate();
+    state.hub.sync_all_online(&state).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+// ==========================================
+// 7. Subscriptions, External Sources, Rules
+// ==========================================
+
+pub async fn list_external_sources(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    match state.db.list_external_sources().await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpsertExtSourceReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub source_type: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub manual_content: String,
+    #[serde(default = "default_interval")]
+    pub update_interval_min: i64,
+    #[serde(default)]
+    pub name_prefix: String,
+    #[serde(default)]
+    pub include_regex: String,
+    #[serde(default)]
+    pub exclude_regex: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+fn default_interval() -> i64 { 360 }
+
+pub async fn upsert_external_source(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpsertExtSourceReq>,
+) -> Response {
+    let id = req.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if let Err(e) = state
+        .db
+        .upsert_external_source(
+            id.clone(),
+            req.name,
+            req.source_type.clone(),
+            req.source_url,
+            req.manual_content.clone(),
+            req.update_interval_min,
+            req.name_prefix,
+            req.include_regex,
+            req.exclude_regex,
+            req.enabled,
+        )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    if req.source_type == "manual_links" {
+        let parsed = parse_external_content(&req.manual_content);
+        let _ = state
+            .db
+            .update_external_source_cache(&id, json!(parsed), "")
+            .await;
+    }
+    state.sub_cache.invalidate();
+    Json(json!({ "ok": true, "id": id })).into_response()
+}
+
+pub async fn sync_external_source(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let Ok(Some(src)) = state.db.get_external_source(&id).await else {
+        return err_json(StatusCode::NOT_FOUND, "external source not found");
+    };
+    let parsed = if src.source_type == "manual_links" {
+        parse_external_content(&src.manual_content)
+    } else {
+        match fetch_url_bounded(&src.source_url, 5 * 1024 * 1024, 20, "clash-verge/v2.0.0").await {
+            Ok((bytes, _)) => {
+                let text = String::from_utf8_lossy(&bytes);
+                parse_external_content(&text)
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                let _ = state
+                    .db
+                    .update_external_source_cache(&id, src.cached_nodes, &msg)
+                    .await;
+                return err_json(StatusCode::BAD_GATEWAY, msg);
+            }
+        }
+    };
+    let count = parsed.len();
+    let _ = state
+        .db
+        .update_external_source_cache(&id, json!(parsed), "")
+        .await;
+    state.sub_cache.invalidate();
+    Json(json!({ "ok": true, "node_count": count })).into_response()
+}
+
+pub async fn delete_external_source(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let _ = state.db.delete_external_source(&id).await;
+    state.sub_cache.invalidate();
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn list_rule_providers(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    match state.db.list_rule_providers().await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpsertRuleProviderReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default = "default_yaml")]
+    pub format: String,
+    #[serde(default = "default_classical")]
+    pub behavior: String,
+    pub upstream_url: String,
+    #[serde(default = "default_true")]
+    pub use_gh_proxy: bool,
+}
+fn default_yaml() -> String { "yaml".into() }
+fn default_classical() -> String { "classical".into() }
+
+pub async fn upsert_rule_provider(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpsertRuleProviderReq>,
+) -> Response {
+    let id = req.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if let Err(e) = state
+        .db
+        .upsert_rule_provider(
+            id.clone(),
+            req.name,
+            req.format,
+            req.behavior,
+            req.upstream_url,
+            req.use_gh_proxy,
+        )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    state.sub_cache.invalidate();
+    Json(json!({ "ok": true, "id": id })).into_response()
+}
+
+pub async fn sync_rule_provider_now(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let Ok(Some(rp)) = state.db.get_rule_provider(&id).await else {
+        return err_json(StatusCode::NOT_FOUND, "rule provider not found");
+    };
+    match sync_rule_provider(&state.db, &state.config.data_dir, &rp).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+pub async fn delete_rule_provider(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let _ = state.db.delete_rule_provider(&id).await;
+    state.sub_cache.invalidate();
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn list_sub_templates(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    match state.db.list_sub_templates().await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpsertSubTemplateReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub target_client: String,
+    pub template_body: String,
+    pub proxy_groups: Value,
+    #[serde(default)]
+    pub rename_rules: Option<Value>,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+pub async fn upsert_sub_template(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpsertSubTemplateReq>,
+) -> Response {
+    let id = req.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if let Err(e) = state
+        .db
+        .upsert_sub_template(
+            id.clone(),
+            req.name,
+            req.target_client,
+            req.template_body,
+            req.proxy_groups,
+            req.rename_rules.unwrap_or_else(|| json!([])),
+            req.is_default,
+        )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    state.sub_cache.invalidate();
+    Json(json!({ "ok": true, "id": id })).into_response()
+}
+
+pub async fn delete_sub_template(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let _ = state.db.delete_sub_template(&id).await;
+    state.sub_cache.invalidate();
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn get_user_sub_config(
+    Path(user_id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    match state.db.get_user_sub_config(&user_id).await {
+        Ok(cfg) => Json(json!(cfg)).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+pub async fn put_user_sub_config(
+    Path(user_id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(mut cfg): Json<UserSubConfigRow>,
+) -> Response {
+    cfg.user_id = user_id;
+    if let Err(e) = state.db.upsert_user_sub_config(cfg).await {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    state.sub_cache.invalidate();
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct PreviewSubQuery {
+    pub user_id: String,
+    pub client: String,
+}
+
+pub async fn preview_subscription(
+    Query(q): Query<PreviewSubQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let Ok(Some(user)) = state.db.get_user(&q.user_id).await else {
+        return err_json(StatusCode::NOT_FOUND, "user not found");
+    };
+    let Ok((nodes, tpl_id)) = crate::subscription::build_user_nodes(&state.db, &user).await else {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, "build nodes error");
+    };
+    let templates = state.db.list_sub_templates().await.unwrap_or_default();
+    let rule_providers = state.db.list_rule_providers().await.unwrap_or_default();
+    let tpl = tpl_id
+        .and_then(|id| templates.iter().find(|t| t.id == id && t.target_client == q.client))
+        .or_else(|| templates.iter().find(|t| t.target_client == q.client && t.is_default));
+    let base_url = state
+        .db
+        .get_setting("sub_base_url")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        .unwrap_or_default();
+    let (rendered, _) = render_subscription(&q.client, &nodes, tpl, &rule_providers, &base_url);
+    Json(json!({ "node_count": nodes.len(), "content": rendered })).into_response()
+}
+
+// ==========================================
+// 8. Settings, Alerts, Audit Logs
+// ==========================================
+
+pub async fn get_settings(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    match state.db.get_all_settings().await {
+        Ok(mut map) => {
+            map.remove("acme_account_enc");
+            Json(Value::Object(map)).into_response()
+        }
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+pub async fn put_settings(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Json(body): Json<HashMap<String, Value>>,
+) -> Response {
+    for (k, v) in body {
+        if k == "acme_account_enc" {
+            continue;
+        }
+        let _ = state.db.set_setting(&k, v).await;
+    }
+    let _ = state
+        .db
+        .append_audit_log(&admin.user_id, "update_settings", "system_settings", json!({}), "")
+        .await;
+    state.sub_cache.invalidate();
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn test_notify(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    state.notifier.send(
+        "info",
+        "Panel-Probe Test Alert",
+        "Telegram / Webhook notification pipeline is working.",
+    );
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn list_audit_logs(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    match state.db.list_audit_logs(200).await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+pub async fn download_db_backup(admin: AdminUser, State(state): State<AppState>) -> Response {
+    let tmp = state
+        .config
+        .data_dir
+        .join(format!("admin-backup-{}.db", uuid::Uuid::new_v4()));
+    if let Err(e) = state.db.create_hot_backup(tmp.clone()).await {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
+    }
+    let bytes = match tokio::fs::read(&tmp).await {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
+        }
+    };
+    let _ = tokio::fs::remove_file(&tmp).await;
+    let _ = state
+        .db
+        .append_audit_log(&admin.user_id, "download_backup", "panel.db", json!({}), "")
+        .await;
+
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"panel-probe-backup.db\"",
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}

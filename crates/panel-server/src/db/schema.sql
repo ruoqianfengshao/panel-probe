@@ -1,0 +1,235 @@
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
+
+CREATE TABLE IF NOT EXISTS system_settings (
+    key                 TEXT PRIMARY KEY,
+    value_json          TEXT NOT NULL,
+    updated_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nodes (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    region_code         TEXT NOT NULL DEFAULT '',
+    flag_emoji          TEXT NOT NULL DEFAULT '',
+    public_host         TEXT NOT NULL,
+    agent_token_hash    TEXT NOT NULL UNIQUE,
+    probe_node_id       TEXT,
+    tags_json           TEXT NOT NULL DEFAULT '[]',
+    billing_cycle       TEXT NOT NULL DEFAULT 'monthly',
+    price_cents         INTEGER NOT NULL DEFAULT 0,
+    currency            TEXT NOT NULL DEFAULT 'USD',
+    expires_at          INTEGER,
+    traffic_reset_day   INTEGER,
+    status              TEXT NOT NULL DEFAULT 'pending',
+    agent_version       TEXT NOT NULL DEFAULT '',
+    applied_revision    TEXT NOT NULL DEFAULT '',
+    last_error          TEXT NOT NULL DEFAULT '',
+    last_seen_at        INTEGER,
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS node_kernels (
+    node_id             TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    kernel_type         TEXT NOT NULL,
+    desired_version     TEXT NOT NULL,
+    active_version      TEXT NOT NULL DEFAULT '',
+    running_status      TEXT NOT NULL DEFAULT 'stopped',
+    last_error          TEXT NOT NULL DEFAULT '',
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (node_id, kernel_type)
+);
+
+CREATE TABLE IF NOT EXISTS certificates (
+    id                  TEXT PRIMARY KEY,
+    domain              TEXT NOT NULL UNIQUE,
+    provider            TEXT NOT NULL,
+    credentials_enc     BLOB,
+    cert_pem            TEXT NOT NULL DEFAULT '',
+    key_pem_enc         BLOB,
+    expires_at          INTEGER,
+    auto_renew          INTEGER NOT NULL DEFAULT 1,
+    last_error          TEXT NOT NULL DEFAULT '',
+    updated_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS inbound_templates (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    kernel_type         TEXT NOT NULL,
+    protocol            TEXT NOT NULL,
+    default_port        INTEGER NOT NULL DEFAULT 443,
+    settings_json       TEXT NOT NULL,
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS inbounds (
+    id                  TEXT PRIMARY KEY,
+    node_id             TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    template_id         TEXT REFERENCES inbound_templates(id) ON DELETE SET NULL,
+    tag                 TEXT NOT NULL,
+    kernel_type         TEXT NOT NULL,
+    protocol            TEXT NOT NULL,
+    listen_port         INTEGER NOT NULL,
+    public_port         INTEGER,
+    cert_id             TEXT REFERENCES certificates(id) ON DELETE SET NULL,
+    settings_json       TEXT NOT NULL,
+    override_json       TEXT NOT NULL DEFAULT '{}',
+    accounting_mode     TEXT NOT NULL DEFAULT 'per_user',
+    traffic_multiplier  REAL NOT NULL DEFAULT 1.0,
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    created_at          INTEGER NOT NULL,
+    UNIQUE (node_id, tag)
+);
+
+CREATE TABLE IF NOT EXISTS node_outbounds (
+    id                  TEXT PRIMARY KEY,
+    node_id             TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    tag                 TEXT NOT NULL,
+    outbound_type       TEXT NOT NULL,
+    settings_json       TEXT NOT NULL,
+    routing_rules_json  TEXT NOT NULL DEFAULT '[]',
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    created_at          INTEGER NOT NULL,
+    UNIQUE (node_id, tag)
+);
+
+CREATE TABLE IF NOT EXISTS forward_rules (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    node_id             TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    engine              TEXT NOT NULL DEFAULT 'userspace',
+    protocol            TEXT NOT NULL DEFAULT 'tcp+udp',
+    listen_port         INTEGER NOT NULL,
+    target_host         TEXT NOT NULL,
+    target_port         INTEGER NOT NULL,
+    target_inbound_id   TEXT REFERENCES inbounds(id) ON DELETE SET NULL,
+    up_bytes            INTEGER NOT NULL DEFAULT 0,
+    down_bytes          INTEGER NOT NULL DEFAULT 0,
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    created_at          INTEGER NOT NULL,
+    UNIQUE (node_id, listen_port, protocol)
+);
+
+CREATE TABLE IF NOT EXISTS plans (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    traffic_limit_bytes INTEGER NOT NULL DEFAULT 0,
+    reset_day           INTEGER,
+    max_concurrent_ips  INTEGER NOT NULL DEFAULT 0,
+    allowed_tags_json   TEXT NOT NULL DEFAULT '[]',
+    allowed_inbound_ids TEXT NOT NULL DEFAULT '[]',
+    default_template_id TEXT,
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id                  TEXT PRIMARY KEY,
+    username            TEXT NOT NULL UNIQUE,
+    role                TEXT NOT NULL DEFAULT 'member',
+    password_hash       TEXT,
+    plan_id             TEXT REFERENCES plans(id) ON DELETE SET NULL,
+    proxy_uuid          TEXT NOT NULL UNIQUE,
+    proxy_password      TEXT NOT NULL,
+    sub_token           TEXT NOT NULL UNIQUE,
+    sub_enabled         INTEGER NOT NULL DEFAULT 1,
+    sub_open_until      INTEGER,
+    traffic_limit_bytes INTEGER,
+    traffic_used_up     INTEGER NOT NULL DEFAULT 0,
+    traffic_used_down   INTEGER NOT NULL DEFAULT 0,
+    traffic_reset_at    INTEGER,
+    expires_at          INTEGER,
+    max_concurrent_ips  INTEGER,
+    status              TEXT NOT NULL DEFAULT 'active',
+    notes               TEXT NOT NULL DEFAULT '',
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id                  TEXT PRIMARY KEY,
+    user_id             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash          TEXT NOT NULL UNIQUE,
+    ip                  TEXT NOT NULL DEFAULT '',
+    user_agent          TEXT NOT NULL DEFAULT '',
+    expires_at          INTEGER NOT NULL,
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS external_sources (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    source_type         TEXT NOT NULL,
+    source_url          TEXT NOT NULL DEFAULT '',
+    manual_content      TEXT NOT NULL DEFAULT '',
+    update_interval_min INTEGER NOT NULL DEFAULT 360,
+    name_prefix         TEXT NOT NULL DEFAULT '',
+    include_regex       TEXT NOT NULL DEFAULT '',
+    exclude_regex       TEXT NOT NULL DEFAULT '',
+    cached_nodes_json   TEXT NOT NULL DEFAULT '[]',
+    last_error          TEXT NOT NULL DEFAULT '',
+    last_synced_at      INTEGER,
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rule_providers (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL UNIQUE,
+    format              TEXT NOT NULL DEFAULT 'yaml',
+    behavior            TEXT NOT NULL DEFAULT 'classical',
+    upstream_url        TEXT NOT NULL,
+    use_gh_proxy        INTEGER NOT NULL DEFAULT 1,
+    local_file_path     TEXT NOT NULL DEFAULT '',
+    etag                TEXT NOT NULL DEFAULT '',
+    size_bytes          INTEGER NOT NULL DEFAULT 0,
+    last_error          TEXT NOT NULL DEFAULT '',
+    last_fetched_at     INTEGER,
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sub_templates (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    target_client       TEXT NOT NULL,
+    template_body       TEXT NOT NULL,
+    proxy_groups_json   TEXT NOT NULL DEFAULT '[]',
+    rename_rules_json   TEXT NOT NULL DEFAULT '[]',
+    is_default          INTEGER NOT NULL DEFAULT 0,
+    updated_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_sub_configs (
+    user_id             TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    external_source_ids TEXT NOT NULL DEFAULT '[]',
+    hidden_inbound_ids  TEXT NOT NULL DEFAULT '[]',
+    sub_template_id     TEXT REFERENCES sub_templates(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS traffic_daily_stats (
+    stat_date           TEXT NOT NULL,
+    user_id             TEXT NOT NULL,
+    node_id             TEXT NOT NULL,
+    inbound_id          TEXT NOT NULL,
+    uplink_bytes        INTEGER NOT NULL DEFAULT 0,
+    downlink_bytes      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (stat_date, user_id, node_id, inbound_id)
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id            TEXT NOT NULL,
+    action              TEXT NOT NULL,
+    target              TEXT NOT NULL,
+    detail_json         TEXT NOT NULL DEFAULT '{}',
+    ip                  TEXT NOT NULL DEFAULT '',
+    created_at          INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_inbounds_node ON inbounds(node_id);
+CREATE INDEX IF NOT EXISTS idx_forwards_node ON forward_rules(node_id);
+CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan_id);
+CREATE INDEX IF NOT EXISTS idx_users_sub_token ON users(sub_token);
+CREATE INDEX IF NOT EXISTS idx_traffic_date ON traffic_daily_stats(stat_date);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);

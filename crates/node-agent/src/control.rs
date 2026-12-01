@@ -1,0 +1,354 @@
+use anyhow::{anyhow, Context, Result};
+use futures_util::{SinkExt, StreamExt};
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::forward_mgr::ForwardManager;
+use crate::kernel_mgr::{self_upgrade_agent, KernelManager};
+use crate::probe::{collect::Ifaces, sample_basic_metrics};
+use crate::stats::StatsCollector;
+use shared_proto::{
+    AgentSyncRequest, AgentSyncResponse, ApplyResultPayload, CommandResultPayload, Envelope,
+    ExecOpPayload, HelloPayload, SyncConfigPayload, TrafficAckPayload,
+};
+
+fn ws_control_url(server: &str, insecure: bool) -> String {
+    let base = server.trim_end_matches('/');
+    let ws = if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else if base.starts_with("ws://") || base.starts_with("wss://") {
+        base.to_string()
+    } else if insecure {
+        format!("ws://{base}")
+    } else {
+        format!("wss://{base}")
+    };
+    format!("{ws}/ws/control")
+}
+
+fn http_sync_url(server: &str, insecure: bool) -> String {
+    let base = server.trim_end_matches('/');
+    let http = if base.starts_with("http://") || base.starts_with("https://") {
+        base.to_string()
+    } else if let Some(rest) = base.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = base.strip_prefix("ws://") {
+        format!("http://{rest}")
+    } else if insecure {
+        format!("http://{base}")
+    } else {
+        format!("https://{base}")
+    };
+    format!("{http}/api/agent/v1/sync")
+}
+
+pub async fn run_control_loop(
+    server: String,
+    token: String,
+    data_dir: PathBuf,
+    insecure: bool,
+) {
+    let mut kernels = KernelManager::new(data_dir.clone());
+    let mut forwards = ForwardManager::new();
+    let mut stats = StatsCollector::new(data_dir.clone());
+    let ifaces = Ifaces::parse("").unwrap_or_else(|_| Ifaces::parse("").unwrap());
+    let mut collector = crate::probe::collect::Collector::new(ifaces);
+    collector.collect();
+
+    let ws_url = ws_control_url(&server, insecure);
+    let pull_url = http_sync_url(&server, insecure);
+    let mut consecutive_ws_failures = 0u32;
+
+    loop {
+        if consecutive_ws_failures >= 3 {
+            tracing::warn!(
+                "WSS failed {consecutive_ws_failures} times; falling back to HTTPS Pull sync"
+            );
+            run_https_pull_fallback(
+                &pull_url,
+                &token,
+                &data_dir,
+                &mut kernels,
+                &mut forwards,
+                &mut stats,
+                &mut collector,
+            )
+            .await;
+            consecutive_ws_failures = 0;
+        }
+
+        match run_ws_session(
+            &ws_url,
+            &server,
+            &token,
+            &data_dir,
+            &mut kernels,
+            &mut forwards,
+            &mut stats,
+            &mut collector,
+        )
+        .await
+        {
+            Ok(()) => consecutive_ws_failures = 0,
+            Err(e) => {
+                consecutive_ws_failures += 1;
+                tracing::warn!("control WS disconnected ({consecutive_ws_failures}): {e:#}");
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
+fn build_hello(
+    kernels: &KernelManager,
+    collector: &mut crate::probe::collect::Collector,
+) -> HelloPayload {
+    let facts = collector.facts();
+    let sys = sample_basic_metrics(collector);
+    HelloPayload {
+        agent_version: env!("CARGO_PKG_VERSION").to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        os: std::env::consts::OS.to_string(),
+        hostname: facts.hostname,
+        installed_kernels: kernels.installed_versions.clone(),
+        running_kernels: kernels.running_statuses.clone(),
+        applied_revision: kernels.applied_revision.clone(),
+        system_metrics: Some(sys),
+    }
+}
+
+async fn run_ws_session(
+    ws_url: &str,
+    server: &str,
+    token: &str,
+    data_dir: &PathBuf,
+    kernels: &mut KernelManager,
+    forwards: &mut ForwardManager,
+    stats: &mut StatsCollector,
+    collector: &mut crate::probe::collect::Collector,
+) -> Result<()> {
+    let mut req = ws_url.into_client_request()?;
+    req.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {token}")
+            .parse()
+            .context("invalid agent token")?,
+    );
+    let (mut ws, _) = tokio::time::timeout(
+        Duration::from_secs(20),
+        tokio_tungstenite::connect_async(req),
+    )
+    .await
+    .map_err(|_| anyhow!("WS handshake timeout"))??;
+
+    let hello = build_hello(kernels, collector);
+    let hello_env = Envelope::new(
+        "hello",
+        uuid::Uuid::new_v4().to_string(),
+        serde_json::to_value(&hello)?,
+    );
+    ws.send(Message::Text(serde_json::to_string(&hello_env)?.into()))
+        .await?;
+
+    let mut report_tick = tokio::time::interval(Duration::from_secs(15));
+    let mut child_tick = tokio::time::interval(Duration::from_secs(5));
+
+    loop {
+        tokio::select! {
+            _ = child_tick.tick() => {
+                kernels.poll_children();
+            }
+            _ = report_tick.tick() => {
+                let sys = sample_basic_metrics(collector);
+                let report = stats.sample_and_build_report(data_dir, forwards, Some(sys)).await;
+                let env = Envelope::new(
+                    "traffic_report",
+                    uuid::Uuid::new_v4().to_string(),
+                    serde_json::to_value(&report)?,
+                );
+                ws.send(Message::Text(serde_json::to_string(&env)?.into())).await?;
+            }
+            incoming = ws.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(txt))) => {
+                        if let Ok(env) = serde_json::from_str::<Envelope>(&txt) {
+                            match env.msg_type.as_str() {
+                                "sync_config" => {
+                                    if let Ok(sync) = serde_json::from_value::<SyncConfigPayload>(env.payload) {
+                                        let apply_res = apply_full_sync(kernels, forwards, &sync).await;
+                                        let ack_env = Envelope::new(
+                                            "apply_result",
+                                            env.req_id,
+                                            serde_json::to_value(apply_res)?,
+                                        );
+                                        ws.send(Message::Text(serde_json::to_string(&ack_env)?.into())).await?;
+                                    }
+                                }
+                                "traffic_ack" => {
+                                    if let Ok(ack) = serde_json::from_value::<TrafficAckPayload>(env.payload) {
+                                        stats.ack(&ack.report_id);
+                                    }
+                                }
+                                "exec_op" => {
+                                    if let Ok(op) = serde_json::from_value::<ExecOpPayload>(env.payload) {
+                                        let (res, should_exit) = execute_op(&server, kernels, &op).await;
+                                        let reply = Envelope::new(
+                                            "command_result",
+                                            env.req_id,
+                                            serde_json::to_value(&res)?,
+                                        );
+                                        let _ = ws.send(Message::Text(serde_json::to_string(&reply)?.into())).await;
+                                        if should_exit {
+                                            tokio::time::sleep(Duration::from_millis(300)).await;
+                                            std::process::exit(0);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => return Ok(()),
+                    Some(Err(e)) => return Err(e.into()),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+async fn run_https_pull_fallback(
+    pull_url: &str,
+    token: &str,
+    data_dir: &PathBuf,
+    kernels: &mut KernelManager,
+    forwards: &mut ForwardManager,
+    stats: &mut StatsCollector,
+    collector: &mut crate::probe::collect::Collector,
+) {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+
+    // Run 4 fallback rounds (60s), then retry primary WSS
+    for _ in 0..4 {
+        kernels.poll_children();
+        let hello = build_hello(kernels, collector);
+        let report = stats
+            .sample_and_build_report(data_dir, forwards, hello.system_metrics.clone())
+            .await;
+        let req_body = AgentSyncRequest {
+            hello,
+            traffic_report: Some(report),
+        };
+        if let Ok(resp) = client
+            .post(pull_url)
+            .bearer_auth(token)
+            .json(&req_body)
+            .send()
+            .await
+        {
+            if let Ok(sync_resp) = resp.json::<AgentSyncResponse>().await {
+                if let Some(ack_id) = sync_resp.ack_report_id {
+                    stats.ack(&ack_id);
+                }
+                if let Some(sync) = sync_resp.sync_config {
+                    let _ = apply_full_sync(kernels, forwards, &sync).await;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(15)).await;
+    }
+}
+
+async fn apply_full_sync(
+    kernels: &mut KernelManager,
+    forwards: &mut ForwardManager,
+    sync: &SyncConfigPayload,
+) -> ApplyResultPayload {
+    forwards.reconcile(&sync.forward_rules).await;
+    match kernels.apply_sync(sync).await {
+        Ok(()) => ApplyResultPayload {
+            revision: sync.revision.clone(),
+            success: true,
+            kernel_statuses: kernels.running_statuses.clone(),
+            error_msg: None,
+            rolled_back_to: None,
+        },
+        Err(e) => ApplyResultPayload {
+            revision: kernels.applied_revision.clone(),
+            success: false,
+            kernel_statuses: kernels.running_statuses.clone(),
+            error_msg: Some(format!("{e:#}")),
+            rolled_back_to: Some(kernels.applied_revision.clone()),
+        },
+    }
+}
+
+async fn execute_op(
+    server: &str,
+    kernels: &mut KernelManager,
+    op: &ExecOpPayload,
+) -> (CommandResultPayload, bool) {
+    match op.op.as_str() {
+        "fetch_logs" => {
+            let kernel = op.params["kernel"].as_str().unwrap_or("sing-box");
+            let lines = op.params["lines"].as_u64().unwrap_or(120) as usize;
+            let txt = kernels.tail_logs(kernel, lines);
+            (CommandResultPayload { ok: true, output: txt }, false)
+        }
+        "restart_kernel" => {
+            let kernel = op.params["kernel"].as_str().unwrap_or("sing-box");
+            match kernels.restart_kernel(kernel).await {
+                Ok(()) => (
+                    CommandResultPayload {
+                        ok: true,
+                        output: format!("restarted {kernel}"),
+                    },
+                    false,
+                ),
+                Err(e) => (
+                    CommandResultPayload {
+                        ok: false,
+                        output: format!("{e:#}"),
+                    },
+                    false,
+                ),
+            }
+        }
+        "upgrade_agent" => {
+            let default_url = format!(
+                "{}/assets/agent/node-agent-linux-{}",
+                server.trim_end_matches('/'),
+                std::env::consts::ARCH
+            );
+            let url = op.params["download_url"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&default_url);
+            let sha = op.params["sha256"].as_str().unwrap_or("");
+            match self_upgrade_agent(url, sha).await {
+                Ok(msg) => (CommandResultPayload { ok: true, output: msg }, true),
+                Err(e) => (
+                    CommandResultPayload {
+                        ok: false,
+                        output: format!("{e:#}"),
+                    },
+                    false,
+                ),
+            }
+        }
+        other => (
+            CommandResultPayload {
+                ok: false,
+                output: format!("unsupported op: {other}"),
+            },
+            false,
+        ),
+    }
+}
