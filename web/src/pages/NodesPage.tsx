@@ -36,6 +36,7 @@ import {
 
 export function NodesPage() {
   const [items, setItems] = useState<any[]>([]);
+  const [probeNodes, setProbeNodes] = useState<any[]>([]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline'>('all');
   const [viewMode, setViewMode] = useState<'cards' | 'list'>('cards');
@@ -52,6 +53,14 @@ export function NodesPage() {
   const [nodeActiveIps, setNodeActiveIps] = useState<any[]>([]);
   const [probeBusy, setProbeBusy] = useState(false);
   const [probeResult, setProbeResult] = useState<any>(null);
+  const [showProbeSync, setShowProbeSync] = useState(false);
+  const [probeSyncBusy, setProbeSyncBusy] = useState(false);
+  const [probeSyncResult, setProbeSyncResult] = useState<any>(null);
+  const [probeSyncForm, setProbeSyncForm] = useState({
+    probe_url: '',
+    password: '',
+    auto_sync: false,
+  });
   const [sniForm, setSniForm] = useState({
     listen_port: 443,
     sni_pattern: '*.example.com',
@@ -111,11 +120,54 @@ export function NodesPage() {
   });
 
   async function load() {
-    const res = await apiFetch<{ items: any[] }>('/nodes');
+    const res = await apiFetch<{ items: any[]; probe_nodes?: any[] }>('/nodes');
     setItems(res.items || []);
+    setProbeNodes(Array.isArray(res.probe_nodes) ? res.probe_nodes : []);
     if (selected) {
       const updated = (res.items || []).find((x) => x.node.id === selected.node.id);
       if (updated) setSelected(updated);
+    }
+  }
+
+  async function openProbeSyncModal() {
+    setProbeSyncResult(null);
+    setShowProbeSync(true);
+    try {
+      const s = await apiFetch<Record<string, any>>('/settings');
+      setProbeSyncForm({
+        probe_url: String(s.probe_sync_url || ''),
+        password: String(s.probe_sync_password || ''),
+        auto_sync: Boolean(s.probe_sync_auto),
+      });
+    } catch {
+      // keep defaults
+    }
+  }
+
+  async function handleProbeSync(e: React.FormEvent) {
+    e.preventDefault();
+    setProbeSyncBusy(true);
+    try {
+      const res = await apiFetch<any>('/nodes/sync-probe', {
+        method: 'POST',
+        body: JSON.stringify({
+          probe_url: probeSyncForm.probe_url,
+          password: probeSyncForm.password,
+          auto_sync: probeSyncForm.auto_sync,
+          save_settings: true,
+        }),
+      });
+      setProbeSyncResult(res);
+      toast.success(
+        `同步完成：共发现 ${res.total_probe_nodes ?? 0} 个探针节点，新增 ${
+          res.created_count ?? 0
+        } 个，更新 ${res.updated_count ?? 0} 个`
+      );
+      await load();
+    } catch (err: any) {
+      toast.error(err.message || '同步极简探针节点失败');
+    } finally {
+      setProbeSyncBusy(false);
     }
   }
 
@@ -258,6 +310,16 @@ export function NodesPage() {
     }
   }
 
+  const probeById = useMemo(() => {
+    const map: Record<string, any> = {};
+    for (const p of probeNodes) {
+      if (p?.id !== undefined && p?.id !== null) {
+        map[String(p.id)] = p;
+      }
+    }
+    return map;
+  }, [probeNodes]);
+
   const counts = useMemo(() => {
     const online = items.filter((i) => i.node.status === 'online').length;
     return { all: items.length, online, offline: items.length - online };
@@ -286,10 +348,16 @@ export function NodesPage() {
         subtitle="单一非 root Rust Agent 同时承载探针监控、多内核编排与端口转发"
         count={items.length}
         actions={
-          <Button variant="outline" size="sm" onClick={load}>
-            <RefreshCw className="h-3.5 w-3.5" />
-            <span>刷新</span>
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={openProbeSyncModal}>
+              <Activity className="h-3.5 w-3.5" />
+              <span>同步探针节点</span>
+            </Button>
+            <Button variant="outline" size="sm" onClick={load}>
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>刷新</span>
+            </Button>
+          </div>
         }
       />
 
@@ -479,11 +547,23 @@ export function NodesPage() {
           {filtered.map((item) => {
             const n = item.node;
             const online = n.status === 'online';
+            const pNode = n.probe_node_id ? probeById[String(n.probe_node_id)] : undefined;
+            const pOnline = Boolean(pNode?.online);
             const sys = item.live?.system_metrics;
-            const cpuPct = sys ? Math.min(100, sys.cpu_percent) : 0;
+            const cpuPct = sys
+              ? Math.min(100, sys.cpu_percent)
+              : pNode?.metrics?.cpu !== undefined
+              ? Math.min(100, Number(pNode.metrics.cpu))
+              : 0;
+            const hasCpu = Boolean(sys) || pNode?.metrics?.cpu !== undefined;
             const memPct = sys?.mem_total_bytes
               ? Math.round((sys.mem_used_bytes / sys.mem_total_bytes) * 100)
+              : pNode?.mem_total && pNode?.metrics?.mem_used !== undefined
+              ? Math.round((Number(pNode.metrics.mem_used) / Number(pNode.mem_total)) * 100)
               : 0;
+            const hasMem =
+              Boolean(sys?.mem_total_bytes) ||
+              (Boolean(pNode?.mem_total) && pNode?.metrics?.mem_used !== undefined);
             const ipTotal = Object.values(item.live?.active_ips || {}).reduce(
               (acc: number, v: any) => acc + Number(v || 0),
               0
@@ -526,6 +606,11 @@ export function NodesPage() {
                           {ipTotal} IP
                         </Chip>
                       )}
+                      {!online && pOnline && (
+                        <Chip color="primary" size="sm">
+                          探针在线
+                        </Chip>
+                      )}
                       <Chip
                         color={
                           online
@@ -547,13 +632,13 @@ export function NodesPage() {
                       <div className="flex items-center justify-between text-[11px] text-default-500">
                         <span>CPU</span>
                         <span className="font-mono tabular-nums text-foreground">
-                          {sys ? `${sys.cpu_percent.toFixed(1)}%` : '--'}
+                          {hasCpu ? `${cpuPct.toFixed(1)}%` : '--'}
                         </span>
                       </div>
                       <div className="h-1 w-full overflow-hidden rounded-full bg-default-200 dark:bg-default-100">
                         <div
                           className="h-full rounded-full bg-foreground/70 transition-all"
-                          style={{ width: `${sys ? cpuPct : 0}%` }}
+                          style={{ width: `${hasCpu ? cpuPct : 0}%` }}
                         />
                       </div>
                     </div>
@@ -562,13 +647,13 @@ export function NodesPage() {
                       <div className="flex items-center justify-between text-[11px] text-default-500">
                         <span>内存</span>
                         <span className="font-mono tabular-nums text-foreground">
-                          {sys ? `${memPct}%` : '--'}
+                          {hasMem ? `${memPct}%` : '--'}
                         </span>
                       </div>
                       <div className="h-1 w-full overflow-hidden rounded-full bg-default-200 dark:bg-default-100">
                         <div
                           className="h-full rounded-full bg-foreground/70 transition-all"
-                          style={{ width: `${sys ? memPct : 0}%` }}
+                          style={{ width: `${hasMem ? memPct : 0}%` }}
                         />
                       </div>
                     </div>
@@ -793,6 +878,106 @@ export function NodesPage() {
               }
             />
           </>
+        )}
+      </Modal>
+
+      {/* Probe Sync Modal */}
+      <Modal
+        open={showProbeSync}
+        onClose={() => setShowProbeSync(false)}
+        title="从极简探针同步节点"
+        description="自动拉取内置或外部 Monitor-Probe（极简探针）的节点名称、地区、IP、计费周期与到期时间"
+        onSubmit={handleProbeSync}
+        bodyClassName="space-y-4"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setShowProbeSync(false)}
+            >
+              关闭
+            </Button>
+            <Button type="submit" disabled={probeSyncBusy}>
+              <RefreshCw className={cn('h-3.5 w-3.5', probeSyncBusy && 'animate-spin')} />
+              <span>{probeSyncBusy ? '同步中...' : '保存并立即同步'}</span>
+            </Button>
+          </>
+        }
+      >
+        <Input
+          label="极简探针面板地址（留空则使用内置探针 127.0.0.1:3001）"
+          placeholder="https://probe.example.com"
+          value={probeSyncForm.probe_url}
+          onChange={(e) =>
+            setProbeSyncForm({ ...probeSyncForm, probe_url: e.target.value })
+          }
+        />
+        <Input
+          label="探针管理员密码（可选；填写后可同步私有节点与公网 IP）"
+          type="password"
+          placeholder="未设置公开访问密码可留空"
+          value={probeSyncForm.password}
+          onChange={(e) =>
+            setProbeSyncForm({ ...probeSyncForm, password: e.target.value })
+          }
+        />
+        <label className="flex items-center gap-2 text-xs text-default-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={probeSyncForm.auto_sync}
+            onChange={(e) =>
+              setProbeSyncForm({ ...probeSyncForm, auto_sync: e.target.checked })
+            }
+          />
+          <span>开启后台自动同步（每 5 分钟自动拉取极简探针的新增与变更节点）</span>
+        </label>
+
+        {probeSyncResult && (
+          <div className="space-y-2 rounded-lg border border-divider/70 bg-default-50/40 p-3 text-xs">
+            <div className="font-medium text-foreground">
+              同步完成：探针共 {probeSyncResult.total_probe_nodes ?? 0} 个节点 · 新增{' '}
+              {probeSyncResult.created_count ?? 0} · 更新{' '}
+              {probeSyncResult.updated_count ?? 0}
+            </div>
+            {(probeSyncResult.created_nodes || []).length > 0 && (
+              <div className="space-y-2 pt-1">
+                <div className="text-[11px] text-default-500">
+                  新同步节点如需托管代理内核，可直接在目标机器执行以下安装命令：
+                </div>
+                {(probeSyncResult.created_nodes || []).map((cn: any) => (
+                  <div
+                    key={cn.id}
+                    className="space-y-1 rounded border border-divider/60 bg-background p-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-foreground">
+                        {cn.name} ({cn.public_host})
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={async () => {
+                          if (await copyText(cn.install_command)) {
+                            toast.success(`已复制 ${cn.name} 安装指令`);
+                          }
+                        }}
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>复制指令</span>
+                      </Button>
+                    </div>
+                    {cn.needs_host && (
+                      <div className="text-[11px] text-warning-600 dark:text-warning-400">
+                        提示：匿名探针未返回 IP，请在节点列表里编辑填入真实域名或 IP。
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </Modal>
 

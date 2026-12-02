@@ -261,14 +261,31 @@ fn spawn_background_maintenance(state: AppState) {
         }
     });
 
-    // 3. Periodic node service & external source availability probe (every 10 mins)
+    // 3. Periodic probe-to-panel node sync (every 5 mins when enabled) & service probe (every 10 mins)
     let s3 = state;
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        let mut tick = tokio::time::interval(Duration::from_secs(600));
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let mut tick = tokio::time::interval(Duration::from_secs(300));
+        let mut round = 0u64;
         loop {
             tick.tick().await;
-            prober::run_periodic_probes(&s3).await;
+            let auto_sync = s3
+                .db
+                .get_setting("probe_sync_auto")
+                .await
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if auto_sync {
+                if let Err(e) = prober::sync_nodes_from_probe(&s3, None, None).await {
+                    tracing::warn!("auto probe node sync failed: {e:#}");
+                }
+            }
+            if round % 2 == 0 {
+                prober::run_periodic_probes(&s3).await;
+            }
+            round = round.wrapping_add(1);
         }
     });
 }

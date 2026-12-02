@@ -40,6 +40,7 @@ pub fn build_admin_api_router() -> Router<AppState> {
         )
         .route("/overview", get(admin_api::overview))
         .route("/nodes", get(admin_api::list_nodes).post(admin_api::create_node))
+        .route("/nodes/sync-probe", post(admin_api::sync_probe_nodes))
         .route(
             "/nodes/{id}",
             put(admin_api::update_node).delete(admin_api::delete_node),

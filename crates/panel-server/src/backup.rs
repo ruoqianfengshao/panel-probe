@@ -77,6 +77,7 @@ pub const MASKED_SETTING_KEYS: &[&str] = &[
     "turnstile_secret_key",
     "telegram_bot_token",
     "monitor_admin_password",
+    "probe_sync_password",
 ];
 
 pub const SECRET_SETTING_KEYS: &[&str] = &[
@@ -87,6 +88,7 @@ pub const SECRET_SETTING_KEYS: &[&str] = &[
     "turnstile_secret_key",
     "telegram_bot_token",
     "monitor_admin_password",
+    "probe_sync_password",
 ];
 
 pub async fn export_json_backup(db: &Db, types: &[String]) -> Result<Value> {

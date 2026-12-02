@@ -302,20 +302,15 @@ pub async fn overview(_admin: AdminUser, State(state): State<AppState>) -> Respo
         "total_used_down": total_used_down,
         "traffic_30d": chart,
         "probe_connected": probe_nodes.is_some(),
-        "probe_nodes": probe_nodes.unwrap_or(Value::Array(vec![])),
+        "probe_nodes": probe_nodes.unwrap_or_default(),
         "db_size_bytes": db_size_bytes,
     }))
     .into_response()
 }
 
-async fn fetch_probe_nodes(state: &AppState) -> Option<Value> {
-    let base = state.config.monitor_url.as_ref()?;
-    let url = format!("{}/api/nodes", base.trim_end_matches('/'));
-    let resp = state.http.get(&url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    resp.json::<Value>().await.ok()
+async fn fetch_probe_nodes(state: &AppState) -> Option<Vec<Value>> {
+    let (base, password) = crate::prober::resolve_probe_config(state, None, None).await.ok()?;
+    crate::prober::fetch_monitor_nodes(state, &base, &password).await.ok()
 }
 
 // ==========================================
@@ -349,7 +344,7 @@ pub async fn list_nodes(_admin: AdminUser, State(state): State<AppState>) -> Res
 
     Json(json!({
         "items": out,
-        "probe_nodes": probe_nodes.unwrap_or(Value::Array(vec![]))
+        "probe_nodes": probe_nodes.unwrap_or_default()
     }))
     .into_response()
 }
@@ -468,24 +463,7 @@ async fn try_auto_provision_probe_node(
         .and_then(|v| v.as_str().map(ToOwned::to_owned))
         .filter(|s| !s.trim().is_empty())?;
 
-    let login_resp = state
-        .http
-        .post(format!("{base}/api/auth/login"))
-        .json(&json!({ "password": mon_pass }))
-        .send()
-        .await
-        .ok()?;
-    if !login_resp.status().is_success() {
-        return None;
-    }
-    let cookie = login_resp
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .filter_map(|s| s.split(';').next())
-        .collect::<Vec<_>>()
-        .join("; ");
+    let cookie = crate::prober::probe_login_cookie(state, base, &mon_pass).await?;
 
     let create_resp = state
         .http
@@ -577,6 +555,64 @@ pub async fn sync_node_now(
 ) -> Response {
     state.hub.sync_node(&state, &id).await;
     Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct SyncProbeNodesReq {
+    #[serde(default)]
+    pub probe_url: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub auto_sync: Option<bool>,
+    #[serde(default)]
+    pub save_settings: bool,
+}
+
+pub async fn sync_probe_nodes(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<SyncProbeNodesReq>,
+) -> Response {
+    if req.save_settings {
+        if let Some(u) = &req.probe_url {
+            let _ = state
+                .db
+                .set_setting("probe_sync_url", Value::String(u.trim().to_string()))
+                .await;
+        }
+        if let Some(p) = &req.password {
+            if p != crate::backup::SECRET_MASK {
+                let _ = state
+                    .db
+                    .set_setting("probe_sync_password", Value::String(p.trim().to_string()))
+                    .await;
+            }
+        }
+        if let Some(auto) = req.auto_sync {
+            let _ = state
+                .db
+                .set_setting("probe_sync_auto", Value::Bool(auto))
+                .await;
+        }
+    }
+
+    match crate::prober::sync_nodes_from_probe(
+        &state,
+        req.probe_url.as_deref(),
+        req.password.as_deref(),
+    )
+    .await
+    {
+        Ok(res) => {
+            let _ = state
+                .db
+                .append_audit_log(&admin.user_id, "sync_probe_nodes", "nodes", res.clone(), "")
+                .await;
+            Json(res).into_response()
+        }
+        Err(e) => err_json(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
 }
 
 #[derive(Deserialize)]

@@ -962,4 +962,171 @@ mod tests {
         assert_eq!(s_json["gist_token"], crate::backup::SECRET_MASK);
         assert!(s_json.get("gist_passphrase").is_none());
     }
+
+    #[tokio::test]
+    async fn monitor_probe_node_sync_creates_and_updates_idempotently() {
+        let state = test_state();
+        state
+            .db
+            .ensure_bootstrap_admin("admin", Some("AdminPass123!"))
+            .await
+            .unwrap();
+        state
+            .db
+            .set_setting("fetch_allow_local", serde_json::json!(true))
+            .await
+            .unwrap();
+
+        // Spawn mock Monitor-Probe server
+        let mock_app = axum::Router::new()
+            .route(
+                "/api/auth/login",
+                axum::routing::post(|| async {
+                    (
+                        [(
+                            axum::http::header::SET_COOKIE,
+                            "mon_session=ok; Path=/; HttpOnly",
+                        )],
+                        axum::Json(serde_json::json!({ "ok": true })),
+                    )
+                }),
+            )
+            .route(
+                "/api/nodes",
+                axum::routing::get(|| async {
+                    axum::Json(serde_json::json!({
+                        "admin": true,
+                        "nodes": [
+                            {
+                                "id": 11,
+                                "name": "Tokyo-Light",
+                                "country": "JP",
+                                "ipv4": "43.130.250.184",
+                                "group": "JP-Nodes",
+                                "billing_cycle": "monthly",
+                                "price": 5.5,
+                                "currency": "USD",
+                                "expires_at": "2027-01-15",
+                                "traffic_reset_day": 15,
+                                "online": true
+                            }
+                        ]
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let app = build_main_router(state.clone(), true);
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "username": "admin", "password": "AdminPass123!" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let cookie = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // 1st sync -> creates 1 node with JP flag, ipv4 host, price 550 cents, probe_node_id "11"
+        let sync_url = format!("http://{addr}");
+        let res1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/nodes/sync-probe")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "probe_url": sync_url,
+                            "password": "probe-pass",
+                            "auto_sync": true,
+                            "save_settings": true
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res1.status(), StatusCode::OK);
+        let body1: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(res1.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(body1["created_count"], 1);
+        assert_eq!(body1["updated_count"], 0);
+
+        let nodes = state.db.list_nodes().await.unwrap();
+        assert_eq!(nodes.len(), 1);
+        let n = &nodes[0];
+        assert_eq!(n.name, "Tokyo-Light");
+        assert_eq!(n.region_code, "JP");
+        assert_eq!(n.flag_emoji, "🇯🇵");
+        assert_eq!(n.public_host, "43.130.250.184");
+        assert_eq!(n.probe_node_id.as_deref(), Some("11"));
+        assert_eq!(n.price_cents, 550);
+        assert_eq!(n.traffic_reset_day, Some(15));
+
+        // Simulate admin customizing public_host to domain; 2nd sync must update idempotently & preserve domain
+        state
+            .db
+            .update_node(
+                &n.id,
+                &n.name,
+                &n.region_code,
+                &n.flag_emoji,
+                "jp.example.com",
+                n.probe_node_id.clone(),
+                n.tags.clone(),
+                &n.billing_cycle,
+                n.price_cents,
+                &n.currency,
+                n.expires_at,
+                n.traffic_reset_day,
+            )
+            .await
+            .unwrap();
+
+        let res2 = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/nodes/sync-probe")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({ "save_settings": false }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res2.status(), StatusCode::OK);
+        let body2: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(res2.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(body2["created_count"], 0);
+        assert_eq!(body2["updated_count"], 1);
+
+        let after = state.db.get_node(&n.id).await.unwrap().unwrap();
+        assert_eq!(after.public_host, "jp.example.com");
+    }
 }

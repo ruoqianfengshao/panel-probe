@@ -1,10 +1,15 @@
 use anyhow::{anyhow, Result};
+use chrono::{DateTime, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
+use crate::backup::SECRET_MASK;
+use crate::crypto::{random_token, sha256_hex};
+use crate::ssrf::validate_external_url;
 use crate::AppState;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,4 +257,342 @@ pub async fn run_periodic_probes(state: &AppState) {
             let _ = probe_external_source(state, &src.id).await;
         }
     }
+}
+
+pub async fn probe_login_cookie(state: &AppState, base: &str, password: &str) -> Option<String> {
+    if password.trim().is_empty() {
+        return None;
+    }
+    let login_resp = state
+        .http
+        .post(format!("{}/api/auth/login", base.trim_end_matches('/')))
+        .json(&json!({ "password": password }))
+        .send()
+        .await
+        .ok()?;
+    if !login_resp.status().is_success() {
+        return None;
+    }
+    let cookie = login_resp
+        .headers()
+        .get_all(axum::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|s| s.split(';').next())
+        .collect::<Vec<_>>()
+        .join("; ");
+    if cookie.is_empty() { None } else { Some(cookie) }
+}
+
+pub async fn resolve_probe_config(
+    state: &AppState,
+    url_override: Option<&str>,
+    pass_override: Option<&str>,
+) -> Result<(String, String)> {
+    let saved_url = state
+        .db
+        .get_setting("probe_sync_url")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        .unwrap_or_default();
+    let raw_url = url_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            let t = saved_url.trim();
+            if t.is_empty() { None } else { Some(t.to_string()) }
+        })
+        .or_else(|| state.config.monitor_url.clone())
+        .ok_or_else(|| anyhow!("未配置极简探针地址（probe_sync_url 或 PANEL_MONITOR_URL）"))?;
+    let base = raw_url.trim_end_matches('/').to_string();
+
+    let is_local_monitor = state
+        .config
+        .monitor_url
+        .as_deref()
+        .is_some_and(|m| m.trim_end_matches('/') == base);
+    let allow_local = state
+        .db
+        .get_setting("fetch_allow_local")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !is_local_monitor && !allow_local {
+        validate_external_url(&base).await?;
+    }
+
+    let saved_pass = state
+        .db
+        .get_setting("probe_sync_password")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        .unwrap_or_default();
+    let mon_pass = state
+        .db
+        .get_setting("monitor_admin_password")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        .unwrap_or_default();
+    let password = pass_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != SECRET_MASK)
+        .map(ToOwned::to_owned)
+        .or_else(|| if saved_pass.trim().is_empty() { None } else { Some(saved_pass) })
+        .unwrap_or(mon_pass);
+
+    Ok((base, password))
+}
+
+pub async fn fetch_monitor_nodes(
+    state: &AppState,
+    base: &str,
+    password: &str,
+) -> Result<Vec<Value>> {
+    let url = format!("{}/api/nodes", base.trim_end_matches('/'));
+    let mut req = state.http.get(&url).timeout(Duration::from_secs(10));
+    if !password.trim().is_empty() {
+        if let Some(cookie) = probe_login_cookie(state, base, password).await {
+            req = req.header(axum::http::header::COOKIE, cookie);
+        }
+    }
+    let resp = req.send().await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("极简探针返回 HTTP {}", resp.status());
+    }
+    let body: Value = resp.json().await?;
+    let arr = body
+        .get("nodes")
+        .and_then(|v| v.as_array())
+        .or_else(|| body.as_array())
+        .cloned()
+        .ok_or_else(|| anyhow!("极简探针 /api/nodes 响应格式异常"))?;
+    Ok(arr)
+}
+
+fn country_to_flag(code: &str) -> String {
+    let upper = code.trim().to_ascii_uppercase();
+    if upper.len() != 2 || !upper.bytes().all(|b| b.is_ascii_uppercase()) {
+        return String::new();
+    }
+    upper
+        .bytes()
+        .filter_map(|b| char::from_u32(0x1F1E6 + u32::from(b - b'A')))
+        .collect()
+}
+
+fn parse_probe_expires_at(raw: Option<&str>) -> Option<i64> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.timestamp());
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        return d.and_hms_opt(23, 59, 59).map(|dt| dt.and_utc().timestamp());
+    }
+    None
+}
+
+fn extract_probe_host(pn: &Value) -> String {
+    for key in ["ipv4", "ip", "ipv6", "hostname"] {
+        if let Some(s) = pn.get(key).and_then(|v| v.as_str()).map(str::trim) {
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    if let Some(arr) = pn.get("addresses").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item
+                .get("address")
+                .or_else(|| item.get("ip"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+            {
+                if !s.is_empty() {
+                    return s.to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+pub async fn sync_nodes_from_probe(
+    state: &AppState,
+    url_override: Option<&str>,
+    pass_override: Option<&str>,
+) -> Result<Value> {
+    let (base, password) = resolve_probe_config(state, url_override, pass_override).await?;
+    let probe_nodes = fetch_monitor_nodes(state, &base, &password).await?;
+    let existing = state.db.list_nodes().await?;
+
+    let mut by_probe_id: HashMap<String, crate::db::models::NodeRow> = HashMap::new();
+    let mut by_name: HashMap<String, crate::db::models::NodeRow> = HashMap::new();
+    for n in existing {
+        if let Some(pid) = &n.probe_node_id {
+            by_probe_id.insert(pid.clone(), n.clone());
+        }
+        by_name.insert(n.name.clone(), n);
+    }
+
+    let http_base = crate::agent_hub::resolve_public_http_base_url(state).await;
+    let install_base = if http_base.is_empty() {
+        "https://YOUR_PANEL_HOST".to_string()
+    } else {
+        http_base
+    };
+
+    let mut created_count = 0usize;
+    let mut updated_count = 0usize;
+    let mut created_nodes = Vec::new();
+
+    for pn in &probe_nodes {
+        let Some(pid) = pn
+            .get("id")
+            .and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(ToOwned::to_owned)))
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        let raw_name = pn["name"].as_str().unwrap_or("").trim();
+        let name = if raw_name.is_empty() {
+            format!("Probe-{pid}")
+        } else {
+            raw_name.to_string()
+        };
+        let region_code = pn["country"].as_str().unwrap_or("").trim().to_ascii_uppercase();
+        let flag = country_to_flag(&region_code);
+        let extracted_host = extract_probe_host(pn);
+        let group = pn["group"].as_str().unwrap_or("").trim();
+        let billing_cycle = match pn["billing_cycle"].as_str().unwrap_or("monthly") {
+            "quarterly" | "half_yearly" | "yearly" | "one_time" => {
+                pn["billing_cycle"].as_str().unwrap_or("monthly").to_string()
+            }
+            _ => "monthly".to_string(),
+        };
+        let price_cents = (pn["price"].as_f64().unwrap_or(0.0) * 100.0).round() as i64;
+        let currency = pn["currency"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("USD")
+            .to_string();
+        let expires_at = parse_probe_expires_at(pn["expires_at"].as_str());
+        let reset_day = pn["traffic_reset_day"]
+            .as_i64()
+            .filter(|d| (1..=31).contains(d));
+
+        if let Some(cur) = by_probe_id.get(&pid).or_else(|| by_name.get(&name)) {
+            let next_host = if (cur.public_host.is_empty() || cur.public_host == cur.name)
+                && !extracted_host.is_empty()
+            {
+                extracted_host
+            } else {
+                cur.public_host.clone()
+            };
+            let next_tags = if cur.tags.is_empty() && !group.is_empty() {
+                vec![group.to_string()]
+            } else {
+                cur.tags.clone()
+            };
+            let next_flag = if flag.is_empty() {
+                cur.flag_emoji.clone()
+            } else {
+                flag
+            };
+            let next_region = if region_code.is_empty() {
+                cur.region_code.clone()
+            } else {
+                region_code
+            };
+            state
+                .db
+                .update_node(
+                    &cur.id,
+                    &name,
+                    &next_region,
+                    &next_flag,
+                    &next_host,
+                    Some(pid),
+                    next_tags,
+                    &billing_cycle,
+                    price_cents,
+                    &currency,
+                    expires_at.or(cur.expires_at),
+                    reset_day.or(cur.traffic_reset_day),
+                )
+                .await?;
+            updated_count += 1;
+        } else {
+            let new_id = uuid::Uuid::new_v4().to_string();
+            let raw_token = random_token(24);
+            let token_hash = sha256_hex(&raw_token);
+            let needs_host = extracted_host.is_empty();
+            let public_host = if needs_host {
+                name.clone()
+            } else {
+                extracted_host
+            };
+            let tags = if group.is_empty() {
+                vec!["probe-sync".to_string()]
+            } else {
+                vec![group.to_string()]
+            };
+            state
+                .db
+                .create_node(
+                    new_id.clone(),
+                    name.clone(),
+                    region_code,
+                    flag,
+                    public_host.clone(),
+                    token_hash,
+                    Some(pid.clone()),
+                    tags,
+                    billing_cycle,
+                    price_cents,
+                    currency,
+                    expires_at,
+                    reset_day,
+                )
+                .await?;
+            let install_cmd = format!(
+                "curl -fsSL {install_base}/install-agent.sh | sudo bash -s -- --server {install_base} --token {raw_token}"
+            );
+            created_nodes.push(json!({
+                "id": new_id,
+                "name": name,
+                "public_host": public_host,
+                "probe_node_id": pid,
+                "agent_token": raw_token,
+                "install_command": install_cmd,
+                "needs_host": needs_host,
+            }));
+            created_count += 1;
+        }
+    }
+
+    if created_count > 0 || updated_count > 0 {
+        state.sub_cache.invalidate();
+    }
+
+    Ok(json!({
+        "ok": true,
+        "probe_url": base,
+        "total_probe_nodes": probe_nodes.len(),
+        "created_count": created_count,
+        "updated_count": updated_count,
+        "created_nodes": created_nodes,
+    }))
 }

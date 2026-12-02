@@ -200,7 +200,11 @@ export function DashboardPage({
           tone={data.nodes_online > 0 ? 'success' : 'default'}
           sub={
             data.probe_connected
-              ? `联动 ${data.probe_nodes ?? 0} 个探针`
+              ? `联动 ${
+                  Array.isArray(data.probe_nodes)
+                    ? data.probe_nodes.length
+                    : data.probe_nodes ?? 0
+                } 个探针`
               : '直连 Agent 心跳'
           }
         />
