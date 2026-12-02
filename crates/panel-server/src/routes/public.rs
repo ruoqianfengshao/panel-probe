@@ -503,12 +503,16 @@ pub async fn serve_agent_binary(
 
 const STATUS_HISTORY_SHIM: &str = r#"<script>(function(){var P='/status',H=history,oPush=H.pushState.bind(H),oRep=H.replaceState.bind(H);function toIn(u){if(typeof u!=='string')return u;return u.indexOf(P)===0?(u.slice(P.length)||'/'):u;}function toOut(u){if(typeof u!=='string'||u.charAt(0)!=='/')return u;if(u==='/')return P;return(u===P||u.indexOf(P+'/')===0)?u:P+u;}oRep(H.state,'',toIn(location.pathname)+location.search+location.hash);H.pushState=function(s,t,u){return oPush(s,t,toOut(u));};H.replaceState=function(s,t,u){return oRep(s,t,toOut(u));};window.addEventListener('DOMContentLoaded',function(){oRep(H.state,'',toOut(location.pathname+location.search+location.hash));},{once:true});window.addEventListener('popstate',function(){var p=location.pathname;if(p===P||p.indexOf(P+'/')===0){oRep(H.state,'',toIn(p)+location.search+location.hash);queueMicrotask(function(){oRep(H.state,'',toOut(location.pathname+location.search+location.hash));});}},true);})();</script>"#;
 
-fn rewrite_status_text(input: &str, is_html: bool) -> String {
+fn rewrite_status_text(input: &str, is_html: bool, is_js: bool, is_css: bool) -> String {
     let mut out = input
         .replace("\"/assets/", "\"/status/assets/")
         .replace("'/assets/", "'/status/assets/")
         .replace("`/assets/", "`/status/assets/")
         .replace("}/assets/", "}/status/assets/")
+        .replace("\"/images/", "\"/status/images/")
+        .replace("'/images/", "'/status/images/")
+        .replace("`/images/", "`/status/images/")
+        .replace("}/images/", "}/status/images/")
         .replace("\"/api/", "\"/status/api/")
         .replace("'/api/", "'/status/api/")
         .replace("`/api/", "`/status/api/")
@@ -518,6 +522,14 @@ fn rewrite_status_text(input: &str, is_html: bool) -> String {
         .replace("\"/admin/", "\"/status/admin/")
         .replace("'/admin/", "'/status/admin/")
         .replace("`/admin", "`/status/admin");
+    if is_js {
+        out = out.replace("\"assets/", "\"status/assets/");
+    }
+    if is_css {
+        out = out
+            .replace("url(/assets/", "url(/status/assets/")
+            .replace("url(/images/", "url(/status/images/");
+    }
     if is_html {
         out = out
             .replace("\"/manifest.json\"", "\"/status/manifest.json\"")
@@ -603,9 +615,10 @@ pub async fn status_rewrite_middleware(
         .unwrap_or("");
     let is_html = ct_str.contains("text/html");
     let is_js = ct_str.contains("javascript");
+    let is_css = ct_str.contains("text/css");
     let is_theme_cfg_json =
         ct_str.contains("application/json") && req_path.starts_with("/api/themes/") && req_path.ends_with("/config");
-    if (!is_html && !is_js && !is_theme_cfg_json)
+    if (!is_html && !is_js && !is_css && !is_theme_cfg_json)
         || parts.status == StatusCode::NO_CONTENT
         || parts.status == StatusCode::NOT_MODIFIED
     {
@@ -618,8 +631,9 @@ pub async fn status_rewrite_middleware(
     let text = String::from_utf8_lossy(&bytes);
     let rewritten = if is_theme_cfg_json {
         text.replace("\"/assets/", "\"/status/assets/")
+            .replace("\"/images/", "\"/status/images/")
     } else {
-        rewrite_status_text(&text, is_html)
+        rewrite_status_text(&text, is_html, is_js, is_css)
     };
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(header::ETAG);
@@ -703,9 +717,10 @@ pub async fn proxy_status_page(
 
             let is_html = ct_str.contains("text/html");
             let is_js = ct_str.contains("javascript");
-            let body = if is_html || is_js {
+            let is_css = ct_str.contains("text/css");
+            let body = if is_html || is_js || is_css {
                 let text = String::from_utf8_lossy(&bytes);
-                Body::from(rewrite_status_text(&text, is_html))
+                Body::from(rewrite_status_text(&text, is_html, is_js, is_css))
             } else {
                 Body::from(bytes)
             };
