@@ -1294,5 +1294,64 @@ mod tests {
             .unwrap();
             assert!(html.contains("var P='/status'"), "missing history shim on {uri}");
         }
+
+        // 4. Setting public_page = off blocks anonymous /status/api/nodes, but Panel-Probe admin session bridges automatically!
+        let off_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/admin/probe/settings")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({ "public_page": false }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(off_resp.status(), StatusCode::OK);
+
+        let anon_nodes = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/status/api/nodes")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(anon_nodes.status(), StatusCode::UNAUTHORIZED);
+
+        let bridged_me = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/status/api/me")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bridged_me.status(), StatusCode::OK);
+        let me_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(bridged_me.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(me_json["authed"], true);
+        assert_eq!(me_json["public_page"], false);
+
+        let bridged_nodes = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/status/api/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bridged_nodes.status(), StatusCode::OK);
     }
 }

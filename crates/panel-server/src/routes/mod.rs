@@ -219,6 +219,7 @@ pub fn build_main_router(state: AppState, include_admin: bool) -> Router {
         );
 
     let embedded = state.embedded_monitor.clone();
+    let status_state = state.clone();
     if embedded.is_none() {
         app = app
             .route("/status", any(public::proxy_status_page))
@@ -244,7 +245,7 @@ pub fn build_main_router(state: AppState, include_admin: bool) -> Router {
     };
 
     if let Some(hub) = embedded {
-        let status_svc = public::build_embedded_status_router(hub.clone());
+        let status_svc = public::build_embedded_status_router(hub.clone(), status_state);
         router = router
             .nest("/status", status_svc.clone())
             .route(

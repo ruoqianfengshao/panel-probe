@@ -39,6 +39,7 @@ mod embed_impl {
         pub router: axum::Router,
         pub db_path: std::path::PathBuf,
         pub themes_dir: std::path::PathBuf,
+        internal_session: std::sync::Arc<std::sync::Mutex<Option<(String, i64)>>>,
     }
 
     impl EmbeddedMonitor {
@@ -88,7 +89,25 @@ mod embed_impl {
                 router,
                 db_path: db_path.to_path_buf(),
                 themes_dir: themes_dir.to_path_buf(),
+                internal_session: std::sync::Arc::new(std::sync::Mutex::new(None)),
             })
+        }
+
+        /// Returns a cached 24h `monitor_session` token stored in `monitor.db`, allowing
+        /// authenticated Panel-Probe admins to access `/status` & `/status/admin` seamlessly.
+        pub fn internal_admin_session_token(&self) -> anyhow::Result<String> {
+            let now = chrono::Utc::now().timestamp();
+            let mut guard = self.internal_session.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((tok, exp)) = guard.as_ref() {
+                if now + 3600 < *exp {
+                    return Ok(tok.clone());
+                }
+            }
+            let tok = auth::random_token();
+            let exp = now + 86_400;
+            self.app.db.create_session(&auth::sha256(&tok), exp)?;
+            *guard = Some((tok.clone(), exp));
+            Ok(tok)
         }
 
         /// Reads all visible nodes and live telemetry directly from monitor-hub's in-memory snapshot/DB.

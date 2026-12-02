@@ -508,9 +508,16 @@ fn rewrite_status_text(input: &str, is_html: bool) -> String {
         .replace("\"/assets/", "\"/status/assets/")
         .replace("'/assets/", "'/status/assets/")
         .replace("`/assets/", "`/status/assets/")
+        .replace("}/assets/", "}/status/assets/")
         .replace("\"/api/", "\"/status/api/")
         .replace("'/api/", "'/status/api/")
-        .replace("`/api/", "`/status/api/");
+        .replace("`/api/", "`/status/api/")
+        .replace("}/api/", "}/status/api/")
+        .replace("\"/admin\"", "\"/status/admin\"")
+        .replace("'/admin'", "'/status/admin'")
+        .replace("\"/admin/", "\"/status/admin/")
+        .replace("'/admin/", "'/status/admin/")
+        .replace("`/admin", "`/status/admin");
     if is_html {
         out = out
             .replace("\"/manifest.json\"", "\"/status/manifest.json\"")
@@ -525,9 +532,11 @@ fn rewrite_status_text(input: &str, is_html: bool) -> String {
 
 /// Axum middleware wrapping the in-process embedded `monitor-hub` router when mounted under `/status`.
 /// Strips `Accept-Encoding` so compressed upstream assets are rewritten as plain text before
-/// outer `CompressionLayer`, adapts HTML/JS `/assets/` and `/api/` prefixes, injects the SPA
-/// history shim, and rewrites root-relative redirects cleanly under `/status`.
+/// outer `CompressionLayer`, bridges authenticated Panel-Probe admin sessions into `monitor_session`,
+/// adapts HTML/JS/theme-config `/assets/` and `/api/` prefixes, injects the SPA history shim, and
+/// rewrites root-relative redirects cleanly under `/status`.
 pub async fn status_rewrite_middleware(
+    State(state): State<AppState>,
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
@@ -536,7 +545,37 @@ pub async fn status_rewrite_middleware(
         .get(header::UPGRADE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    let req_path = req.uri().path().to_string();
     req.headers_mut().remove(header::ACCEPT_ENCODING);
+
+    // Bridge authenticated Panel-Probe admin session (`panel_session`) into embedded monitor-hub
+    // so admins logged into Panel-Probe can view/manage `/status` even when `public_page` is off.
+    if let Some(hub) = &state.embedded_monitor {
+        let has_mon_cookie = crate::auth::extract_cookie(req.headers(), "monitor_session").is_some();
+        if !has_mon_cookie {
+            if let Some(panel_tok) = crate::auth::extract_cookie(req.headers(), crate::auth::SESSION_COOKIE) {
+                let hash = crate::crypto::sha256_hex(&panel_tok);
+                if matches!(state.db.verify_admin_session(&hash).await, Ok(Some(_))) {
+                    if let Ok(mon_tok) = hub.internal_admin_session_token() {
+                        let existing = req
+                            .headers()
+                            .get(header::COOKIE)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .trim();
+                        let next_cookie = if existing.is_empty() {
+                            format!("monitor_session={mon_tok}")
+                        } else {
+                            format!("{existing}; monitor_session={mon_tok}")
+                        };
+                        if let Ok(val) = HeaderValue::from_str(&next_cookie) {
+                            req.headers_mut().insert(header::COOKIE, val);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let resp = next.run(req).await;
     if is_ws || resp.status() == StatusCode::SWITCHING_PROTOCOLS {
@@ -564,7 +603,9 @@ pub async fn status_rewrite_middleware(
         .unwrap_or("");
     let is_html = ct_str.contains("text/html");
     let is_js = ct_str.contains("javascript");
-    if (!is_html && !is_js)
+    let is_theme_cfg_json =
+        ct_str.contains("application/json") && req_path.starts_with("/api/themes/") && req_path.ends_with("/config");
+    if (!is_html && !is_js && !is_theme_cfg_json)
         || parts.status == StatusCode::NO_CONTENT
         || parts.status == StatusCode::NOT_MODIFIED
     {
@@ -575,7 +616,11 @@ pub async fn status_rewrite_middleware(
         .await
         .unwrap_or_default();
     let text = String::from_utf8_lossy(&bytes);
-    let rewritten = rewrite_status_text(&text, is_html);
+    let rewritten = if is_theme_cfg_json {
+        text.replace("\"/assets/", "\"/status/assets/")
+    } else {
+        rewrite_status_text(&text, is_html)
+    };
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(header::ETAG);
     Response::from_parts(parts, Body::from(rewritten))
@@ -583,10 +628,14 @@ pub async fn status_rewrite_middleware(
 
 pub fn build_embedded_status_router(
     hub: std::sync::Arc<monitor_embed::EmbeddedMonitor>,
+    state: AppState,
 ) -> axum::Router {
     hub.router
         .clone()
-        .layer(axum::middleware::from_fn(status_rewrite_middleware))
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            status_rewrite_middleware,
+        ))
 }
 
 /// Proxies `/status` and `/status/*` to the internal `monitor-probe/monitor` server.
