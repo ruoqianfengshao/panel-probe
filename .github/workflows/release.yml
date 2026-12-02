@@ -142,7 +142,9 @@ jobs:
           cp staging/agent/node-agent-linux-x86_64 dist-release/node-agent-linux-x86_64
           cp staging/agent/node-agent-linux-aarch64 dist-release/node-agent-linux-aarch64
           tar -czf dist-release/panel-probe-linux-amd64.tar.gz -C staging .
+          (cd dist-release && sha256sum panel-probe-linux-amd64.tar.gz node-agent-linux-x86_64 node-agent-linux-aarch64 > sha256sums.txt)
           ls -lh dist-release staging staging/agent
+          cat dist-release/sha256sums.txt
 
       - uses: actions/upload-artifact@v7
         with:
@@ -161,7 +163,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist-release/* --generate-notes --repo "$GITHUB_REPOSITORY"
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --generate-notes --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release upload "$GITHUB_REF_NAME" dist-release/* --clobber --repo "$GITHUB_REPOSITORY"
 
   docker:
     needs: build-linux
