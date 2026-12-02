@@ -5,6 +5,10 @@ members = [
     "crates/panel-server",
     "crates/node-agent",
 ]
+exclude = [
+    "vendor/monitor-agent",
+    "vendor/monitor-server",
+]
 
 [workspace.package]
 version = "0.1.0"

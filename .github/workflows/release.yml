@@ -102,6 +102,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-linux
+          workspaces: |
+            .
+            vendor/monitor-server
 
       - name: Build release binaries (x86_64 panel + x86_64/arm64 node-agent)
         run: |
@@ -113,7 +116,8 @@ jobs:
       - name: Build optional monitor-hub
         if: github.event_name != 'workflow_dispatch' || inputs.build_monitor_hub
         run: |
-          cargo build --release --manifest-path vendor/monitor-server/Cargo.toml
+          (cd vendor/monitor-server/web-admin && npm ci && npm run build)
+          (cd vendor/monitor-server && cargo build --release --locked)
 
       - name: Stage runtime bundle and archives
         run: |
