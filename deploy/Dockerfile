@@ -1,5 +1,5 @@
 # Multi-stage build for Panel-Probe (panel-server + monitor-probe/monitor + React UI)
-FROM node:22-bookworm-slim AS web-builder
+FROM node:24-trixie-slim AS web-builder
 WORKDIR /build/web
 RUN npm install -g pnpm
 COPY web/package.json web/pnpm-lock.yaml* ./
@@ -7,7 +7,7 @@ RUN pnpm install --frozen-lockfile || pnpm install
 COPY web/ ./
 RUN pnpm build
 
-FROM rust:1.90-bookworm AS rust-builder
+FROM rust:1-trixie AS rust-builder
 ARG BUILD_MONITOR_HUB=1
 WORKDIR /build
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
@@ -24,7 +24,7 @@ RUN mkdir -p /opt/optional-bin && \
       cp target/release/monitor-hub /opt/optional-bin/monitor-hub; \
     fi
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
