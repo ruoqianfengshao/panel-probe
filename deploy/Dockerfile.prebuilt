@@ -1,0 +1,14 @@
+# Lightweight runtime-only Dockerfile used by GitHub Actions (build context = staging/).
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+
+COPY --chmod=0755 panel-server /usr/local/bin/panel-server
+COPY --chmod=0755 agent/ /app/agent/
+COPY --chmod=0755 optional-bin/ /usr/local/bin/
+COPY web/dist /app/web/dist
+COPY --chmod=0755 entrypoint.sh /app/entrypoint.sh
+
+VOLUME ["/data"]
+EXPOSE 8080 8081
+ENTRYPOINT ["/app/entrypoint.sh"]

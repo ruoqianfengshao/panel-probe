@@ -1,8 +1,10 @@
 services:
   panel-probe:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
+    image: ghcr.io/ruoqianfengshao/panel-probe:latest
+    # 如需本地源码构建（不推荐在 2G 内存小鸡上直接执行），可取消下面注释并删掉 image:
+    # build:
+    #   context: ..
+    #   dockerfile: deploy/Dockerfile
     container_name: panel-probe
     restart: unless-stopped
     ports:
