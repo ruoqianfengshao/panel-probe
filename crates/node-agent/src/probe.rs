@@ -126,6 +126,12 @@ pub async fn run_probe_loop(server: String, probe_token: String, interval_secs: 
     }
 }
 
+fn collect_facts(collector: &mut Collector) -> Facts {
+    let mut facts = collector.facts();
+    facts.agent_version = format!("1.3.0+node-agent-{}", env!("CARGO_PKG_VERSION"));
+    facts
+}
+
 async fn run_probe_session(
     url: &str,
     token: &str,
@@ -146,7 +152,7 @@ async fn run_probe_session(
     .await
     .map_err(|_| anyhow!("probe ws connect timeout"))??;
 
-    let mut facts: Facts = collector.facts();
+    let mut facts: Facts = collect_facts(collector);
     let mut hello = serde_json::to_value(&facts)?;
     if let Some(map) = hello.as_object_mut() {
         for (k, v) in collector.capacities() {
@@ -181,7 +187,7 @@ async fn run_probe_session(
                 }
             }
             _ = recheck.tick() => {
-                let fresh = collector.facts();
+                let fresh = collect_facts(collector);
                 if fresh != facts {
                     let frame = json!({ "method": "hello", "params": serde_json::to_value(&fresh)? }).to_string();
                     if let Err(e) = ws.send(Message::Text(frame.into())).await {

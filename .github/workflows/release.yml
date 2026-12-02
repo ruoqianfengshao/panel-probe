@@ -74,10 +74,12 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install ARM64 cross-compiler for node-agent
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - name: Install Zig and cargo-zigbuild for static musl and glibc cross-builds
+        uses: mlugg/setup-zig@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
 
       - uses: pnpm/action-setup@v6
         with:
@@ -97,7 +99,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -106,13 +108,12 @@ jobs:
             .
             vendor/monitor-server
 
-      - name: Build release binaries (x86_64 + arm64 panel-server and node-agent)
+      - name: Build release binaries (x86_64 + arm64 panel-server and static musl node-agent)
         run: |
-          cargo build --release --target x86_64-unknown-linux-gnu -p panel-server -p node-agent
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-          CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
-          AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar \
-            cargo build --release --target aarch64-unknown-linux-gnu -p panel-server -p node-agent
+          cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 -p panel-server
+          cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31 -p panel-server
+          cargo zigbuild --release --target x86_64-unknown-linux-musl -p node-agent
+          cargo zigbuild --release --target aarch64-unknown-linux-musl -p node-agent
 
       - name: Build optional monitor-hub
         if: github.event_name != 'workflow_dispatch' || inputs.build_monitor_hub
@@ -129,8 +130,8 @@ jobs:
           cp target/x86_64-unknown-linux-gnu/release/panel-server staging/panel-server
           cp target/aarch64-unknown-linux-gnu/release/panel-server staging-arm64/panel-server
           for dir in staging staging-arm64; do
-            cp target/x86_64-unknown-linux-gnu/release/node-agent "$dir/agent/node-agent-linux-x86_64"
-            cp target/aarch64-unknown-linux-gnu/release/node-agent "$dir/agent/node-agent-linux-aarch64"
+            cp target/x86_64-unknown-linux-musl/release/node-agent "$dir/agent/node-agent-linux-x86_64"
+            cp target/aarch64-unknown-linux-musl/release/node-agent "$dir/agent/node-agent-linux-aarch64"
             cp -r web/dist "$dir/web/dist"
             cp deploy/entrypoint.sh "$dir/entrypoint.sh"
             chmod +x "$dir/panel-server" "$dir/agent/node-agent-linux-"* "$dir/entrypoint.sh"

@@ -42,7 +42,12 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 if ! id -u panel-agent >/dev/null 2>&1; then
-  useradd --system --no-create-home --shell /usr/sbin/nologin panel-agent
+  if command -v useradd >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin panel-agent
+  else
+    addgroup -S panel-agent 2>/dev/null || true
+    adduser -S -D -H -s /sbin/nologin -G panel-agent panel-agent
+  fi
 fi
 
 mkdir -p /opt/panel-agent/bin /var/lib/panel-agent
@@ -70,7 +75,8 @@ if [[ -n "$PROBE_TOKEN" ]]; then
   PROBE_ARG="--probe-token ${PROBE_TOKEN}"
 fi
 
-cat >/etc/systemd/system/panel-agent.service <<EOF
+if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+  cat >/etc/systemd/system/panel-agent.service <<EOF
 [Unit]
 Description=Panel-Probe Unified Node Agent (Non-Root Sandbox)
 After=network-online.target
@@ -99,11 +105,55 @@ ReadWritePaths=/var/lib/panel-agent /opt/panel-agent
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload
-systemctl enable panel-agent
-if [[ -x /opt/panel-agent/bin/node-agent ]]; then
-  systemctl restart panel-agent
-  echo "panel-agent service started as unprivileged user 'panel-agent'."
+  systemctl daemon-reload
+  systemctl enable panel-agent
+  if [[ -x /opt/panel-agent/bin/node-agent ]]; then
+    systemctl restart panel-agent
+    echo "panel-agent service started as unprivileged user 'panel-agent'."
+  else
+    echo "Service registered. Place the compiled node-agent binary at /opt/panel-agent/bin/node-agent and run: systemctl start panel-agent"
+  fi
+elif command -v rc-service >/dev/null 2>&1; then
+  cat >/opt/panel-agent/agent.env <<EOF
+PROBE_TOKEN=${PROBE_TOKEN}
+EOF
+  chown root:root /opt/panel-agent/agent.env
+  chmod 600 /opt/panel-agent/agent.env
+
+  cat >/etc/init.d/panel-agent <<EOF
+#!/sbin/openrc-run
+description="Panel-Probe Unified Node Agent"
+command="/opt/panel-agent/bin/node-agent"
+command_args="--server ${SERVER} --token ${TOKEN} --data-dir /var/lib/panel-agent"
+supervisor="supervise-daemon"
+command_user="panel-agent:panel-agent"
+directory="/var/lib/panel-agent"
+respawn_delay=5
+output_log="/var/log/panel-agent.log"
+error_log="/var/log/panel-agent.log"
+
+depend() {
+	need net
+}
+
+start_pre() {
+	checkpath --file --owner panel-agent:panel-agent --mode 0600 /var/log/panel-agent.log
+	if [ -f /opt/panel-agent/agent.env ]; then
+		set -a
+		. /opt/panel-agent/agent.env
+		set +a
+	fi
+}
+EOF
+  chmod 755 /etc/init.d/panel-agent
+  rc-update add panel-agent default
+  if [[ -x /opt/panel-agent/bin/node-agent ]]; then
+    rc-service panel-agent restart
+    echo "panel-agent OpenRC service started as unprivileged user 'panel-agent'."
+  else
+    echo "OpenRC service registered. Place the compiled node-agent binary at /opt/panel-agent/bin/node-agent and run: rc-service panel-agent start"
+  fi
 else
-  echo "Service registered. Place the compiled node-agent binary at /opt/panel-agent/bin/node-agent and run: systemctl start panel-agent"
+  echo "Neither systemd nor OpenRC detected. Run manually: /opt/panel-agent/bin/node-agent --server ${SERVER} --token ${TOKEN} --data-dir /var/lib/panel-agent ${PROBE_ARG}"
+  exit 1
 fi

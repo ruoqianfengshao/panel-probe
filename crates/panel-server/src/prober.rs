@@ -403,11 +403,47 @@ fn parse_probe_expires_at(raw: Option<&str>) -> Option<i64> {
     None
 }
 
+fn is_public_ip(raw: &str) -> bool {
+    let Ok(ip) = raw.trim().parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+            !v4.is_private()
+                && !v4.is_loopback()
+                && !v4.is_link_local()
+                && !v4.is_broadcast()
+                && !v4.is_documentation()
+                && !v4.is_unspecified()
+                && !v4.is_multicast()
+                && !is_cgnat
+        }
+        std::net::IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            !v6.is_loopback()
+                && !v6.is_unspecified()
+                && !v6.is_multicast()
+                && !is_ula
+                && !is_link_local
+        }
+    }
+}
+
+fn is_non_public_ip(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.parse::<std::net::IpAddr>().is_ok() && !is_public_ip(trimmed)
+}
+
 fn extract_probe_host(pn: &Value) -> String {
-    for key in ["ipv4", "ip", "ipv6", "hostname"] {
+    let mut candidates: Vec<String> = Vec::new();
+    for key in ["ip", "ipv4", "ipv6"] {
         if let Some(s) = pn.get(key).and_then(|v| v.as_str()).map(str::trim) {
             if !s.is_empty() {
-                return s.to_string();
+                candidates.push(s.to_string());
             }
         }
     }
@@ -420,9 +456,20 @@ fn extract_probe_host(pn: &Value) -> String {
                 .map(str::trim)
             {
                 if !s.is_empty() {
-                    return s.to_string();
+                    candidates.push(s.to_string());
                 }
             }
+        }
+    }
+    if let Some(pub_ip) = candidates.iter().find(|s| is_public_ip(s)) {
+        return pub_ip.clone();
+    }
+    if let Some(first) = candidates.into_iter().next() {
+        return first;
+    }
+    if let Some(h) = pn.get("hostname").and_then(|v| v.as_str()).map(str::trim) {
+        if !h.is_empty() {
+            return h.to_string();
         }
     }
     String::new()
@@ -494,7 +541,9 @@ pub async fn sync_nodes_from_probe(
             .filter(|d| (1..=31).contains(d));
 
         if let Some(cur) = by_probe_id.get(&pid).or_else(|| by_name.get(&name)) {
-            let next_host = if (cur.public_host.is_empty() || cur.public_host == cur.name)
+            let next_host = if (cur.public_host.is_empty()
+                || cur.public_host == cur.name
+                || (is_non_public_ip(&cur.public_host) && is_public_ip(&extracted_host)))
                 && !extracted_host.is_empty()
             {
                 extracted_host
@@ -595,4 +644,36 @@ pub async fn sync_nodes_from_probe(
         "updated_count": updated_count,
         "created_nodes": created_nodes,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_probe_host, is_non_public_ip, is_public_ip};
+    use serde_json::json;
+
+    #[test]
+    fn prefers_public_ip_over_private_interface_ipv4() {
+        let node = json!({
+            "id": 1,
+            "name": "oracle-san-jose-arm",
+            "ip": "170.9.13.84",
+            "ipv4": "10.0.0.160",
+            "ipv6": "2603:c024:c01f:5a01::1"
+        });
+        assert_eq!(extract_probe_host(&node), "170.9.13.84");
+    }
+
+    #[test]
+    fn skips_cgnat_and_rfc1918_for_public_ipv6() {
+        let node = json!({
+            "ip": "100.64.0.10",
+            "ipv4": "172.24.47.241",
+            "ipv6": "2602:f32b:1:3227::1"
+        });
+        assert_eq!(extract_probe_host(&node), "2602:f32b:1:3227::1");
+        assert!(is_non_public_ip("100.64.0.10"));
+        assert!(is_non_public_ip("172.24.47.241"));
+        assert!(!is_non_public_ip("node.example.com"));
+        assert!(is_public_ip("68.164.13.244"));
+    }
 }

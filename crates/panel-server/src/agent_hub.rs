@@ -1,14 +1,15 @@
 use axum::{
     extract::{
         ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade},
-        State,
+        ConnectInfo, State,
     },
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, RwLock};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -643,16 +644,41 @@ pub async fn agent_pull_sync_handler(
 pub async fn probe_ws_proxy_handler(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
     State(state): State<AppState>,
 ) -> Response {
     let Some(monitor_url) = state.config.monitor_url.clone() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "monitor-probe backend not configured")
             .into_response();
     };
-    let auth_header = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .map(ToOwned::to_owned);
+    let forward_header_names = [
+        header::AUTHORIZATION,
+        header::USER_AGENT,
+        HeaderName::from_static("cf-connecting-ip"),
+        HeaderName::from_static("x-forwarded-for"),
+        HeaderName::from_static("x-real-ip"),
+    ];
+    let mut forwarded: Vec<(HeaderName, HeaderValue)> = forward_header_names
+        .iter()
+        .filter_map(|name| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| HeaderValue::from_str(s).ok())
+                .map(|val| (name.clone(), val))
+        })
+        .collect();
+    let has_ip_hdr = forwarded.iter().any(|(n, _)| {
+        let s = n.as_str();
+        s == "cf-connecting-ip" || s == "x-forwarded-for" || s == "x-real-ip"
+    });
+    if !has_ip_hdr {
+        if let Some(axum::extract::Extension(ConnectInfo(addr))) = peer {
+            if let Ok(val) = HeaderValue::from_str(&addr.ip().to_string()) {
+                forwarded.push((HeaderName::from_static("x-forwarded-for"), val));
+            }
+        }
+    }
 
     ws.on_upgrade(move |client_ws| async move {
         let upstream_ws_url = monitor_url
@@ -664,10 +690,8 @@ pub async fn probe_ws_proxy_handler(
         let Ok(mut req) = upstream_ws_url.into_client_request() else {
             return;
         };
-        if let Some(auth) = auth_header {
-            if let Ok(val) = auth.parse() {
-                req.headers_mut().insert(header::AUTHORIZATION, val);
-            }
+        for (name, val) in forwarded {
+            req.headers_mut().insert(name, val);
         }
         let Ok((upstream_ws, _)) = tokio_tungstenite::connect_async(req).await else {
             return;
