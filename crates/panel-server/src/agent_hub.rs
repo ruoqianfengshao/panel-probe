@@ -43,7 +43,7 @@ pub struct AgentHub {
     pub traffic_tx: mpsc::Sender<TrafficDelta>,
 }
 
-async fn resolve_public_http_base_url(state: &AppState) -> String {
+pub async fn resolve_public_http_base_url(state: &AppState) -> String {
     for key in ["agent_ws_url", "panel_public_url"] {
         if let Ok(Some(val)) = state.db.get_setting(key).await {
             if let Some(raw) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {

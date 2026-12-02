@@ -80,7 +80,10 @@ impl Db {
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;",
+             PRAGMA synchronous = NORMAL;
+             PRAGMA cache_size = -2000;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA wal_autocheckpoint = 200;",
         )?;
         Ok(conn)
     }

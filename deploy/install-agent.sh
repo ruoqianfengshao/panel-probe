@@ -22,6 +22,14 @@ if [[ -z "$SERVER" || -z "$TOKEN" ]]; then
   exit 1
 fi
 
+SERVER="${SERVER%/}"
+case "$SERVER" in
+  wss://*) HTTP_SERVER="https://${SERVER#wss://}" ;;
+  ws://*) HTTP_SERVER="http://${SERVER#ws://}" ;;
+  http://*|https://*) HTTP_SERVER="$SERVER" ;;
+  *) HTTP_SERVER="https://${SERVER}" ;;
+esac
+
 case "$ARCH" in
   x86_64|amd64) BIN_ARCH="x86_64" ;;
   aarch64|arm64) BIN_ARCH="aarch64" ;;
@@ -41,7 +49,7 @@ mkdir -p /opt/panel-agent/bin /var/lib/panel-agent
 chown -R panel-agent:panel-agent /opt/panel-agent /var/lib/panel-agent
 chmod 750 /opt/panel-agent /var/lib/panel-agent
 
-DOWNLOAD_URL="${SERVER%/}/assets/agent/node-agent-linux-${BIN_ARCH}"
+DOWNLOAD_URL="${HTTP_SERVER}/assets/agent/node-agent-linux-${BIN_ARCH}"
 echo "Downloading node-agent from ${DOWNLOAD_URL}..."
 if ! curl -fsSL "$DOWNLOAD_URL" -o /opt/panel-agent/bin/node-agent.tmp; then
   echo "Panel did not host prebuilt node-agent binary; if building locally, place binary at /opt/panel-agent/bin/node-agent"

@@ -28,7 +28,7 @@ struct RunningRule {
     handles: Vec<JoinHandle<()>>,
 }
 
-const MAX_UDP_SESSIONS: usize = 2048;
+const MAX_UDP_SESSIONS: usize = 512;
 
 pub struct ForwardManager {
     active: HashMap<String, RunningRule>,
@@ -497,7 +497,7 @@ async fn run_udp_forward(
     let sessions: Arc<tokio::sync::Mutex<HashMap<SocketAddr, Arc<UdpSocket>>>> =
         Arc::new(tokio::sync::Mutex::new(HashMap::new()));
 
-    let mut buf = vec![0u8; 65535];
+    let mut buf = vec![0u8; 16384];
     loop {
         let Ok((n, peer)) = sock.recv_from(&mut buf).await else {
             continue;
@@ -524,7 +524,7 @@ async fn run_udp_forward(
                 let map_ref = sessions.clone();
                 let c_ref = counters.clone();
                 tokio::spawn(async move {
-                    let mut rbuf = vec![0u8; 65535];
+                    let mut rbuf = vec![0u8; 16384];
                     loop {
                         match tokio::time::timeout(
                             std::time::Duration::from_secs(60),

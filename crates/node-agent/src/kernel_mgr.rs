@@ -162,6 +162,7 @@ impl KernelManager {
 
         let resp = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(180))
+            .pool_max_idle_per_host(0)
             .build()?
             .get(&spec.download_url)
             .send()
@@ -314,6 +315,7 @@ pub async fn self_upgrade_agent(download_url: &str, expected_sha256: &str) -> Re
 
     let resp = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
+        .pool_max_idle_per_host(0)
         .build()?
         .get(download_url)
         .send()

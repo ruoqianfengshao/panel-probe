@@ -26,7 +26,7 @@ impl Default for SubCache {
     fn default() -> Self {
         Self {
             revision: AtomicU64::new(1),
-            lru: Mutex::new(LruCache::new(NonZeroUsize::new(256).unwrap())),
+            lru: Mutex::new(LruCache::new(NonZeroUsize::new(128).unwrap())),
         }
     }
 }
@@ -34,6 +34,9 @@ impl Default for SubCache {
 impl SubCache {
     pub fn invalidate(&self) {
         self.revision.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut guard) = self.lru.lock() {
+            guard.clear();
+        }
     }
 
     pub fn current_rev(&self) -> u64 {

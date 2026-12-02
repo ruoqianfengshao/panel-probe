@@ -11,6 +11,7 @@ pub struct StatsCollector {
     pending: Vec<TrafficItem>,
     pending_file: PathBuf,
     grpc_http: reqwest::Client,
+    clash_http: reqwest::Client,
     blocked_user_ips: BTreeMap<String, Vec<String>>,
 }
 
@@ -23,35 +24,47 @@ impl StatsCollector {
             .unwrap_or_default();
         let grpc_http = reqwest::Client::builder()
             .http2_prior_knowledge()
+            .no_proxy()
+            .pool_max_idle_per_host(1)
             .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let clash_http = reqwest::Client::builder()
+            .no_proxy()
+            .pool_max_idle_per_host(1)
+            .timeout(Duration::from_secs(2))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             pending,
             pending_file,
             grpc_http,
+            clash_http,
             blocked_user_ips: BTreeMap::new(),
         }
     }
 
     pub async fn update_blocked_ips(&mut self, blocked: BTreeMap<String, Vec<String>>) {
         self.blocked_user_ips = blocked;
-        self.kick_blocked_connections().await;
+        if let Some(val) = self.fetch_clash_connections().await {
+            self.kick_blocked_in_snapshot(&val).await;
+        }
     }
 
-    pub async fn kick_blocked_connections(&self) {
+    async fn fetch_clash_connections(&self) -> Option<serde_json::Value> {
+        let resp = self
+            .clash_http
+            .get("http://127.0.0.1:9090/connections")
+            .send()
+            .await
+            .ok()?;
+        resp.json::<serde_json::Value>().await.ok()
+    }
+
+    async fn kick_blocked_in_snapshot(&self, val: &serde_json::Value) {
         if self.blocked_user_ips.is_empty() {
             return;
         }
-        let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(2)).build() else {
-            return;
-        };
-        let Ok(resp) = client.get("http://127.0.0.1:9090/connections").send().await else {
-            return;
-        };
-        let Ok(val) = resp.json::<serde_json::Value>().await else {
-            return;
-        };
         let Some(conns) = val.get("connections").and_then(|c| c.as_array()) else {
             return;
         };
@@ -69,7 +82,8 @@ impl StatsCollector {
             let ip = meta["sourceIP"].as_str().unwrap_or("");
             if let Some(blocked) = self.blocked_user_ips.get(utag) {
                 if blocked.iter().any(|b| b == ip) {
-                    let _ = client
+                    let _ = self
+                        .clash_http
                         .delete(format!("http://127.0.0.1:9090/connections/{conn_id}"))
                         .send()
                         .await;
@@ -123,9 +137,14 @@ impl StatsCollector {
             serde_json::to_string(&self.pending).unwrap_or_default(),
         );
 
-        // 4. Kick any newly matched blocked user IPs & sample sing-box active user IPs
-        self.kick_blocked_connections().await;
-        let (active_ips, active_ip_lists) = query_singbox_active_ips().await;
+        // 4. Fetch sing-box clash_api /connections once, evict blocked IPs & report active user IPs
+        let (active_ips, active_ip_lists) = match self.fetch_clash_connections().await {
+            Some(val) => {
+                self.kick_blocked_in_snapshot(&val).await;
+                parse_clash_connections_ips(&val)
+            }
+            None => (BTreeMap::new(), BTreeMap::new()),
+        };
 
         TrafficReportPayload {
             report_id: format!("rep_{}", uuid::Uuid::new_v4()),
@@ -157,22 +176,6 @@ impl StatsCollector {
         self.pending.clear();
         let _ = std::fs::remove_file(&self.pending_file);
     }
-}
-
-async fn query_singbox_active_ips() -> (BTreeMap<String, u32>, BTreeMap<String, Vec<String>>) {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build();
-    let Ok(c) = client else {
-        return (BTreeMap::new(), BTreeMap::new());
-    };
-    let Ok(resp) = c.get("http://127.0.0.1:9090/connections").send().await else {
-        return (BTreeMap::new(), BTreeMap::new());
-    };
-    let Ok(val) = resp.json::<serde_json::Value>().await else {
-        return (BTreeMap::new(), BTreeMap::new());
-    };
-    parse_clash_connections_ips(&val)
 }
 
 pub fn parse_clash_connections_ips(

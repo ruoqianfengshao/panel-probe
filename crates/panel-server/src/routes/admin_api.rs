@@ -429,15 +429,12 @@ pub async fn create_node(
                 .db
                 .append_audit_log(&admin.user_id, "create_node", &id, json!({}), "")
                 .await;
-            let agent_url = state
-                .db
-                .get_setting("agent_ws_url")
-                .await
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_str().map(ToOwned::to_owned))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "https://YOUR_PANEL_HOST".into());
+            let resolved_url = crate::agent_hub::resolve_public_http_base_url(&state).await;
+            let agent_url = if resolved_url.is_empty() {
+                "https://YOUR_PANEL_HOST".to_string()
+            } else {
+                resolved_url
+            };
             let probe_arg = probe_token
                 .as_ref()
                 .map(|t| format!(" --probe-token {t}"))

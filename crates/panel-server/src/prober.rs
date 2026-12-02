@@ -170,7 +170,7 @@ pub async fn probe_external_source(state: &AppState, source_id: &str) -> Result<
         .cloned()
         .unwrap_or_default();
 
-    let sem = Arc::new(Semaphore::new(16));
+    let sem = Arc::new(Semaphore::new(8));
     let mut handles = Vec::with_capacity(nodes_arr.len());
     for (idx, item) in nodes_arr.into_iter().enumerate() {
         let permit = sem.clone().acquire_owned().await?;
@@ -181,7 +181,7 @@ pub async fn probe_external_source(state: &AppState, source_id: &str) -> Result<
             let (ok, rtt_ms, err) = if host.is_empty() || port == 0 {
                 (false, 0, "invalid host/port".to_string())
             } else {
-                probe_tcp(&host, port, 3000).await
+                probe_tcp(&host, port, 2500).await
             };
             let mut updated = item;
             if let Some(obj) = updated.as_object_mut() {

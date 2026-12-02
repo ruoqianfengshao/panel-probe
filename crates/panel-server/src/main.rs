@@ -70,6 +70,8 @@ async fn main() -> Result<()> {
     let sub_cache = Arc::new(SubCache::default());
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(2)
         .build()?;
 
     let state = AppState {
@@ -259,11 +261,11 @@ fn spawn_background_maintenance(state: AppState) {
         }
     });
 
-    // 3. Periodic node service & external source availability probe (every 5 mins)
+    // 3. Periodic node service & external source availability probe (every 10 mins)
     let s3 = state;
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(20)).await;
-        let mut tick = tokio::time::interval(Duration::from_secs(300));
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let mut tick = tokio::time::interval(Duration::from_secs(600));
         loop {
             tick.tick().await;
             prober::run_periodic_probes(&s3).await;

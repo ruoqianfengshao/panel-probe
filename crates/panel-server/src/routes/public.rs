@@ -370,7 +370,7 @@ pub async fn relay_kernel_binary(
         } else {
             format!("{}/{upstream}", gh_proxy.trim().trim_end_matches('/'))
         };
-        if let Err(e) = download_and_extract_kernel(&kernel, &url, &cache_path).await {
+        if let Err(e) = download_and_extract_kernel(&state.http, &kernel, &url, &cache_path).await {
             tracing::warn!("kernel relay failed for {kernel} {version} {norm_arch}: {e:#}");
             return (
                 StatusCode::BAD_GATEWAY,
@@ -412,14 +412,14 @@ fn kernel_upstream_url(kernel: &str, version: &str, norm_arch: &str) -> String {
 }
 
 async fn download_and_extract_kernel(
+    http: &reqwest::Client,
     kernel: &str,
     url: &str,
     dest_path: &std::path::Path,
 ) -> anyhow::Result<()> {
-    let resp = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()?
+    let resp = http
         .get(url)
+        .timeout(std::time::Duration::from_secs(120))
         .send()
         .await?;
     if !resp.status().is_success() {
