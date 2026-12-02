@@ -106,12 +106,13 @@ jobs:
             .
             vendor/monitor-server
 
-      - name: Build release binaries (x86_64 panel + x86_64/arm64 node-agent)
+      - name: Build release binaries (x86_64 + arm64 panel-server and node-agent)
         run: |
           cargo build --release --target x86_64-unknown-linux-gnu -p panel-server -p node-agent
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
           CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
-            cargo build --release --target aarch64-unknown-linux-gnu -p node-agent
+          AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar \
+            cargo build --release --target aarch64-unknown-linux-gnu -p panel-server -p node-agent
 
       - name: Build optional monitor-hub
         if: github.event_name != 'workflow_dispatch' || inputs.build_monitor_hub
@@ -121,28 +122,30 @@ jobs:
 
       - name: Stage runtime bundle and archives
         run: |
-          rm -rf staging dist-release
-          mkdir -p staging/agent staging/optional-bin staging/web dist-release
+          rm -rf staging staging-arm64 dist-release
+          mkdir -p staging/agent staging/optional-bin staging/web \
+                   staging-arm64/agent staging-arm64/optional-bin staging-arm64/web dist-release
 
           cp target/x86_64-unknown-linux-gnu/release/panel-server staging/panel-server
-          cp target/x86_64-unknown-linux-gnu/release/node-agent staging/agent/node-agent-linux-x86_64
-          cp target/aarch64-unknown-linux-gnu/release/node-agent staging/agent/node-agent-linux-aarch64
-          cp -r web/dist staging/web/dist
-          cp deploy/entrypoint.sh staging/entrypoint.sh
+          cp target/aarch64-unknown-linux-gnu/release/panel-server staging-arm64/panel-server
+          for dir in staging staging-arm64; do
+            cp target/x86_64-unknown-linux-gnu/release/node-agent "$dir/agent/node-agent-linux-x86_64"
+            cp target/aarch64-unknown-linux-gnu/release/node-agent "$dir/agent/node-agent-linux-aarch64"
+            cp -r web/dist "$dir/web/dist"
+            cp deploy/entrypoint.sh "$dir/entrypoint.sh"
+            chmod +x "$dir/panel-server" "$dir/agent/node-agent-linux-"* "$dir/entrypoint.sh"
+          done
 
           if [ -x vendor/monitor-server/target/release/monitor-hub ]; then
             cp vendor/monitor-server/target/release/monitor-hub staging/optional-bin/monitor-hub
-          fi
-
-          chmod +x staging/panel-server staging/agent/node-agent-linux-* staging/entrypoint.sh
-          if [ -f staging/optional-bin/monitor-hub ]; then
             chmod +x staging/optional-bin/monitor-hub
           fi
 
           cp staging/agent/node-agent-linux-x86_64 dist-release/node-agent-linux-x86_64
           cp staging/agent/node-agent-linux-aarch64 dist-release/node-agent-linux-aarch64
           tar -czf dist-release/panel-probe-linux-amd64.tar.gz -C staging .
-          (cd dist-release && sha256sum panel-probe-linux-amd64.tar.gz node-agent-linux-x86_64 node-agent-linux-aarch64 > sha256sums.txt)
+          tar -czf dist-release/panel-probe-linux-arm64.tar.gz -C staging-arm64 .
+          (cd dist-release && sha256sum panel-probe-linux-amd64.tar.gz panel-probe-linux-arm64.tar.gz node-agent-linux-x86_64 node-agent-linux-aarch64 > sha256sums.txt)
           ls -lh dist-release staging staging/agent
           cat dist-release/sha256sums.txt
 
