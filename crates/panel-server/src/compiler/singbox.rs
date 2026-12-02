@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use crate::db::models::{InboundRow, NodeOutboundRow, UserRow};
-use shared_proto::{derive_ss2022_user_key, kernel_user_tag};
+use shared_proto::{derive_ss2022_user_key, inbound_user_tag, kernel_user_tag};
 
 use super::merge_safe_override;
 
@@ -10,11 +10,14 @@ pub fn compile_singbox_config(
     outbounds: &[&NodeOutboundRow],
     inbound_users: &std::collections::HashMap<String, Vec<&UserRow>>,
     cert_paths: &std::collections::HashMap<String, (String, String)>,
+    blocked_user_ips: &std::collections::BTreeMap<String, Vec<String>>,
     stats_port: u16,
 ) -> Value {
     let mut sb_inbounds = Vec::new();
     let mut stats_users = Vec::new();
     let mut stats_inbounds = Vec::new();
+    let mut user_auth_names: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
 
     for inb in inbounds {
         let users = inbound_users
@@ -22,10 +25,20 @@ pub fn compile_singbox_config(
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
         stats_inbounds.push(inb.tag.clone());
+        let is_naive = inb.protocol == "naive";
         for u in users {
-            let tag = kernel_user_tag(&u.id);
-            if !stats_users.contains(&tag) {
-                stats_users.push(tag);
+            let utag = kernel_user_tag(&u.id);
+            let auth_tag = if is_naive {
+                utag.clone()
+            } else {
+                inbound_user_tag(&u.id, &inb.id)
+            };
+            if !stats_users.contains(&auth_tag) {
+                stats_users.push(auth_tag.clone());
+            }
+            let entry = user_auth_names.entry(utag).or_default();
+            if !entry.contains(&auth_tag) {
+                entry.push(auth_tag);
             }
         }
 
@@ -39,24 +52,39 @@ pub fn compile_singbox_config(
         });
 
         let mut obj = match inb.protocol.as_str() {
-            "vless-reality" => {
-                let sni = s.get("server_name").and_then(|v| v.as_str()).unwrap_or("www.microsoft.com");
-                let hs_server = s.get("handshake_server").and_then(|v| v.as_str()).unwrap_or(sni);
-                let hs_port = s.get("handshake_port").and_then(|v| v.as_u64()).unwrap_or(443);
-                let priv_key = s.get("private_key").and_then(|v| v.as_str()).unwrap_or("");
-                let short_id = s.get("short_id").and_then(|v| v.as_str()).unwrap_or("0123456789abcdef");
-                let flow = s.get("flow").and_then(|v| v.as_str()).unwrap_or("xtls-rprx-vision");
+            "vless-reality" | "vless-ws" | "vless-grpc" | "vless" => {
+                let is_reality = inb.protocol == "vless-reality";
+                let flow = if is_reality {
+                    s.get("flow").and_then(|v| v.as_str()).unwrap_or("xtls-rprx-vision")
+                } else {
+                    ""
+                };
                 let sb_users: Vec<Value> = users
                     .iter()
-                    .map(|u| json!({ "name": kernel_user_tag(&u.id), "uuid": u.proxy_uuid, "flow": flow }))
+                    .map(|u| {
+                        let mut obj = json!({ "name": inbound_user_tag(&u.id, &inb.id), "uuid": u.proxy_uuid });
+                        if !flow.is_empty() {
+                            obj["flow"] = Value::String(flow.to_string());
+                        }
+                        obj
+                    })
                     .collect();
-                json!({
+
+                let mut base = json!({
                     "type": "vless",
                     "tag": inb.tag,
                     "listen": "::",
                     "listen_port": inb.listen_port,
-                    "users": sb_users,
-                    "tls": {
+                    "users": sb_users
+                });
+
+                if is_reality {
+                    let sni = s.get("server_name").and_then(|v| v.as_str()).unwrap_or("www.microsoft.com");
+                    let hs_server = s.get("handshake_server").and_then(|v| v.as_str()).unwrap_or(sni);
+                    let hs_port = s.get("handshake_port").and_then(|v| v.as_u64()).unwrap_or(443);
+                    let priv_key = s.get("private_key").and_then(|v| v.as_str()).unwrap_or("");
+                    let short_id = s.get("short_id").and_then(|v| v.as_str()).unwrap_or("0123456789abcdef");
+                    base["tls"] = json!({
                         "enabled": true,
                         "server_name": sni,
                         "reality": {
@@ -65,8 +93,68 @@ pub fn compile_singbox_config(
                             "private_key": priv_key,
                             "short_id": [short_id]
                         }
+                    });
+                } else if let Some(tls) = tls_block {
+                    base["tls"] = tls;
+                }
+
+                let transport = if inb.protocol == "vless-ws" {
+                    "ws"
+                } else if inb.protocol == "vless-grpc" {
+                    "grpc"
+                } else {
+                    s.get("network").and_then(|v| v.as_str()).unwrap_or("tcp")
+                };
+                let path = s.get("path").and_then(|v| v.as_str()).unwrap_or("/ws");
+                match transport {
+                    "ws" => {
+                        base["transport"] = json!({ "type": "ws", "path": path });
                     }
+                    "grpc" => {
+                        base["transport"] = json!({ "type": "grpc", "service_name": path.trim_start_matches('/') });
+                    }
+                    _ => {}
+                }
+                base
+            }
+            "naive" => {
+                let sb_users: Vec<Value> = users
+                    .iter()
+                    .map(|u| json!({ "username": kernel_user_tag(&u.id), "password": u.proxy_password }))
+                    .collect();
+                json!({
+                    "type": "naive",
+                    "tag": inb.tag,
+                    "listen": "::",
+                    "listen_port": inb.listen_port,
+                    "users": sb_users,
+                    "tls": tls_block.unwrap_or_else(|| json!({ "enabled": true }))
                 })
+            }
+            "shadowtls" => {
+                let hs_server = s.get("handshake_server").and_then(|v| v.as_str()).unwrap_or("www.icloud.com");
+                let hs_port = s.get("handshake_port").and_then(|v| v.as_u64()).unwrap_or(443);
+                let sb_users: Vec<Value> = users
+                    .iter()
+                    .map(|u| json!({ "name": inbound_user_tag(&u.id, &inb.id), "password": u.proxy_password }))
+                    .collect();
+                let mut base = json!({
+                    "type": "shadowtls",
+                    "tag": inb.tag,
+                    "listen": "::",
+                    "listen_port": inb.listen_port,
+                    "version": 3,
+                    "users": sb_users,
+                    "handshake": {
+                        "server": hs_server,
+                        "server_port": hs_port
+                    },
+                    "strict_mode": true
+                });
+                if let Some(detour) = s.get("detour").and_then(|v| v.as_str()).filter(|v| !v.is_empty()) {
+                    base["detour"] = Value::String(detour.to_string());
+                }
+                base
             }
             "hy2" | "hysteria2" => {
                 let up_mbps = s.get("up_mbps").and_then(|v| v.as_u64()).unwrap_or(200);
@@ -74,7 +162,7 @@ pub fn compile_singbox_config(
                 let masquerade = s.get("masquerade").and_then(|v| v.as_str()).unwrap_or("https://www.bing.com");
                 let sb_users: Vec<Value> = users
                     .iter()
-                    .map(|u| json!({ "name": kernel_user_tag(&u.id), "password": u.proxy_password }))
+                    .map(|u| json!({ "name": inbound_user_tag(&u.id, &inb.id), "password": u.proxy_password }))
                     .collect();
                 let mut base = json!({
                     "type": "hysteria2",
@@ -99,7 +187,7 @@ pub fn compile_singbox_config(
                     .iter()
                     .map(|u| {
                         json!({
-                            "name": kernel_user_tag(&u.id),
+                            "name": inbound_user_tag(&u.id, &inb.id),
                             "uuid": u.proxy_uuid,
                             "password": u.proxy_password
                         })
@@ -128,7 +216,7 @@ pub fn compile_singbox_config(
                         } else {
                             u.proxy_password.clone()
                         };
-                        json!({ "name": kernel_user_tag(&u.id), "password": pw })
+                        json!({ "name": inbound_user_tag(&u.id, &inb.id), "password": pw })
                     })
                     .collect();
                 json!({
@@ -144,7 +232,7 @@ pub fn compile_singbox_config(
             "anytls" => {
                 let sb_users: Vec<Value> = users
                     .iter()
-                    .map(|u| json!({ "name": kernel_user_tag(&u.id), "password": u.proxy_password }))
+                    .map(|u| json!({ "name": inbound_user_tag(&u.id, &inb.id), "password": u.proxy_password }))
                     .collect();
                 json!({
                     "type": "anytls",
@@ -158,7 +246,7 @@ pub fn compile_singbox_config(
             "trojan" => {
                 let sb_users: Vec<Value> = users
                     .iter()
-                    .map(|u| json!({ "name": kernel_user_tag(&u.id), "password": u.proxy_password }))
+                    .map(|u| json!({ "name": inbound_user_tag(&u.id, &inb.id), "password": u.proxy_password }))
                     .collect();
                 json!({
                     "type": "trojan",
@@ -172,7 +260,7 @@ pub fn compile_singbox_config(
             "vmess" => {
                 let sb_users: Vec<Value> = users
                     .iter()
-                    .map(|u| json!({ "name": kernel_user_tag(&u.id), "uuid": u.proxy_uuid, "alterId": 0 }))
+                    .map(|u| json!({ "name": inbound_user_tag(&u.id, &inb.id), "uuid": u.proxy_uuid, "alterId": 0 }))
                     .collect();
                 let mut base = json!({
                     "type": "vmess",
@@ -203,6 +291,20 @@ pub fn compile_singbox_config(
         json!({ "type": "block", "tag": "block" }),
     ];
     let mut route_rules = Vec::new();
+    for (utag, ips) in blocked_user_ips {
+        if ips.is_empty() {
+            continue;
+        }
+        if let Some(auth_names) = user_auth_names.get(utag) {
+            if !auth_names.is_empty() {
+                route_rules.push(json!({
+                    "auth_user": auth_names,
+                    "source_ip_cidr": ips,
+                    "outbound": "block"
+                }));
+            }
+        }
+    }
 
     for ob in outbounds {
         let s = &ob.settings;

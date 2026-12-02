@@ -68,8 +68,57 @@ pub async fn subscription_handler(
     }
 
     let now = Utc::now().timestamp();
+    let client = detect_client_from_ua(ua, query.client.as_deref());
+    let ip_str = ip.to_string();
+    if user.status != "active" {
+        let _ = state
+            .db
+            .record_sub_pull(
+                user.id.clone(),
+                client,
+                ip_str,
+                ua.to_string(),
+                false,
+                format!("account status: {}", user.status),
+            )
+            .await;
+        return (
+            StatusCode::FORBIDDEN,
+            "account is not active",
+        )
+            .into_response();
+    }
+    if user.blocked_ips.iter().any(|b| b == &ip_str) {
+        let _ = state
+            .db
+            .record_sub_pull(
+                user.id.clone(),
+                client,
+                ip_str,
+                ua.to_string(),
+                false,
+                "blocked IP".into(),
+            )
+            .await;
+        return (
+            StatusCode::FORBIDDEN,
+            "client IP is blocked",
+        )
+            .into_response();
+    }
     let timed_open_valid = user.sub_open_until.map(|until| until > now).unwrap_or(false);
     if !user.sub_enabled && !timed_open_valid {
+        let _ = state
+            .db
+            .record_sub_pull(
+                user.id.clone(),
+                client,
+                ip_str,
+                ua.to_string(),
+                false,
+                "locked".into(),
+            )
+            .await;
         return (
             StatusCode::FORBIDDEN,
             "subscription pulling is currently locked by administrator",
@@ -77,7 +126,40 @@ pub async fn subscription_handler(
             .into_response();
     }
 
-    let client = detect_client_from_ua(ua, query.client.as_deref());
+    if user.max_pull_ips > 0 {
+        let since = now - 86400;
+        let known = state
+            .db
+            .is_recent_pull_ip(&user.id, &ip_str, since)
+            .await
+            .unwrap_or(false);
+        if !known {
+            let distinct_cnt = state
+                .db
+                .count_recent_pull_ips(&user.id, since)
+                .await
+                .unwrap_or(0);
+            if distinct_cnt >= user.max_pull_ips {
+                let _ = state
+                    .db
+                    .record_sub_pull(
+                        user.id.clone(),
+                        client,
+                        ip_str,
+                        ua.to_string(),
+                        false,
+                        format!("pull IP limit exceeded ({}/{})", distinct_cnt, user.max_pull_ips),
+                    )
+                    .await;
+                return (
+                    StatusCode::FORBIDDEN,
+                    "24h subscription pull IP limit exceeded",
+                )
+                    .into_response();
+            }
+        }
+    }
+
     let base_url = effective_sub_base_url(&state, &headers).await;
 
     let (body, etag, content_type) =
@@ -90,7 +172,18 @@ pub async fn subscription_handler(
             }
         };
 
-    // Audit subscription fetch
+    // Record pull log & audit log
+    let _ = state
+        .db
+        .record_sub_pull(
+            user.id.clone(),
+            client.clone(),
+            ip.to_string(),
+            ua.to_string(),
+            true,
+            "ok".into(),
+        )
+        .await;
     let _ = state
         .db
         .append_audit_log(
@@ -242,7 +335,7 @@ pub async fn relay_kernel_binary(
     Path((kernel, version, arch)): Path<(String, String, String)>,
     State(state): State<AppState>,
 ) -> Response {
-    if !matches!(kernel.as_str(), "sing-box" | "xray" | "snell") {
+    if !matches!(kernel.as_str(), "sing-box" | "xray" | "snell" | "mieru") {
         return (StatusCode::BAD_REQUEST, "unsupported kernel").into_response();
     }
     if !matches!(arch.as_str(), "x86_64" | "aarch64" | "amd64" | "arm64") {
@@ -311,6 +404,9 @@ fn kernel_upstream_url(kernel: &str, version: &str, norm_arch: &str) -> String {
         "snell" => format!(
             "https://dl.nssurge.com/snell/snell-server-v{v_clean}-linux-{norm_arch}.zip"
         ),
+        "mieru" => format!(
+            "https://github.com/enfein/mieru/releases/download/v{v_clean}/mita_{v_clean}_linux_{norm_arch}.tar.gz"
+        ),
         _ => String::new(),
     }
 }
@@ -343,7 +439,7 @@ async fn download_and_extract_kernel(
                 let mut entry = entry?;
                 let path = entry.path()?;
                 if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
-                    if fname == kernel_name || fname == "sing-box" {
+                    if fname == kernel_name || fname == "sing-box" || fname == "mita" {
                         let mut out = std::fs::File::create(&tmp)?;
                         std::io::copy(&mut entry, &mut out)?;
                         std::fs::rename(&tmp, &dest)?;
@@ -522,4 +618,21 @@ pub async fn serve_spa_index(state: &AppState) -> Response {
         )
         .into_response(),
     }
+}
+
+/// Public ACME HTTP-01 challenge responder (`GET /.well-known/acme-challenge/{token}`).
+pub async fn acme_http01_challenge(
+    Path(token): Path<String>,
+    State(state): State<AppState>,
+) -> Response {
+    let guard = state.http01_challenges.read().await;
+    if let Some(key_auth) = guard.get(&token) {
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            key_auth.clone(),
+        )
+            .into_response();
+    }
+    (StatusCode::NOT_FOUND, "challenge token not found").into_response()
 }

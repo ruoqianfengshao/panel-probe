@@ -104,12 +104,16 @@ pub struct ForwardRuleRow {
     pub id: String,
     pub name: String,
     pub node_id: String,
+    pub owner_user_id: Option<String>,
     pub engine: String,
     pub protocol: String,
     pub listen_port: i64,
     pub target_host: String,
     pub target_port: i64,
     pub target_inbound_id: Option<String>,
+    pub tunnel_mode: String,
+    pub tunnel_opts: serde_json::Value,
+    pub sort_order: i64,
     pub up_bytes: i64,
     pub down_bytes: i64,
     pub enabled: bool,
@@ -134,18 +138,33 @@ pub struct UserRow {
     pub id: String,
     pub username: String,
     pub role: String,
+    pub github_id: Option<String>,
     pub plan_id: Option<String>,
     pub proxy_uuid: String,
     pub proxy_password: String,
     pub sub_token: String,
+    pub sub_alias: String,
     pub sub_enabled: bool,
     pub sub_open_until: Option<i64>,
+    pub temp_paused_until: Option<i64>,
     pub traffic_limit_bytes: Option<i64>,
     pub traffic_used_up: i64,
     pub traffic_used_down: i64,
+    pub forward_limit_bytes: Option<i64>,
+    pub forward_used_up: i64,
+    pub forward_used_down: i64,
+    pub max_forward_rules: i64,
+    pub speed_limit_mbps: i64,
     pub traffic_reset_at: Option<i64>,
     pub expires_at: Option<i64>,
     pub max_concurrent_ips: Option<i64>,
+    pub max_pull_ips: i64,
+    pub blocked_ips: Vec<String>,
+    pub totp_enabled: bool,
+    pub sub_group: String,
+    pub sub_tags: Vec<String>,
+    pub sub_pinned: bool,
+    pub sub_sort_order: i64,
     pub status: String,
     pub notes: String,
     pub created_at: i64,
@@ -224,4 +243,68 @@ pub struct AuditLogRow {
     pub detail: serde_json::Value,
     pub ip: String,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SniMuxRuleRow {
+    pub id: String,
+    pub node_id: String,
+    pub listen_port: i64,
+    pub sni_pattern: String,
+    pub target_host: String,
+    pub target_port: i64,
+    pub is_default: bool,
+    pub enabled: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubPullLogRow {
+    pub id: i64,
+    pub user_id: String,
+    pub client: String,
+    pub ip: String,
+    pub user_agent: String,
+    pub allowed: bool,
+    pub reason: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserPasskeyRow {
+    pub id: String,
+    pub user_id: String,
+    pub credential_id: String,
+    pub public_key_x: String,
+    pub public_key_y: String,
+    pub sign_count: i64,
+    pub label: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FederationShareRow {
+    pub id: String,
+    pub name: String,
+    pub direction: String, // "outbound" | "inbound"
+    pub peer_url: String,
+    pub allowed_node_ids: Vec<String>,
+    pub quota_bytes: i64,
+    pub used_bytes: i64,
+    pub enabled: bool,
+    pub notes: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProbeLatencyLogRow {
+    pub id: i64,
+    pub scope: String,
+    pub ref_id: String,
+    pub node_id: String,
+    pub target: String,
+    pub ok: bool,
+    pub rtt_ms: i64,
+    pub error: String,
+    pub checked_at: i64,
 }

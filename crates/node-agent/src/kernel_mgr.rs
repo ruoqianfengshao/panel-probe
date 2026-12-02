@@ -271,6 +271,13 @@ impl KernelManager {
                 .stdout(Stdio::from(log_file_out))
                 .stderr(Stdio::from(log_file_err))
                 .spawn()?,
+            "mieru" => Command::new(&bin_path)
+                .env("MITA_CONFIG_FILE", cfg_file)
+                .args(["run"])
+                .current_dir(&self.data_dir)
+                .stdout(Stdio::from(log_file_out))
+                .stderr(Stdio::from(log_file_err))
+                .spawn()?,
             _ => return Err(anyhow!("unsupported kernel {kernel}")),
         };
         self.children.insert(kernel.to_string(), child);

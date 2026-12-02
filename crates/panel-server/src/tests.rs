@@ -46,6 +46,8 @@ mod tests {
             http: reqwest::Client::new(),
             login_limiter: Arc::new(IpRateLimiter::new(50, Duration::from_secs(60))),
             sub_limiter: Arc::new(IpRateLimiter::new(50, Duration::from_secs(60))),
+            webauthn: Arc::new(crate::webauthn::WebAuthnState::default()),
+            http01_challenges: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
         }
     }
 
@@ -156,7 +158,9 @@ mod tests {
         let sb_users = sync.configs["sing-box"]["inbounds"][0]["users"]
             .as_array()
             .unwrap();
-        assert!(sb_users.iter().any(|u| u["name"] == "u_user1"));
+        assert!(sb_users
+            .iter()
+            .any(|u| u["name"].as_str().is_some_and(|s| s.starts_with("u_user1@"))));
 
         // 4. Render Mihomo & sing-box subscriptions
         let user = state.db.get_user("user-1").await.unwrap().unwrap();
@@ -216,5 +220,746 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(locked_resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn extended_protocols_subscriptions_ip_audit_and_federation_flow() {
+        let state = test_state();
+        state
+            .db
+            .ensure_bootstrap_admin("admin", Some("AdminPass123!"))
+            .await
+            .unwrap();
+
+        let node = state
+            .db
+            .create_node(
+                "node-jp".into(),
+                "JP-Edge".into(),
+                "JP".into(),
+                "🇯🇵".into(),
+                "jp.example.com".into(),
+                sha256_hex("jp-secret"),
+                None,
+                vec!["jp".into()],
+                "monthly".into(),
+                800,
+                "USD".into(),
+                None,
+                Some(1),
+            )
+            .await
+            .unwrap();
+
+        // Inbounds across sing-box (shadowtls, naive, hy2 port-hop), xray (vless-xhttp), and mieru
+        state
+            .db
+            .create_inbound(
+                "inb-stls".into(),
+                node.id.clone(),
+                None,
+                "stls-8443".into(),
+                "sing-box".into(),
+                "shadowtls".into(),
+                8443,
+                None,
+                None,
+                serde_json::json!({ "handshake_server": "www.icloud.com", "handshake_port": 443 }),
+                serde_json::json!({}),
+                "per_user".into(),
+                1.0,
+                true,
+            )
+            .await
+            .unwrap();
+        state
+            .db
+            .create_inbound(
+                "inb-naive".into(),
+                node.id.clone(),
+                None,
+                "naive-444".into(),
+                "sing-box".into(),
+                "naive".into(),
+                444,
+                None,
+                None,
+                serde_json::json!({ "server_name": "jp.example.com" }),
+                serde_json::json!({}),
+                "per_user".into(),
+                1.0,
+                true,
+            )
+            .await
+            .unwrap();
+        state
+            .db
+            .create_inbound(
+                "inb-hy2".into(),
+                node.id.clone(),
+                None,
+                "hy2-20000".into(),
+                "sing-box".into(),
+                "hy2".into(),
+                20000,
+                None,
+                None,
+                serde_json::json!({ "port_range": "20001-20500", "obfs_password": "obfs-secret" }),
+                serde_json::json!({}),
+                "per_user".into(),
+                1.0,
+                true,
+            )
+            .await
+            .unwrap();
+        state
+            .db
+            .create_inbound(
+                "inb-xhttp".into(),
+                node.id.clone(),
+                None,
+                "xhttp-9443".into(),
+                "xray".into(),
+                "vless-xhttp".into(),
+                9443,
+                None,
+                None,
+                serde_json::json!({ "xhttp_path": "/api-v2", "xhttp_mode": "auto", "server_name": "jp.example.com" }),
+                serde_json::json!({}),
+                "per_user".into(),
+                1.0,
+                true,
+            )
+            .await
+            .unwrap();
+        state
+            .db
+            .create_inbound(
+                "inb-mieru".into(),
+                node.id.clone(),
+                None,
+                "mieru-6000".into(),
+                "mieru".into(),
+                "mieru".into(),
+                6000,
+                None,
+                None,
+                serde_json::json!({ "transport": "TCP", "mtu": 1400, "multiplexing": "MULTIPLEXING_LOW" }),
+                serde_json::json!({}),
+                "per_user".into(),
+                1.0,
+                true,
+            )
+            .await
+            .unwrap();
+        state
+            .db
+            .upsert_sni_mux_rule(
+                "mux-1".into(),
+                node.id.clone(),
+                443,
+                "*.example.com".into(),
+                "127.0.0.1".into(),
+                8443,
+                false,
+                true,
+            )
+            .await
+            .unwrap();
+
+        let sub_tok = random_token(24);
+        state
+            .db
+            .create_member(
+                "user-ext".into(),
+                "lisi".into(),
+                Some("plan-friends-default".into()),
+                uuid::Uuid::new_v4().to_string(),
+                "pw-ext".into(),
+                sub_tok.clone(),
+                true,
+                None,
+                None,
+                Some(3),
+                String::new(),
+            )
+            .await
+            .unwrap();
+        // Limit 24h subscription pull IPs to 1
+        state
+            .db
+            .update_member_extended("user-ext", Some("VIP".into()), None, Some(true), None, Some(1), None, None, None)
+            .await
+            .unwrap();
+
+        // 1. Verify kernel configs & SNI mux rules compile cleanly
+        let sync = compile_node_sync_config(
+            &state.db,
+            &state.cipher,
+            "https://ctrl.example.com",
+            &node.id,
+            "x86_64",
+        )
+        .await
+        .unwrap();
+        assert!(sync.configs.contains_key("sing-box"));
+        assert!(sync.configs.contains_key("xray"));
+        assert!(sync.configs.contains_key("mieru"));
+        assert_eq!(sync.sni_mux_rules.len(), 1);
+        assert_eq!(sync.sni_mux_rules[0].sni_pattern, "*.example.com");
+
+        // 2. Verify Loon / Quantumult X / Stash subscription outputs
+        let user = state.db.get_user("user-ext").await.unwrap().unwrap();
+        let (loon, _, loon_ct) = generate_user_subscription(&state.db, &state.sub_cache, &user, "loon", "https://sub.example.com").await.unwrap();
+        assert!(loon_ct.contains("text/plain"));
+        assert!(loon.contains("[Proxy]"));
+        assert!(loon.contains("Hysteria2"));
+
+        let (quanx, _, quanx_ct) = generate_user_subscription(&state.db, &state.sub_cache, &user, "quanx", "https://sub.example.com").await.unwrap();
+        assert!(quanx_ct.contains("text/plain"));
+        assert!(quanx.contains("[server_local]"));
+
+        let (stash, _, stash_ct) = generate_user_subscription(&state.db, &state.sub_cache, &user, "stash", "https://sub.example.com").await.unwrap();
+        assert!(stash_ct.contains("text/yaml"));
+        assert!(stash.contains("proxies:"));
+
+        // 3. Verify 24h pull IP cap on /s/:token
+        let app = build_main_router(state.clone(), true);
+        let first_pull = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/s/{sub_tok}?client=loon"))
+                    .header("x-forwarded-for", "1.2.3.4")
+                    .header(header::USER_AGENT, "Loon/3.2")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first_pull.status(), StatusCode::OK);
+
+        let second_ip_blocked = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/s/{sub_tok}?client=loon"))
+                    .header("x-forwarded-for", "5.6.7.8")
+                    .header(header::USER_AGENT, "Loon/3.2")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second_ip_blocked.status(), StatusCode::FORBIDDEN);
+        let logs = state.db.list_sub_pull_logs(Some("user-ext"), 10).await.unwrap();
+        assert!(!logs.is_empty());
+
+        // 4. Verify temp_pause auto-resumes via lifecycle sweep
+        state.db.set_temp_paused_until("user-ext", chrono::Utc::now().timestamp() - 5).await.unwrap();
+        assert_eq!(state.db.get_user("user-ext").await.unwrap().unwrap().status, "temp_paused");
+        state.db.run_user_lifecycle_sweep().await.unwrap();
+        assert_eq!(state.db.get_user("user-ext").await.unwrap().unwrap().status, "active");
+
+        // 5. Verify federation outbound share auth + node exposure
+        let fed_token = "fed-secret-token";
+        state
+            .db
+            .upsert_federation_share(
+                "fed-1".into(),
+                "Partner".into(),
+                "outbound".into(),
+                String::new(),
+                sha256_hex(fed_token),
+                String::new(),
+                vec![node.id.clone()],
+                0,
+                true,
+                String::new(),
+            )
+            .await
+            .unwrap();
+        let unauth_fed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/federation/v1/nodes")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_fed.status(), StatusCode::UNAUTHORIZED);
+
+        let auth_fed = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/federation/v1/nodes")
+                    .header(header::AUTHORIZATION, format!("Bearer {fed_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(auth_fed.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn backup_encrypt_sub_alias_egern_surfboard_and_prober_flow() {
+        let state = test_state();
+        state
+            .db
+            .ensure_bootstrap_admin("admin", Some("AdminPass123!"))
+            .await
+            .unwrap();
+
+        let sub_tok = random_token(24);
+        state
+            .db
+            .create_member(
+                "user-alias".into(),
+                "alice".into(),
+                Some("plan-friends-default".into()),
+                uuid::Uuid::new_v4().to_string(),
+                "pw-alice".into(),
+                sub_tok.clone(),
+                true,
+                None,
+                None,
+                Some(3),
+                String::new(),
+            )
+            .await
+            .unwrap();
+        state
+            .db
+            .update_user_alias_and_speed("user-alias", "alice-vip".into(), 100)
+            .await
+            .unwrap();
+
+        // External source with 1 alive node and 1 dead node
+        state
+            .db
+            .upsert_external_source(
+                "ext-1".into(),
+                "ExtSource".into(),
+                "manual_links".into(),
+                String::new(),
+                String::new(),
+                60,
+                String::new(),
+                String::new(),
+                String::new(),
+                true,
+            )
+            .await
+            .unwrap();
+        state
+            .db
+            .update_external_source_cache(
+                "ext-1",
+                serde_json::json!([
+                    {
+                        "name": "Ext-Alive",
+                        "protocol": "trojan",
+                        "server": "1.1.1.1",
+                        "port": 443,
+                        "password": "pw1",
+                        "extra": { "alive": true, "latency_ms": 20 }
+                    },
+                    {
+                        "name": "Ext-Dead",
+                        "protocol": "trojan",
+                        "server": "2.2.2.2",
+                        "port": 443,
+                        "password": "pw2",
+                        "extra": { "alive": false, "latency_ms": 0 }
+                    }
+                ]),
+                "",
+            )
+            .await
+            .unwrap();
+
+        // Enable sub_filter_offline and ensure dead external node is excluded
+        state
+            .db
+            .set_setting("sub_filter_offline", serde_json::json!(true))
+            .await
+            .unwrap();
+
+        let user = state.db.get_user_by_sub_token("alice-vip").await.unwrap().unwrap();
+        assert_eq!(user.id, "user-alias");
+        assert_eq!(user.speed_limit_mbps, 100);
+
+        let (egern, _, egern_ct) = generate_user_subscription(
+            &state.db,
+            &state.sub_cache,
+            &user,
+            "egern",
+            "https://sub.example.com",
+        )
+        .await
+        .unwrap();
+        assert!(egern_ct.contains("text/yaml"));
+        assert!(egern.contains("Ext-Alive"));
+        assert!(!egern.contains("Ext-Dead"));
+
+        let (surfboard, _, sb_ct) = generate_user_subscription(
+            &state.db,
+            &state.sub_cache,
+            &user,
+            "surfboard",
+            "https://sub.example.com",
+        )
+        .await
+        .unwrap();
+        assert!(sb_ct.contains("text/plain"));
+        assert!(surfboard.contains("[Proxy]"));
+        assert!(surfboard.contains("Ext-Alive"));
+
+        // Verify short alias /s/alice-vip returns 200 OK
+        let app = build_main_router(state.clone(), true);
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/s/alice-vip?client=egern")
+                    .header(header::USER_AGENT, "Egern/1.0")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Verify JSON backup export/import + ChaCha20-Poly1305 passphrase roundtrip
+        let exported = crate::backup::export_json_backup(&state.db, &[]).await.unwrap();
+        let encrypted = crate::backup::encrypt_json_with_passphrase("super-secret", &exported).unwrap();
+        assert!(crate::backup::decrypt_json_with_passphrase("wrong-key", &encrypted).is_err());
+        let decrypted = crate::backup::decrypt_json_with_passphrase("super-secret", &encrypted).unwrap();
+        let sum = crate::backup::import_json_backup(&state.db, &decrypted, &["users".into(), "plans".into()])
+            .await
+            .unwrap();
+        assert_eq!(sum.users_imported, 1);
+
+        // Verify probe latency logs & blocked IPs persistence
+        state
+            .db
+            .insert_probe_latency_log(
+                "custom".into(),
+                "cf".into(),
+                "node-1".into(),
+                "1.1.1.1:443".into(),
+                true,
+                18,
+                String::new(),
+            )
+            .await
+            .unwrap();
+        let logs = state.db.list_probe_latency_logs(Some("node-1"), None, 10).await.unwrap();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].rtt_ms, 18);
+
+        let blocked = state.db.toggle_blocked_user_ip("user-alias", "9.9.9.9".into(), true).await.unwrap();
+        assert_eq!(blocked, vec!["9.9.9.9".to_string()]);
+
+        // Verify bootstrap admin login + session verification end-to-end
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "username": "admin", "password": "AdminPass123!" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let set_cookie = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let me_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/auth/me")
+                    .header(header::COOKIE, set_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(me_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn closed_loop_security_billing_blocking_and_rendering() {
+        let state = test_state();
+        state
+            .db
+            .ensure_bootstrap_admin("admin", Some("AdminPass123!"))
+            .await
+            .unwrap();
+
+        // 1. Create active user + bind GitHub + Passkey, then disable and verify lookup rejects
+        let tok = random_token(24);
+        state
+            .db
+            .create_member(
+                "u-sec".into(),
+                "secuser".into(),
+                Some("plan-friends-default".into()),
+                uuid::Uuid::new_v4().to_string(),
+                "pw-sec".into(),
+                tok.clone(),
+                true,
+                None,
+                None,
+                Some(2),
+                String::new(),
+            )
+            .await
+            .unwrap();
+        state.db.link_github_id("u-sec", Some("gh-999".into())).await.unwrap();
+        state
+            .db
+            .create_passkey(
+                "pk-1".into(),
+                "u-sec".into(),
+                "cred-1".into(),
+                "x".into(),
+                "y".into(),
+                "Mac".into(),
+            )
+            .await
+            .unwrap();
+        assert!(state.db.find_user_by_github_id("gh-999").await.unwrap().is_some());
+        assert!(state.db.get_passkey_by_credential_id("cred-1").await.unwrap().is_some());
+
+        // Block an IP and test /s/:token rejection
+        state.db.toggle_blocked_user_ip("u-sec", "8.8.8.8".into(), true).await.unwrap();
+        let app = build_main_router(state.clone(), true);
+        let blocked_sub = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/s/{tok}?client=clash"))
+                    .header("x-forwarded-for", "8.8.8.8")
+                    .header(header::USER_AGENT, "ClashMetaForAndroid/2.9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked_sub.status(), StatusCode::FORBIDDEN);
+
+        // 2. Multiplier + Blocked IP sync payload verification
+        let node_id = "node-loop".to_string();
+        state
+            .db
+            .create_node(
+                node_id.clone(),
+                "LoopNode".into(),
+                "JP".into(),
+                "🇯🇵".into(),
+                "jp.example.com".into(),
+                "hash-loop".into(),
+                None,
+                vec![],
+                "monthly".into(),
+                0,
+                "USD".into(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        state
+            .db
+            .create_inbound(
+                "inb-mult".into(),
+                node_id.clone(),
+                None,
+                "vless-25x".into(),
+                "sing-box".into(),
+                "vless-ws".into(),
+                8443,
+                None,
+                None,
+                serde_json::json!({ "path": "/ws" }),
+                serde_json::json!({}),
+                "kernel".into(),
+                2.5,
+                true,
+            )
+            .await
+            .unwrap();
+
+        let sync = crate::compiler::compile_node_sync_config(
+            &state.db,
+            &state.cipher,
+            "wss://panel.example.com/",
+            &node_id,
+            "amd64",
+        )
+        .await
+        .unwrap();
+        let utag = shared_proto::kernel_user_tag("u-sec");
+        assert_eq!(sync.blocked_user_ips.get(&utag).unwrap(), &vec!["8.8.8.8".to_string()]);
+        let sb_cfg = sync.configs.get("sing-box").unwrap();
+        let rules = sb_cfg["route"]["rules"].as_array().unwrap();
+        assert!(rules.iter().any(|r| r["outbound"] == "block" && r["source_ip_cidr"] == serde_json::json!(["8.8.8.8"])));
+        assert!(sync.kernels.iter().all(|k| k.download_url.starts_with("https://panel.example.com/assets/kernels/")));
+
+        let outcome = state
+            .db
+            .apply_traffic_batch(vec![crate::db::stats::TrafficDelta {
+                node_id: node_id.clone(),
+                inbound_id: "inb-mult".into(),
+                user_tag: utag,
+                up_bytes: 100,
+                down_bytes: 100,
+            }])
+            .await
+            .unwrap();
+        assert!(!outcome.disabled_forwards);
+        let u_after = state.db.get_user("u-sec").await.unwrap().unwrap();
+        assert_eq!(u_after.traffic_used_up, 250);
+        assert_eq!(u_after.traffic_used_down, 250);
+
+        // 3. Unsupported protocol rendering guard (mieru must not emit {} in Clash or fake vmess in sing-box)
+        state
+            .db
+            .create_inbound(
+                "inb-mieru".into(),
+                node_id,
+                None,
+                "mieru-1".into(),
+                "mieru".into(),
+                "mieru".into(),
+                9443,
+                None,
+                None,
+                serde_json::json!({}),
+                serde_json::json!({}),
+                "kernel".into(),
+                1.0,
+                true,
+            )
+            .await
+            .unwrap();
+        let (clash_body, _, _) = generate_user_subscription(
+            &state.db,
+            &state.sub_cache,
+            &u_after,
+            "clash",
+            "https://sub.example.com",
+        )
+        .await
+        .unwrap();
+        assert!(!clash_body.contains("MIERU"));
+        assert!(clash_body.contains("VLESS-WS"));
+        let (sb_body, _, _) = generate_user_subscription(
+            &state.db,
+            &state.sub_cache,
+            &u_after,
+            "singbox",
+            "https://sub.example.com",
+        )
+        .await
+        .unwrap();
+        let sb_val: serde_json::Value = serde_json::from_str(&sb_body).unwrap();
+        let ob_tags: Vec<&str> = sb_val["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o["tag"].as_str())
+            .collect();
+        assert!(!ob_tags.iter().any(|t| t.contains("MIERU")));
+
+        // 4. Disabled user rejected across GitHub, Passkey, and Subscription pull
+        state.db.disable_user("u-sec").await.unwrap();
+        assert!(state.db.find_user_by_github_id("gh-999").await.unwrap().is_none());
+        assert!(state.db.get_passkey_by_credential_id("cred-1").await.unwrap().is_none());
+        let dis_sub = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/s/{tok}?client=clash"))
+                    .header(header::USER_AGENT, "ClashMetaForAndroid/2.9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dis_sub.status(), StatusCode::FORBIDDEN);
+
+        // 5. Secret settings masking & stripping from JSON backup
+        state
+            .db
+            .set_setting("gist_token", serde_json::json!("ghp_secret123"))
+            .await
+            .unwrap();
+        state
+            .db
+            .set_setting("gist_passphrase", serde_json::json!("my-secret-pass"))
+            .await
+            .unwrap();
+        let exported = crate::backup::export_json_backup(&state.db, &["settings".into()])
+            .await
+            .unwrap();
+        assert!(exported["settings"].get("gist_token").is_none());
+        assert!(exported["settings"].get("gist_passphrase").is_none());
+
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "username": "admin", "password": "AdminPass123!" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let cookie = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let settings_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/settings")
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(settings_resp.status(), StatusCode::OK);
+        let body_bytes = axum::body::to_bytes(settings_resp.into_body(), 1024 * 1024).await.unwrap();
+        let s_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(s_json["gist_token"], crate::backup::SECRET_MASK);
+        assert!(s_json.get("gist_passphrase").is_none());
     }
 }

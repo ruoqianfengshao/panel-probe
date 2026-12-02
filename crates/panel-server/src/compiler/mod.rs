@@ -1,3 +1,4 @@
+pub mod mieru;
 pub mod singbox;
 pub mod snell;
 pub mod xray;
@@ -12,7 +13,7 @@ use crate::db::models::{InboundRow, NodeRow, PlanRow, UserRow};
 use crate::db::Db;
 use shared_proto::{
     sha256_hex, CertBundle, ForwardEngine, ForwardRuleSpec, KernelSpec, KernelType,
-    SyncConfigPayload,
+    SniMuxRuleSpec, SyncConfigPayload, TunnelForwardOpts,
 };
 
 pub fn user_allowed_on_inbound(
@@ -92,6 +93,17 @@ fn sanitize_override_value(v: &Value) -> Value {
     }
 }
 
+fn normalize_http_base(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if let Some(rest) = trimmed.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("ws://") {
+        format!("http://{rest}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 pub async fn compile_node_sync_config(
     db: &Db,
     cipher: &MasterCipher,
@@ -107,6 +119,7 @@ pub async fn compile_node_sync_config(
     let inbounds = db.list_inbounds(Some(node_id)).await?;
     let outbounds = db.list_node_outbounds(Some(node_id)).await?;
     let forwards = db.list_forward_rules(Some(node_id)).await?;
+    let sni_mux_db = db.list_sni_mux_rules(Some(node_id)).await?;
     let users = db.list_users().await?;
     let plans = db.list_plans().await?;
 
@@ -130,11 +143,18 @@ pub async fn compile_node_sync_config(
         inbound_users.insert(inb.id.clone(), allowed);
     }
 
-    // Collect referenced certificates
+    // Collect referenced certificates (from inbounds + TLS/WSS forward rules)
     let mut cert_ids = HashSet::new();
     for inb in &enabled_inbounds {
         if let Some(cid) = &inb.cert_id {
             cert_ids.insert(cid.clone());
+        }
+    }
+    for f in &forwards {
+        if f.enabled {
+            if let Some(cid) = f.tunnel_opts.get("cert_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                cert_ids.insert(cid.to_string());
+            }
         }
     }
     let mut certificates = Vec::new();
@@ -163,6 +183,15 @@ pub async fn compile_node_sync_config(
         }
     }
 
+    let mut blocked_user_ips: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for u in inbound_users.values().flat_map(|v| v.iter()) {
+        if !u.blocked_ips.is_empty() {
+            blocked_user_ips
+                .entry(shared_proto::kernel_user_tag(&u.id))
+                .or_insert_with(|| u.blocked_ips.clone());
+        }
+    }
+
     let mut configs = BTreeMap::new();
     let mut stats_endpoints = BTreeMap::new();
 
@@ -179,6 +208,7 @@ pub async fn compile_node_sync_config(
                 &enabled_outbounds,
                 &inbound_users,
                 &cert_paths,
+                &blocked_user_ips,
                 10085,
             ),
         );
@@ -213,6 +243,15 @@ pub async fn compile_node_sync_config(
         configs.insert("snell".into(), snell_cfg);
     }
 
+    let mieru_inbounds: Vec<&InboundRow> = enabled_inbounds
+        .iter()
+        .copied()
+        .filter(|i| i.kernel_type == "mieru")
+        .collect();
+    if let Some(mieru_cfg) = mieru::compile_mieru_config(&mieru_inbounds, &inbound_users) {
+        configs.insert("mieru".into(), mieru_cfg);
+    }
+
     let kernel_specs: Vec<KernelSpec> = kernels
         .into_iter()
         .filter_map(|k| {
@@ -220,15 +259,17 @@ pub async fn compile_node_sync_config(
                 "sing-box" => KernelType::SingBox,
                 "xray" => KernelType::Xray,
                 "snell" => KernelType::Snell,
+                "mieru" => KernelType::Mieru,
                 _ => return None,
             };
             let active = configs.contains_key(k.kernel_type.as_str());
-            let download_url = if base_public_url.is_empty() {
+            let http_base = normalize_http_base(base_public_url);
+            let download_url = if http_base.is_empty() {
                 String::new()
             } else {
                 format!(
                     "{}/assets/kernels/{}/{}/{}",
-                    base_public_url.trim_end_matches('/'),
+                    http_base,
                     k.kernel_type,
                     k.desired_version,
                     arch
@@ -247,19 +288,39 @@ pub async fn compile_node_sync_config(
     let forward_rules: Vec<ForwardRuleSpec> = forwards
         .into_iter()
         .filter(|f| f.enabled)
-        .map(|f| ForwardRuleSpec {
-            id: f.id,
-            name: f.name,
-            engine: if f.engine == "nftables" {
-                ForwardEngine::Nftables
-            } else {
-                ForwardEngine::Userspace
-            },
-            protocol: f.protocol,
-            listen_port: f.listen_port as u16,
-            target_host: f.target_host,
-            target_port: f.target_port as u16,
-            enabled: f.enabled,
+        .map(|f| {
+            let tunnel_opts: TunnelForwardOpts =
+                serde_json::from_value(f.tunnel_opts.clone()).unwrap_or_default();
+            ForwardRuleSpec {
+                id: f.id,
+                name: f.name,
+                engine: if f.engine == "nftables" {
+                    ForwardEngine::Nftables
+                } else {
+                    ForwardEngine::Userspace
+                },
+                protocol: f.protocol,
+                listen_port: f.listen_port as u16,
+                target_host: f.target_host,
+                target_port: f.target_port as u16,
+                enabled: f.enabled,
+                tunnel_mode: f.tunnel_mode,
+                tunnel_opts,
+            }
+        })
+        .collect();
+
+    let sni_mux_rules: Vec<SniMuxRuleSpec> = sni_mux_db
+        .into_iter()
+        .filter(|m| m.enabled)
+        .map(|m| SniMuxRuleSpec {
+            id: m.id,
+            listen_port: m.listen_port as u16,
+            sni_pattern: m.sni_pattern,
+            target_host: m.target_host,
+            target_port: m.target_port as u16,
+            is_default: m.is_default,
+            enabled: m.enabled,
         })
         .collect();
 
@@ -268,6 +329,8 @@ pub async fn compile_node_sync_config(
         "configs": &configs,
         "certificates": &certificates,
         "forward_rules": &forward_rules,
+        "sni_mux_rules": &sni_mux_rules,
+        "blocked_user_ips": &blocked_user_ips,
         "kernels": kernel_specs.iter().map(|k| (&k.kernel_type, &k.version, k.enabled)).collect::<Vec<_>>()
     });
     let revision = format!("sha256:{}", sha256_hex(revision_basis.to_string().as_bytes()));
@@ -278,6 +341,8 @@ pub async fn compile_node_sync_config(
         certificates,
         configs,
         forward_rules,
+        sni_mux_rules,
         stats_endpoints,
+        blocked_user_ips,
     })
 }

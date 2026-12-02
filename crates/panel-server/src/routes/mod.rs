@@ -1,4 +1,5 @@
 pub mod admin_api;
+pub mod ext_api;
 pub mod public;
 
 use axum::{
@@ -16,6 +17,27 @@ pub fn build_admin_api_router() -> Router<AppState> {
         .route("/auth/logout", post(admin_api::logout))
         .route("/auth/me", get(admin_api::me))
         .route("/auth/password", post(admin_api::change_password))
+        .route("/auth/passkeys", get(ext_api::list_passkeys))
+        .route("/auth/passkeys/{id}", delete(ext_api::delete_passkey))
+        .route("/auth/passkey/register-options", post(ext_api::passkey_register_options))
+        .route("/auth/passkey/register-verify", post(ext_api::passkey_register_verify))
+        .route("/auth/passkey/login-options", post(ext_api::passkey_login_options))
+        .route("/auth/passkey/login-verify", post(ext_api::passkey_login_verify))
+        .route("/auth/github/start", get(ext_api::github_oauth_start))
+        .route("/auth/github/callback", get(ext_api::github_oauth_callback))
+        .route("/auth/github/unbind", post(ext_api::github_unbind))
+        .route("/auth/totp/setup", post(ext_api::totp_setup))
+        .route("/auth/totp/enable", post(ext_api::totp_enable))
+        .route("/auth/totp/disable", post(ext_api::totp_disable))
+        .route("/portal/overview", get(ext_api::portal_overview))
+        .route(
+            "/portal/forwards",
+            post(ext_api::member_upsert_forward),
+        )
+        .route(
+            "/portal/forwards/{id}",
+            delete(ext_api::member_delete_forward),
+        )
         .route("/overview", get(admin_api::overview))
         .route("/nodes", get(admin_api::list_nodes).post(admin_api::create_node))
         .route(
@@ -26,7 +48,14 @@ pub fn build_admin_api_router() -> Router<AppState> {
         .route("/nodes/{id}/sync", post(admin_api::sync_node_now))
         .route("/nodes/{id}/op", post(admin_api::exec_node_op))
         .route("/nodes/{id}/kernels", put(admin_api::update_node_kernel))
+        .route("/nodes/{id}/active-ips", get(ext_api::node_active_ips))
+        .route("/nodes/{id}/probe-services", post(ext_api::probe_node_services_now))
+        .route("/nodes/{id}/latency-logs", get(ext_api::list_node_latency_logs))
         .route("/backup", get(admin_api::download_db_backup))
+        .route("/backup/json", get(ext_api::export_json_backup_handler))
+        .route("/backup/import-json", post(ext_api::import_json_backup_handler))
+        .route("/backup/gist/push", post(ext_api::push_gist_backup_handler))
+        .route("/backup/gist/restore", post(ext_api::restore_gist_backup_handler))
         .route(
             "/certificates",
             get(admin_api::list_certificates).post(admin_api::upsert_certificate),
@@ -53,10 +82,19 @@ pub fn build_admin_api_router() -> Router<AppState> {
             "/forwards",
             get(admin_api::list_forwards).post(admin_api::upsert_forward),
         )
+        .route("/forwards/reorder", post(ext_api::reorder_forwards))
+        .route("/forwards/batch-import", post(ext_api::batch_import_forwards))
+        .route("/forwards/{id}/diagnose", post(ext_api::diagnose_forward))
         .route("/forwards/{id}", delete(admin_api::delete_forward))
+        .route(
+            "/sni-mux",
+            get(ext_api::list_sni_mux).post(ext_api::upsert_sni_mux),
+        )
+        .route("/sni-mux/{id}", delete(ext_api::delete_sni_mux))
         .route("/plans", get(admin_api::list_plans).post(admin_api::upsert_plan))
         .route("/plans/{id}", delete(admin_api::delete_plan))
         .route("/users", get(admin_api::list_users).post(admin_api::create_user))
+        .route("/users/batch", post(ext_api::batch_users_action))
         .route(
             "/users/{id}",
             put(admin_api::update_user).delete(admin_api::delete_user),
@@ -64,6 +102,11 @@ pub fn build_admin_api_router() -> Router<AppState> {
         .route("/users/{id}/timed-sub", post(admin_api::open_timed_sub))
         .route("/users/{id}/reset-creds", post(admin_api::reset_user_creds))
         .route("/users/{id}/reset-traffic", post(admin_api::reset_user_traffic))
+        .route("/users/{id}/clone", post(ext_api::clone_user))
+        .route("/users/{id}/sub-meta", put(ext_api::update_user_meta))
+        .route("/users/{id}/active-ips", get(ext_api::user_active_ips))
+        .route("/users/{id}/kick-ip", post(ext_api::kick_user_ip))
+        .route("/sub-pull-logs", get(ext_api::list_sub_pull_logs))
         .route(
             "/users/{id}/sub-config",
             get(admin_api::get_user_sub_config).put(admin_api::put_user_sub_config),
@@ -75,6 +118,14 @@ pub fn build_admin_api_router() -> Router<AppState> {
         .route(
             "/external-sources/{id}/sync",
             post(admin_api::sync_external_source),
+        )
+        .route(
+            "/external-sources/{id}/probe",
+            post(ext_api::probe_external_source_now),
+        )
+        .route(
+            "/external-sources/regex-test",
+            post(ext_api::test_external_source_regex),
         )
         .route(
             "/external-sources/{id}",
@@ -97,6 +148,10 @@ pub fn build_admin_api_router() -> Router<AppState> {
             get(admin_api::list_sub_templates).post(admin_api::upsert_sub_template),
         )
         .route(
+            "/sub-templates/import-url",
+            post(ext_api::import_sub_template_url),
+        )
+        .route(
             "/sub-templates/{id}",
             delete(admin_api::delete_sub_template),
         )
@@ -107,6 +162,12 @@ pub fn build_admin_api_router() -> Router<AppState> {
         )
         .route("/notify/test", post(admin_api::test_notify))
         .route("/audit-logs", get(admin_api::list_audit_logs))
+        .route(
+            "/federation",
+            get(ext_api::list_federation).post(ext_api::upsert_federation),
+        )
+        .route("/federation/{id}/fetch", get(ext_api::fetch_federation_remote))
+        .route("/federation/{id}", delete(ext_api::delete_federation))
 }
 
 pub fn build_main_router(state: AppState, include_admin: bool) -> Router {
@@ -118,6 +179,9 @@ pub fn build_main_router(state: AppState, include_admin: bool) -> Router {
         // Public subscription & friend portal
         .route("/s/{token}", get(public::subscription_handler))
         .route("/api/portal/{token}", get(public::portal_info_handler))
+        .route("/api/site-info", get(ext_api::site_info))
+        .route("/.well-known/acme-challenge/{token}", get(public::acme_http01_challenge))
+        .route("/api/federation/v1/nodes", get(ext_api::federation_gateway_nodes))
         .route("/rules/{name}", get(public::serve_rule_provider))
         // Status page proxy to monitor-probe
         .route("/status", any(public::proxy_status_page))
@@ -171,6 +235,7 @@ pub fn build_admin_only_router(state: AppState) -> Router {
     let spa_service = ServeDir::new(&web_dir).not_found_service(ServeFile::new(index_file));
 
     Router::new()
+        .route("/api/site-info", get(ext_api::site_info))
         .nest("/api/admin", build_admin_api_router())
         .fallback_service(spa_service)
         .with_state(state)

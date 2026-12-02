@@ -1,3 +1,4 @@
+pub mod features;
 pub mod models;
 pub mod nodes;
 pub mod proxies;
@@ -23,6 +24,7 @@ impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Self::configure_conn(Connection::open(path)?)?;
         conn.execute_batch(include_str!("schema.sql"))?;
+        Self::migrate_existing_schema(&conn)?;
         let db = Self {
             db_path: path.to_path_buf(),
             writer: Arc::new(Mutex::new(conn)),
@@ -34,12 +36,43 @@ impl Db {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Self::configure_conn(Connection::open_in_memory()?)?;
         conn.execute_batch(include_str!("schema.sql"))?;
+        Self::migrate_existing_schema(&conn)?;
         let db = Self {
             db_path: PathBuf::new(),
             writer: Arc::new(Mutex::new(conn)),
         };
         db.seed_defaults_sync()?;
         Ok(db)
+    }
+
+    fn migrate_existing_schema(conn: &Connection) -> Result<()> {
+        let alter_stmts = [
+            "ALTER TABLE forward_rules ADD COLUMN owner_user_id TEXT REFERENCES users(id) ON DELETE SET NULL",
+            "ALTER TABLE forward_rules ADD COLUMN tunnel_mode TEXT NOT NULL DEFAULT 'direct'",
+            "ALTER TABLE forward_rules ADD COLUMN tunnel_opts_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE forward_rules ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN github_id TEXT",
+            "ALTER TABLE users ADD COLUMN temp_paused_until INTEGER",
+            "ALTER TABLE users ADD COLUMN forward_limit_bytes INTEGER",
+            "ALTER TABLE users ADD COLUMN forward_used_up INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN forward_used_down INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN max_forward_rules INTEGER NOT NULL DEFAULT 5",
+            "ALTER TABLE users ADD COLUMN max_pull_ips INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN sub_group TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN sub_tags_json TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE users ADD COLUMN sub_pinned INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN sub_sort_order INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN sub_alias TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN totp_secret_enc TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN speed_limit_mbps INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN blocked_ips_json TEXT NOT NULL DEFAULT '[]'",
+        ];
+        for sql in alter_stmts {
+            // Ignore duplicate column error on already-migrated DBs
+            let _ = conn.execute(sql, []);
+        }
+        Ok(())
     }
 
     fn configure_conn(conn: Connection) -> Result<Connection> {
@@ -102,17 +135,42 @@ impl Db {
         let now = Utc::now().timestamp();
 
         let defaults = [
+            ("app_name", serde_json::json!("Panel-Probe")),
+            ("app_subtitle", serde_json::json!("multi-core admin")),
+            ("hide_footer_brand", serde_json::json!(false)),
             ("sub_base_url", serde_json::json!("")),
             ("agent_ws_url", serde_json::json!("")),
             ("admin_path_prefix", serde_json::json!("/admin")),
             ("gh_proxy_url", serde_json::json!("https://ghfast.top")),
             ("kernel_mirror_mode", serde_json::json!("panel_proxy")),
+            ("notify_enabled", serde_json::json!(true)),
+            ("notify_events", serde_json::json!("")),
             ("telegram_bot_token", serde_json::json!("")),
             ("telegram_chat_id", serde_json::json!("")),
             ("webhook_url", serde_json::json!("")),
             ("alert_offline_sec", serde_json::json!(120)),
             ("ip_limit_action", serde_json::json!("suspend")),
+            ("ip_temp_pause_minutes", serde_json::json!(15)),
+            ("monitor_retention_days", serde_json::json!(30)),
+            ("sub_filter_offline", serde_json::json!(false)),
+            ("fetch_allow_local", serde_json::json!(false)),
             ("monitor_admin_password", serde_json::json!("")),
+            ("github_login_enabled", serde_json::json!(true)),
+            ("disable_password_login", serde_json::json!(false)),
+            ("github_client_id", serde_json::json!("")),
+            ("github_client_secret", serde_json::json!("")),
+            ("captcha_enabled", serde_json::json!(false)),
+            ("turnstile_site_key", serde_json::json!("")),
+            ("turnstile_secret_key", serde_json::json!("")),
+            ("panel_public_url", serde_json::json!("")),
+            ("gist_token", serde_json::json!("")),
+            ("gist_id", serde_json::json!("")),
+            ("gist_passphrase", serde_json::json!("")),
+            ("latency_targets", serde_json::json!([
+                { "id": "cf", "name": "Cloudflare 443", "host": "1.1.1.1", "port": 443 },
+                { "id": "google", "name": "Google 204", "host": "www.gstatic.com", "port": 443 },
+                { "id": "github", "name": "GitHub 443", "host": "github.com", "port": 443 }
+            ])),
         ];
         for (k, v) in defaults {
             conn.execute(
@@ -196,6 +254,82 @@ impl Db {
                     params![id, name, kernel, proto, port, settings.to_string(), now],
                 )?;
             }
+        }
+
+        // Ensure extended templates (xHTTP, Hy2 Hopping/Salamander, ShadowTLS, Naive, Mieru) exist on upgrades too
+        let ext_templates = [
+            (
+                "tpl-vless-xhttp",
+                "VLESS xHTTP (Xray)",
+                "xray",
+                "vless-xhttp",
+                8444,
+                serde_json::json!({
+                    "server_name": "cdn.example.com",
+                    "path": "/xhttp",
+                    "mode": "auto",
+                    "tls": true
+                }),
+            ),
+            (
+                "tpl-hy2-hop",
+                "Hysteria 2 + 端口跳跃 + Salamander (sing-box)",
+                "sing-box",
+                "hy2",
+                8443,
+                serde_json::json!({
+                    "up_mbps": 200,
+                    "down_mbps": 500,
+                    "port_range": "20000-25000",
+                    "hop_interval": 30,
+                    "obfs_type": "salamander",
+                    "obfs_password": "change-me-salamander",
+                    "masquerade": "https://www.bing.com"
+                }),
+            ),
+            (
+                "tpl-shadowtls-ss2022",
+                "ShadowTLS v3 + SS2022 (sing-box)",
+                "sing-box",
+                "shadowtls",
+                443,
+                serde_json::json!({
+                    "handshake_server": "www.icloud.com",
+                    "handshake_port": 443,
+                    "shadowtls_password": "stls-password-1",
+                    "ss_method": "2022-blake3-aes-128-gcm"
+                }),
+            ),
+            (
+                "tpl-naive",
+                "NaïveProxy (sing-box)",
+                "sing-box",
+                "naive",
+                443,
+                serde_json::json!({
+                    "network": "tcp",
+                    "insecure_concurrency": 0
+                }),
+            ),
+            (
+                "tpl-mieru",
+                "Mieru TCP/UDP (mieru)",
+                "mieru",
+                "mieru",
+                12443,
+                serde_json::json!({
+                    "transport": "TCP",
+                    "mtu": 1400,
+                    "multiplexing": "MULTIPLEXING_LOW"
+                }),
+            ),
+        ];
+        for (id, name, kernel, proto, port, settings) in ext_templates {
+            conn.execute(
+                "INSERT OR IGNORE INTO inbound_templates (id, name, kernel_type, protocol, default_port, settings_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, name, kernel, proto, port, settings.to_string(), now],
+            )?;
         }
 
         // Seed default plan

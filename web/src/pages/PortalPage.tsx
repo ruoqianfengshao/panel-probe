@@ -1,9 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Copy, Check, ExternalLink, ShieldCheck, Activity, Sparkles } from 'lucide-react';
+import {
+  Activity,
+  Check,
+  Copy,
+  ExternalLink,
+  Lock,
+  Shield,
+  ShieldCheck,
+} from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { copyText, formatBytes, formatDateShort, formatTime } from '../lib/format';
-import { Badge, Button, Card, ProgressBar } from '../components/ui/primitives';
+import {
+  copyText,
+  formatBytes,
+  formatDateShort,
+  formatTime,
+} from '../lib/format';
+import { Button } from '../components/ui/button';
+import { Chip } from '../components/ui/badge';
+import { ProgressBar } from '../components/ui/primitives';
+import { BentoCard, EmptyHint, ListGroup, ListRow } from '../components/page-kit';
 
 interface PortalData {
   username: string;
@@ -40,19 +56,22 @@ export function PortalPage({ token }: { token: string }) {
 
   if (err) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-950 p-4">
-        <Card className="max-w-md text-center">
-          <h2 className="text-lg font-semibold text-rose-400">无法访问订阅页</h2>
-          <p className="mt-2 text-sm text-zinc-400">{err}</p>
-        </Card>
+      <div className="admin-canvas flex min-h-screen items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-xl border border-divider bg-content1 p-8 text-center">
+          <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-danger/10 text-danger">
+            <Lock className="h-5 w-5" />
+          </div>
+          <h2 className="text-base font-semibold text-foreground">无法访问订阅页</h2>
+          <p className="mt-1.5 text-xs text-default-500">{err}</p>
+        </div>
       </div>
     );
   }
 
   if (!data) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-sm text-zinc-400">
-        正在加载你的专属订阅信息...
+      <div className="admin-canvas flex min-h-screen items-center justify-center text-xs text-default-500">
+        正在加载专属订阅信息...
       </div>
     );
   }
@@ -63,129 +82,236 @@ export function PortalPage({ token }: { token: string }) {
   const subBase64 = `${data.sub_url}?client=base64`;
 
   return (
-    <div className="min-h-screen bg-zinc-950 px-4 py-10 text-zinc-100">
-      <div className="mx-auto max-w-3xl space-y-6">
+    <div className="admin-canvas min-h-screen px-4 py-8 text-foreground">
+      <div className="mx-auto max-w-3xl space-y-5">
+        {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-600/20 text-indigo-400">
-              <Sparkles className="h-6 w-6" />
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+              <Shield className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-xl font-bold">{data.username} 的专属节点通行证</h1>
-              <p className="text-xs text-zinc-400">套餐：{data.plan_name}</p>
+              <div className="flex items-center gap-2">
+                <h1 className="text-lg font-semibold tracking-tight text-foreground">
+                  {data.username} 的订阅通行证
+                </h1>
+                <Chip
+                  color={data.status === 'active' ? 'success' : 'danger'}
+                  variant="dot"
+                >
+                  {data.status === 'active' ? '正常可用' : data.status}
+                </Chip>
+              </div>
+              <p className="mt-0.5 text-xs text-default-500">
+                当前套餐：{data.plan_name}
+              </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Badge tone={data.status === 'active' ? 'emerald' : 'rose'}>
-              {data.status === 'active' ? '正常可用' : data.status}
-            </Badge>
-            <a
-              href="/status"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-full border border-zinc-800 px-3 py-1 text-xs text-zinc-400 hover:text-zinc-100"
-            >
-              <Activity className="h-3.5 w-3.5" /> 节点状态页
-            </a>
-          </div>
+
+          <a
+            href="/status"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-divider bg-content1 px-3 text-xs font-medium text-default-600 transition-colors hover:text-foreground"
+          >
+            <Activity className="h-3.5 w-3.5" />
+            <span>节点实时状态</span>
+          </a>
         </div>
 
-        <Card className="space-y-4">
-          <div className="flex flex-wrap items-end justify-between gap-2">
+        {/* Traffic Quota Card */}
+        <BentoCard>
+          <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <div className="text-xs text-zinc-400">本月已用流量</div>
-              <div className="mt-1 text-2xl font-bold">
-                {formatBytes(totalUsed)}
-                <span className="ml-2 text-sm font-normal text-zinc-400">
+              <div className="text-[11px] font-medium text-default-500">
+                本月已用流量
+              </div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="font-mono text-2xl font-semibold tabular-nums text-foreground">
+                  {formatBytes(totalUsed)}
+                </span>
+                <span className="font-mono text-xs text-default-400">
                   / {data.traffic_limit_bytes > 0 ? formatBytes(data.traffic_limit_bytes) : '不限量'}
                 </span>
               </div>
             </div>
-            <div className="text-right text-xs text-zinc-400 space-y-1">
+
+            <div className="space-y-0.5 text-right text-xs text-default-500">
               <div>有效期：{formatDateShort(data.expires_at)}</div>
-              {data.reset_day && <div>每月 {data.reset_day} 日自动清零</div>}
+              {data.reset_day && <div>每月 {data.reset_day} 日重置周期</div>}
             </div>
           </div>
 
           {data.traffic_limit_bytes > 0 && (
-            <ProgressBar value={totalUsed} max={data.traffic_limit_bytes} />
+            <div className="mt-4">
+              <ProgressBar value={totalUsed} max={data.traffic_limit_bytes} />
+            </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
-            <span>上行 {formatBytes(data.traffic_used_up)} · 下行 {formatBytes(data.traffic_used_down)}</span>
-            <span className="inline-flex items-center gap-1">
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-divider/60 pt-3 text-xs text-default-500">
+            <span className="font-mono">
+              ↑ {formatBytes(data.traffic_used_up)} · ↓{' '}
+              {formatBytes(data.traffic_used_down)}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <ShieldCheck
+                className={
+                  data.pull_allowed ? 'h-3.5 w-3.5 text-success' : 'h-3.5 w-3.5 text-warning'
+                }
+              />
               {data.pull_allowed
                 ? data.sub_open_until
                   ? `订阅限时开放至 ${formatTime(data.sub_open_until)}`
                   : '订阅拉取已开放'
-                : '订阅拉取已锁定（请联系管理员临时开放更新）'}
+                : '订阅更新已锁定（联系管理员临时开放）'}
             </span>
           </div>
-        </Card>
+        </BentoCard>
 
-        <Card className="grid gap-6 md:grid-cols-[1fr_180px] items-center">
-          <div className="space-y-4">
-            <div>
-              <h2 className="text-sm font-semibold">自适应订阅链接（推荐直接复制）</h2>
-              <p className="mt-1 text-xs text-zinc-400">
-                同一个地址会自动识别 Clash Verge / Mihomo / sing-box / Shadowrocket / Surge 客户端格式。
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2">
-              <code className="flex-1 truncate text-xs text-indigo-300">{data.sub_url}</code>
-              <Button size="sm" onClick={() => handleCopy('main', data.sub_url)}>
-                {copiedKey === 'main' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedKey === 'main' ? '已复制' : '复制'}
-              </Button>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              <a
-                href={`clash://install-config?url=${encodeURIComponent(subMihomo)}`}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
-              >
-                <ExternalLink className="h-3.5 w-3.5" /> 一键导入 Clash / Mihomo
-              </a>
-              <Button size="sm" variant="secondary" onClick={() => handleCopy('sb', subSingbox)}>
-                {copiedKey === 'sb' ? '已复制' : '复制 sing-box 链接'}
-              </Button>
-              <Button size="sm" variant="secondary" onClick={() => handleCopy('b64', subBase64)}>
-                {copiedKey === 'b64' ? '已复制' : '复制 Base64 / 小火箭'}
-              </Button>
-            </div>
-          </div>
-
-          <div className="flex flex-col items-center justify-center rounded-xl bg-white p-3">
-            <QRCodeSVG value={data.sub_url} size={140} />
-            <span className="mt-2 text-[11px] font-medium text-zinc-700">客户端扫码订阅</span>
-          </div>
-        </Card>
-
-        <Card>
-          <h2 className="mb-3 text-sm font-semibold">可用节点列表（{data.nodes.length}）</h2>
-          <div className="divide-y divide-zinc-800">
-            {data.nodes.map((n, i) => (
-              <div key={i} className="flex items-center justify-between py-2.5 text-sm">
-                <div className="flex items-center gap-2">
-                  <Badge tone="indigo">{n.protocol.toUpperCase()}</Badge>
-                  <span>{n.name}</span>
-                </div>
+        {/* Subscription Link & QR */}
+        <BentoCard
+          title="自适应订阅地址"
+          subtitle="自动识别 Clash Verge / Mihomo / sing-box / Shadowrocket / Surge 客户端格式"
+        >
+          <div className="grid items-center gap-6 md:grid-cols-[1fr_168px]">
+            <div className="space-y-3.5 min-w-0">
+              <div className="flex items-center gap-2 rounded-lg border border-divider bg-background px-3 py-2">
+                <code className="flex-1 truncate font-mono text-xs text-foreground">
+                  {data.sub_url}
+                </code>
                 <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => handleCopy(`n-${i}`, n.uri)}
+                  size="xs"
+                  variant="default"
+                  onClick={() => handleCopy('main', data.sub_url)}
                 >
-                  {copiedKey === `n-${i}` ? '已复制' : '复制单节点'}
+                  {copiedKey === 'main' ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>{copiedKey === 'main' ? '已复制' : '复制'}</span>
                 </Button>
               </div>
-            ))}
-            {data.nodes.length === 0 && (
-              <div className="py-6 text-center text-xs text-zinc-500">暂无分配节点</div>
-            )}
+
+              <div className="space-y-2">
+                <div className="text-[11px] font-medium text-default-500">
+                  一键唤起客户端导入 (Deep Links)
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <a
+                    href={`clash://install-config?url=${encodeURIComponent(subMihomo)}`}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Clash / Mihomo</span>
+                  </a>
+                  <a
+                    href={`sing-box://import-remote-profile?url=${encodeURIComponent(subSingbox)}#${encodeURIComponent(data.username)}`}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-default-100"
+                  >
+                    <ExternalLink className="h-3 w-3 text-default-400" />
+                    <span>sing-box</span>
+                  </a>
+                  <a
+                    href={`shadowrocket://add/sub://${btoa(unescape(encodeURIComponent(subBase64)))}?remark=${encodeURIComponent(data.username)}`}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-default-100"
+                  >
+                    <ExternalLink className="h-3 w-3 text-default-400" />
+                    <span>Shadowrocket</span>
+                  </a>
+                  <a
+                    href={`loon://import?sub=${encodeURIComponent(`${data.sub_url}?client=loon`)}`}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-default-100"
+                  >
+                    <ExternalLink className="h-3 w-3 text-default-400" />
+                    <span>Loon</span>
+                  </a>
+                  <a
+                    href={`quantumult-x:///add-resource?remote-resource=${encodeURIComponent(JSON.stringify({ server_remote: [`${data.sub_url}?client=quanx, tag=${data.username}`] }))}`}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-default-100"
+                  >
+                    <ExternalLink className="h-3 w-3 text-default-400" />
+                    <span>Quantumult X</span>
+                  </a>
+                  <a
+                    href={`egern://import?url=${encodeURIComponent(`${data.sub_url}?client=egern`)}`}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-default-100"
+                  >
+                    <ExternalLink className="h-3 w-3 text-default-400" />
+                    <span>Egern</span>
+                  </a>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-default-500">
+                  按客户端复制专用订阅链接
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { k: 'sb', label: 'sing-box', url: subSingbox },
+                    { k: 'surge', label: 'Surge', url: `${data.sub_url}?client=surge` },
+                    { k: 'surfboard', label: 'Surfboard', url: `${data.sub_url}?client=surfboard` },
+                    { k: 'loon', label: 'Loon', url: `${data.sub_url}?client=loon` },
+                    { k: 'qx', label: 'Quantumult X', url: `${data.sub_url}?client=quanx` },
+                    { k: 'stash', label: 'Stash', url: `${data.sub_url}?client=stash` },
+                    { k: 'egern', label: 'Egern', url: `${data.sub_url}?client=egern` },
+                    { k: 'b64', label: 'Base64', url: subBase64 },
+                  ].map((item) => (
+                    <Button
+                      key={item.k}
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleCopy(item.k, item.url)}
+                    >
+                      {copiedKey === item.k ? '已复制' : item.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col items-center justify-center rounded-xl border border-divider bg-white p-3">
+              <QRCodeSVG value={data.sub_url} size={136} />
+              <span className="mt-2 text-[11px] font-medium text-zinc-600">
+                扫码导入订阅
+              </span>
+            </div>
           </div>
-        </Card>
+        </BentoCard>
+
+        {/* Nodes List */}
+        <ListGroup title="可用节点" count={data.nodes.length}>
+          {data.nodes.length === 0 ? (
+            <EmptyHint
+              title="暂无分配节点"
+              description="当前套餐暂未关联可用入站节点"
+              className="border-0 bg-transparent py-8"
+            />
+          ) : (
+            data.nodes.map((n, i) => (
+              <ListRow
+                key={i}
+                status="success"
+                title={n.name}
+                badges={
+                  <Chip color="default" size="sm">
+                    {n.protocol.toUpperCase()}
+                  </Chip>
+                }
+                right={
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => handleCopy(`n-${i}`, n.uri)}
+                  >
+                    {copiedKey === `n-${i}` ? '已复制' : '复制链接'}
+                  </Button>
+                }
+              />
+            ))
+          )}
+        </ListGroup>
       </div>
     </div>
   );

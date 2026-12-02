@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::forward_mgr::ForwardManager;
-use shared_proto::{TrafficItem, TrafficReportPayload};
+use shared_proto::{split_inbound_user_tag, TrafficItem, TrafficReportPayload};
 
 /// Collects traffic deltas from `sing-box` (`v2ray_api` gRPC), `Xray-core` (`StatsService` gRPC),
 /// and forwarding rules, merging and persisting unacknowledged items until `traffic_ack`.
@@ -11,6 +11,7 @@ pub struct StatsCollector {
     pending: Vec<TrafficItem>,
     pending_file: PathBuf,
     grpc_http: reqwest::Client,
+    blocked_user_ips: BTreeMap<String, Vec<String>>,
 }
 
 impl StatsCollector {
@@ -29,6 +30,51 @@ impl StatsCollector {
             pending,
             pending_file,
             grpc_http,
+            blocked_user_ips: BTreeMap::new(),
+        }
+    }
+
+    pub async fn update_blocked_ips(&mut self, blocked: BTreeMap<String, Vec<String>>) {
+        self.blocked_user_ips = blocked;
+        self.kick_blocked_connections().await;
+    }
+
+    pub async fn kick_blocked_connections(&self) {
+        if self.blocked_user_ips.is_empty() {
+            return;
+        }
+        let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(2)).build() else {
+            return;
+        };
+        let Ok(resp) = client.get("http://127.0.0.1:9090/connections").send().await else {
+            return;
+        };
+        let Ok(val) = resp.json::<serde_json::Value>().await else {
+            return;
+        };
+        let Some(conns) = val.get("connections").and_then(|c| c.as_array()) else {
+            return;
+        };
+        for c in conns {
+            let conn_id = c.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if conn_id.is_empty() {
+                continue;
+            }
+            let meta = &c["metadata"];
+            let raw_user = meta["inboundUser"]
+                .as_str()
+                .or_else(|| meta["user"].as_str())
+                .unwrap_or("");
+            let (utag, _) = split_inbound_user_tag(raw_user);
+            let ip = meta["sourceIP"].as_str().unwrap_or("");
+            if let Some(blocked) = self.blocked_user_ips.get(utag) {
+                if blocked.iter().any(|b| b == ip) {
+                    let _ = client
+                        .delete(format!("http://127.0.0.1:9090/connections/{conn_id}"))
+                        .send()
+                        .await;
+                }
+            }
         }
     }
 
@@ -77,7 +123,8 @@ impl StatsCollector {
             serde_json::to_string(&self.pending).unwrap_or_default(),
         );
 
-        // 4. Query sing-box clash_api /connections for active user IPs
+        // 4. Kick any newly matched blocked user IPs & sample sing-box active user IPs
+        self.kick_blocked_connections().await;
         let (active_ips, active_ip_lists) = query_singbox_active_ips().await;
 
         TrafficReportPayload {
@@ -135,10 +182,11 @@ pub fn parse_clash_connections_ips(
     if let Some(conns) = val.get("connections").and_then(|c| c.as_array()) {
         for c in conns {
             let meta = &c["metadata"];
-            let user = meta["inboundUser"]
+            let raw_user = meta["inboundUser"]
                 .as_str()
                 .or_else(|| meta["user"].as_str())
                 .unwrap_or("");
+            let (user, _) = split_inbound_user_tag(raw_user);
             let ip = meta["sourceIP"].as_str().unwrap_or("");
             if !user.is_empty() && !ip.is_empty() {
                 by_user
@@ -160,14 +208,18 @@ pub fn parse_clash_connections_ips(
 }
 
 fn aggregate_user_stats(source_tag: &str, stats: &[(String, u64)]) -> Vec<TrafficItem> {
-    let mut by_user: HashMap<String, (u64, u64)> = HashMap::new();
+    let mut by_user_inbound: HashMap<(String, String), (u64, u64)> = HashMap::new();
     for (name, value) in stats {
         if *value == 0 {
             continue;
         }
         let parts: Vec<&str> = name.split(">>>").collect();
         if parts.len() == 4 && parts[0] == "user" && parts[2] == "traffic" {
-            let entry = by_user.entry(parts[1].to_string()).or_insert((0, 0));
+            let (utag, opt_inb) = split_inbound_user_tag(parts[1]);
+            let inbound_id = opt_inb.unwrap_or(source_tag).to_string();
+            let entry = by_user_inbound
+                .entry((utag.to_string(), inbound_id))
+                .or_insert((0, 0));
             if parts[3] == "uplink" {
                 entry.0 += *value;
             } else if parts[3] == "downlink" {
@@ -175,10 +227,10 @@ fn aggregate_user_stats(source_tag: &str, stats: &[(String, u64)]) -> Vec<Traffi
             }
         }
     }
-    by_user
+    by_user_inbound
         .into_iter()
-        .map(|(user_tag, (up_bytes, down_bytes))| TrafficItem {
-            inbound_id: source_tag.to_string(),
+        .map(|((user_tag, inbound_id), (up_bytes, down_bytes))| TrafficItem {
+            inbound_id,
             user_tag,
             up_bytes,
             down_bytes,

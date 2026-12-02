@@ -8,6 +8,7 @@ pub enum KernelType {
     SingBox,
     Xray,
     Snell,
+    Mieru,
 }
 
 impl KernelType {
@@ -16,6 +17,7 @@ impl KernelType {
             KernelType::SingBox => "sing-box",
             KernelType::Xray => "xray",
             KernelType::Snell => "snell",
+            KernelType::Mieru => "mieru",
         }
     }
 }
@@ -94,6 +96,23 @@ pub struct CertBundle {
     pub key_pem: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TunnelForwardOpts {
+    /// "direct" | "tls_client" | "tls_server" | "ws_client" | "ws_server" | "wss_client" | "wss_server" | "mtls_client" | "mtls_server"
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub sni: String,
+    #[serde(default)]
+    pub ws_path: String,
+    #[serde(default)]
+    pub cert_id: Option<String>,
+    #[serde(default)]
+    pub proxy_protocol: bool,
+    #[serde(default)]
+    pub insecure_skip_verify: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForwardRuleSpec {
     pub id: String,
@@ -104,6 +123,21 @@ pub struct ForwardRuleSpec {
     pub target_host: String,
     pub target_port: u16,
     pub enabled: bool,
+    #[serde(default)]
+    pub tunnel_mode: String, // direct | tls | ws | wss | mtls
+    #[serde(default)]
+    pub tunnel_opts: TunnelForwardOpts,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SniMuxRuleSpec {
+    pub id: String,
+    pub listen_port: u16,
+    pub sni_pattern: String, // supports exact host or wildcard "*.example.com" or "*" fallback
+    pub target_host: String,
+    pub target_port: u16,
+    pub is_default: bool,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,13 +145,18 @@ pub struct SyncConfigPayload {
     pub revision: String,
     pub kernels: Vec<KernelSpec>,
     pub certificates: Vec<CertBundle>,
-    /// Pre-compiled config files keyed by kernel name (`sing-box`, `xray`, `snell`).
+    /// Pre-compiled config files keyed by kernel name (`sing-box`, `xray`, `snell`, `mieru`).
     pub configs: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     pub forward_rules: Vec<ForwardRuleSpec>,
+    #[serde(default)]
+    pub sni_mux_rules: Vec<SniMuxRuleSpec>,
     /// Local HTTP ports where kernels expose stats APIs for the agent to scrape.
     #[serde(default)]
     pub stats_endpoints: BTreeMap<String, String>,
+    /// Per-user blocked source IPs (`kernel_user_tag -> [ip, ...]`) enforced on agents.
+    #[serde(default)]
+    pub blocked_user_ips: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

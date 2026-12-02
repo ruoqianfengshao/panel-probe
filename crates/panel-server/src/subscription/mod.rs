@@ -60,7 +60,17 @@ pub fn detect_client_from_ua(ua: &str, explicit_client: Option<&str>) -> String 
         return c.to_ascii_lowercase();
     }
     let lower = ua.to_ascii_lowercase();
-    if lower.contains("clash") || lower.contains("mihomo") || lower.contains("stash") || lower.contains("flclash") {
+    if lower.contains("egern") {
+        "egern".into()
+    } else if lower.contains("surfboard") {
+        "surfboard".into()
+    } else if lower.contains("stash") {
+        "stash".into()
+    } else if lower.contains("loon") {
+        "loon".into()
+    } else if lower.contains("quantumult") {
+        "quanx".into()
+    } else if lower.contains("clash") || lower.contains("mihomo") || lower.contains("flclash") {
         "mihomo".into()
     } else if lower.contains("sing-box") || lower.contains("sfa") || lower.contains("sfi") || lower.contains("nekobox") {
         "sing-box".into()
@@ -97,6 +107,14 @@ pub async fn build_user_nodes(db: &Db, user: &UserRow) -> Result<(Vec<ProxyNode>
     let user_plan = user.plan_id.as_ref().and_then(|pid| plan_map.get(pid));
     let now = Utc::now().timestamp();
 
+    let filter_offline = db
+        .get_setting("sub_filter_offline")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
     let mut result = Vec::new();
     for inb in inbounds.iter().filter(|i| i.enabled) {
         if user_cfg.hidden_inbound_ids.contains(&inb.id) {
@@ -105,6 +123,9 @@ pub async fn build_user_nodes(db: &Db, user: &UserRow) -> Result<(Vec<ProxyNode>
         let Some(node) = node_map.get(&inb.node_id) else {
             continue;
         };
+        if filter_offline && node.status != "online" {
+            continue;
+        }
         if !user_allowed_on_inbound(user, user_plan, node, inb, now) {
             continue;
         }
@@ -163,6 +184,11 @@ pub async fn build_user_nodes(db: &Db, user: &UserRow) -> Result<(Vec<ProxyNode>
             let inc_re = Regex::new(&src.include_regex).ok().filter(|_| !src.include_regex.is_empty());
             let exc_re = Regex::new(&src.exclude_regex).ok().filter(|_| !src.exclude_regex.is_empty());
             for mut en in ext_nodes {
+                if filter_offline
+                    && en.extra.get("alive").and_then(|v| v.as_bool()) == Some(false)
+                {
+                    continue;
+                }
                 if let Some(r) = &inc_re {
                     if !r.is_match(&en.name) {
                         continue;
@@ -226,10 +252,20 @@ fn inbound_to_proxy_node(
         user.proxy_password.clone()
     };
 
+    let mut extra = s.clone();
+    if inb.protocol == "naive" {
+        if let Some(obj) = extra.as_object_mut() {
+            obj.insert(
+                "naive_user".into(),
+                serde_json::Value::String(shared_proto::kernel_user_tag(&user.id)),
+            );
+        }
+    }
+
     ProxyNode {
         name,
         protocol: match inb.protocol.as_str() {
-            "vless-reality" => "vless".into(),
+            "vless-reality" | "vless-xhttp" | "vless-ws" | "vless-grpc" => "vless".into(),
             "hy2" => "hysteria2".into(),
             "ss2022" => "ss".into(),
             other => other.to_string(),
@@ -240,8 +276,13 @@ fn inbound_to_proxy_node(
         password,
         method,
         flow: s.get("flow").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        network: s.get("network").and_then(|v| v.as_str()).unwrap_or("tcp").to_string(),
-        tls: !matches!(inb.protocol.as_str(), "ss2022" | "shadowsocks" | "snell"),
+        network: match inb.protocol.as_str() {
+            "vless-xhttp" => "xhttp".into(),
+            "vless-ws" => "ws".into(),
+            "vless-grpc" => "grpc".into(),
+            _ => s.get("network").and_then(|v| v.as_str()).unwrap_or("tcp").to_string(),
+        },
+        tls: !matches!(inb.protocol.as_str(), "ss2022" | "shadowsocks" | "snell" | "mieru"),
         sni,
         skip_cert_verify: s
             .get("insecure")
@@ -268,7 +309,7 @@ fn inbound_to_proxy_node(
             .unwrap_or("")
             .to_string(),
         dialer_proxy: None,
-        extra: serde_json::json!({}),
+        extra,
     }
 }
 

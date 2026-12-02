@@ -1,15 +1,19 @@
 mod acme;
 mod agent_hub;
 mod auth;
+mod backup;
 mod compiler;
 mod config;
 mod crypto;
 mod db;
 mod notify;
+mod prober;
 mod routes;
 mod ssrf;
 mod subscription;
 mod tests;
+mod totp;
+mod webauthn;
 
 use anyhow::Result;
 use chrono::Utc;
@@ -39,6 +43,8 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub login_limiter: Arc<IpRateLimiter>,
     pub sub_limiter: Arc<IpRateLimiter>,
+    pub webauthn: Arc<webauthn::WebAuthnState>,
+    pub http01_challenges: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
 }
 
 #[tokio::main]
@@ -76,6 +82,8 @@ async fn main() -> Result<()> {
         http,
         login_limiter: Arc::new(IpRateLimiter::new(15, Duration::from_secs(60))),
         sub_limiter: Arc::new(IpRateLimiter::new(30, Duration::from_secs(60))),
+        webauthn: Arc::new(webauthn::WebAuthnState::default()),
+        http01_challenges: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
     };
 
     // Immediately revoke exhausted users across all online nodes
@@ -148,7 +156,8 @@ fn spawn_background_maintenance(state: AppState) {
                 .unwrap_or(120);
             if let Ok(stale) = s1.db.mark_stale_nodes_offline(offline_sec).await {
                 for node in stale {
-                    s1.notifier.send(
+                    s1.notifier.send_event(
+                        "node_offline",
                         "critical",
                         "Node Offline",
                         format!("Node '{}' ({}) stopped reporting.", node.name, node.public_host),
@@ -164,13 +173,21 @@ fn spawn_background_maintenance(state: AppState) {
         }
     });
 
-    // 2. External sources, rule providers & ACME auto-renewal (every 30 mins)
-    let s2 = state;
+    // 2. External sources, rule providers, periodic service probe & ACME auto-renewal (every 30 mins)
+    let s2 = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1800));
         loop {
             tick.tick().await;
             let now = Utc::now().timestamp();
+            let allow_local = s2
+                .db
+                .get_setting("fetch_allow_local")
+                .await
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             if let Ok(sources) = s2.db.list_external_sources().await {
                 for src in sources.into_iter().filter(|s| s.enabled && s.source_type == "sub_url") {
                     let due = src
@@ -178,9 +195,14 @@ fn spawn_background_maintenance(state: AppState) {
                         .map(|ts| now - ts >= src.update_interval_min * 60)
                         .unwrap_or(true);
                     if due {
-                        if let Ok((bytes, _)) =
-                            ssrf::fetch_url_bounded(&src.source_url, 5 * 1024 * 1024, 20, "clash-verge/v2.0.0")
-                                .await
+                        if let Ok((bytes, _)) = ssrf::fetch_url_bounded_opts(
+                            &src.source_url,
+                            5 * 1024 * 1024,
+                            20,
+                            "clash-verge/v2.0.0",
+                            allow_local,
+                        )
+                        .await
                         {
                             let parsed = subscription::parser::parse_external_content(
                                 &String::from_utf8_lossy(&bytes),
@@ -219,7 +241,12 @@ fn spawn_background_maintenance(state: AppState) {
             let renew_before = now + 21 * 86400;
             if let Ok(certs) = s2.db.list_due_acme_certificates(renew_before).await {
                 for cert in certs {
-                    if let Err(e) = acme::issue_acme_dns01(&s2.db, &s2.cipher, &cert).await {
+                    let res = if cert.provider == "http01" || cert.provider == "http-01" {
+                        acme::issue_acme_http01(&s2.db, &s2.cipher, &cert, &s2.http01_challenges).await
+                    } else {
+                        acme::issue_acme_dns01(&s2.db, &s2.cipher, &cert).await
+                    };
+                    if let Err(e) = res {
                         let _ = s2
                             .db
                             .set_certificate_error(&cert.id, &format!("{e:#}"))
@@ -229,6 +256,17 @@ fn spawn_background_maintenance(state: AppState) {
                     }
                 }
             }
+        }
+    });
+
+    // 3. Periodic node service & external source availability probe (every 5 mins)
+    let s3 = state;
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let mut tick = tokio::time::interval(Duration::from_secs(300));
+        loop {
+            tick.tick().await;
+            prober::run_periodic_probes(&s3).await;
         }
     });
 }

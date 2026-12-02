@@ -15,12 +15,17 @@ pub struct TrafficDelta {
     pub down_bytes: i64,
 }
 
+#[derive(Debug, Default)]
+pub struct TrafficBatchOutcome {
+    pub exhausted_users: Vec<String>,
+    pub disabled_forwards: bool,
+}
+
 impl Db {
     /// Applies a batched slice of traffic deltas inside a single SQLite transaction.
-    /// Returns list of `user_id`s whose traffic crossed their quota limit during this batch.
-    pub async fn apply_traffic_batch(&self, deltas: Vec<TrafficDelta>) -> Result<Vec<String>> {
+    pub async fn apply_traffic_batch(&self, deltas: Vec<TrafficDelta>) -> Result<TrafficBatchOutcome> {
         if deltas.is_empty() {
-            return Ok(Vec::new());
+            return Ok(TrafficBatchOutcome::default());
         }
         let today = Utc::now().format("%Y-%m-%d").to_string();
         self.write(move |conn| {
@@ -48,6 +53,7 @@ impl Db {
             }
 
             let mut user_totals: HashMap<String, (i64, i64)> = HashMap::new();
+            let mut disabled_forwards = false;
 
             for d in deltas {
                 if d.up_bytes == 0 && d.down_bytes == 0 {
@@ -58,6 +64,33 @@ impl Db {
                         "UPDATE forward_rules SET up_bytes = up_bytes + ?2, down_bytes = down_bytes + ?3 WHERE id = ?1",
                         params![fwd_id, d.up_bytes, d.down_bytes],
                     )?;
+                    if let Ok(Some(owner_id)) = tx.query_row(
+                        "SELECT owner_user_id FROM forward_rules WHERE id = ?1",
+                        params![fwd_id],
+                        |r| r.get::<_, Option<String>>(0),
+                    ) {
+                        tx.execute(
+                            "UPDATE users SET forward_used_up = forward_used_up + ?2, forward_used_down = forward_used_down + ?3 WHERE id = ?1",
+                            params![owner_id, d.up_bytes, d.down_bytes],
+                        )?;
+                        if let Ok((f_up, f_down, f_lim)) = tx.query_row(
+                            "SELECT forward_used_up, forward_used_down, forward_limit_bytes FROM users WHERE id = ?1",
+                            params![owner_id],
+                            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?)),
+                        ) {
+                            if let Some(lim) = f_lim.filter(|v| *v > 0) {
+                                if f_up + f_down >= lim {
+                                    let changed = tx.execute(
+                                        "UPDATE forward_rules SET enabled = 0 WHERE owner_user_id = ?1 AND enabled = 1",
+                                        params![owner_id],
+                                    )?;
+                                    if changed > 0 {
+                                        disabled_forwards = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
                 let mult = mult_map.get(&d.inbound_id).copied().unwrap_or(1.0);
@@ -112,7 +145,10 @@ impl Db {
             }
 
             tx.commit()?;
-            Ok(newly_exhausted)
+            Ok(TrafficBatchOutcome {
+                exhausted_users: newly_exhausted,
+                disabled_forwards,
+            })
         })
         .await
     }
@@ -169,8 +205,43 @@ impl Db {
                 )?;
             }
 
-            // 3. Cleanup expired admin sessions
+            // 3. Auto-resume temporary IP-over-limit paused users once cooldown elapses
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT id FROM users WHERE status = 'temp_paused' AND temp_paused_until IS NOT NULL AND temp_paused_until <= ?1",
+                )?;
+                let rows = stmt.query_map(params![now], |r| r.get::<_, String>(0))?;
+                for r in rows {
+                    reset_users.push(r?);
+                }
+            }
+            conn.execute(
+                "UPDATE users SET status = 'active', temp_paused_until = NULL
+                 WHERE status = 'temp_paused' AND temp_paused_until IS NOT NULL AND temp_paused_until <= ?1",
+                params![now],
+            )?;
+
+            // 4. Cleanup expired sessions & old pull logs according to monitor_retention_days
             conn.execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now])?;
+            let retention_days: i64 = conn
+                .query_row(
+                    "SELECT value_json FROM system_settings WHERE key = 'monitor_retention_days'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .and_then(|v| v.as_i64())
+                .unwrap_or(30)
+                .clamp(1, 365);
+            conn.execute(
+                "DELETE FROM sub_pull_logs WHERE created_at < ?1",
+                params![now - retention_days * 86400],
+            )?;
+            conn.execute(
+                "DELETE FROM probe_latency_logs WHERE checked_at < ?1",
+                params![now - retention_days * 86400],
+            )?;
 
             Ok((changed, reset_users))
         })

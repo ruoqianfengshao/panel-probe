@@ -42,6 +42,20 @@ pub fn kernel_user_tag(user_id: &str) -> String {
     format!("u_{}", user_id.replace('-', ""))
 }
 
+/// Encodes `(user_id, inbound_id)` into a stats identifier so node-agent preserves
+/// per-inbound traffic attribution and `traffic_multiplier` billing.
+pub fn inbound_user_tag(user_id: &str, inbound_id: &str) -> String {
+    format!("{}@{}", kernel_user_tag(user_id), inbound_id)
+}
+
+/// Splits an encoded `inbound_user_tag` back into `(kernel_user_tag, Option<inbound_id>)`.
+pub fn split_inbound_user_tag(tag: &str) -> (&str, Option<&str>) {
+    match tag.split_once('@') {
+        Some((u, inb)) if !inb.is_empty() => (u, Some(inb)),
+        _ => (tag, None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

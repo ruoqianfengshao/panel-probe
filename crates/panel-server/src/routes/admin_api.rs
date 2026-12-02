@@ -10,11 +10,11 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
-use crate::acme::{generate_reality_keypair, generate_self_signed, issue_acme_dns01};
-use crate::auth::{client_ip, extract_cookie, AdminUser, SESSION_COOKIE};
+use crate::acme::{generate_reality_keypair, generate_self_signed, issue_acme_dns01, issue_acme_http01};
+use crate::auth::{client_ip, extract_cookie, AdminUser, SessionUser, SESSION_COOKIE};
 use crate::crypto::{hash_password, random_token, sha256_hex, verify_password};
 use crate::db::models::UserSubConfigRow;
-use crate::ssrf::fetch_url_bounded;
+use crate::ssrf::fetch_url_bounded_opts;
 use crate::subscription::parser::parse_external_content;
 use crate::subscription::render::render_subscription;
 use crate::subscription::rules::sync_rule_provider;
@@ -32,6 +32,10 @@ fn err_json(code: StatusCode, msg: impl Into<String>) -> Response {
 pub struct LoginReq {
     pub username: String,
     pub password: String,
+    #[serde(default)]
+    pub turnstile_token: String,
+    #[serde(default)]
+    pub totp_code: String,
 }
 
 pub async fn login(
@@ -44,12 +48,110 @@ pub async fn login(
     if !state.login_limiter.allow(ip) {
         return err_json(StatusCode::TOO_MANY_REQUESTS, "too many login attempts");
     }
-    let Ok(Some((uid, uname, hash))) = state.db.find_admin_for_login(&req.username).await else {
+
+    let captcha_on = state
+        .db
+        .get_setting("captcha_enabled")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if captcha_on {
+        let secret = state
+            .db
+            .get_setting("turnstile_secret_key")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(ToOwned::to_owned))
+            .unwrap_or_default();
+        if !secret.trim().is_empty() {
+            if req.turnstile_token.trim().is_empty() {
+                return err_json(StatusCode::BAD_REQUEST, "请先完成 Turnstile 人机验证");
+            }
+            let verify = state
+                .http
+                .post("https://challenges.cloudflare.com/turnstile/v0/siteverify")
+                .form(&[
+                    ("secret", secret.trim()),
+                    ("response", req.turnstile_token.trim()),
+                ])
+                .send()
+                .await;
+            let ok = match verify {
+                Ok(r) if r.status().is_success() => r
+                    .json::<Value>()
+                    .await
+                    .ok()
+                    .and_then(|v| v.get("success").and_then(|s| s.as_bool()))
+                    .unwrap_or(false),
+                _ => false,
+            };
+            if !ok {
+                return err_json(StatusCode::FORBIDDEN, "Turnstile 人机验证未通过");
+            }
+        }
+    }
+
+    let Ok(Some((user, hash))) = state.db.find_user_for_login(&req.username).await else {
         return err_json(StatusCode::UNAUTHORIZED, "invalid credentials");
     };
-    if !verify_password(&req.password, &hash) {
+
+    let disable_pw = state
+        .db
+        .get_setting("disable_password_login")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if disable_pw && user.role == "admin" {
+        let has_passkey = !state
+            .db
+            .list_passkeys(&user.id)
+            .await
+            .unwrap_or_default()
+            .is_empty();
+        if has_passkey || user.github_id.is_some() {
+            return err_json(
+                StatusCode::FORBIDDEN,
+                "已开启禁止密码登录，请使用 Passkey 或 GitHub 登录",
+            );
+        }
+    }
+
+    if hash.is_empty() || !verify_password(&req.password, &hash) {
         return err_json(StatusCode::UNAUTHORIZED, "invalid credentials");
     }
+
+    if let Ok(Some((true, secret_enc_str))) = state.db.get_user_totp_secret(&user.id).await {
+        if req.totp_code.trim().is_empty() {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "请输入 TOTP 两步验证码", "totp_required": true })),
+            )
+                .into_response();
+        }
+        let secret_ok = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            secret_enc_str.trim(),
+        )
+        .ok()
+        .and_then(|raw| state.cipher.decrypt_str(&raw).ok())
+        .map(|sec| crate::totp::verify_totp_code(&sec, &req.totp_code, None))
+        .unwrap_or(false);
+        if !secret_ok {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "TOTP 验证码错误或已过期", "totp_required": true })),
+            )
+                .into_response();
+        }
+    }
+    let uid = user.id.clone();
+    let uname = user.username.clone();
+    let role = user.role.clone();
 
     let raw_token = random_token(32);
     let token_hash = sha256_hex(&raw_token);
@@ -77,11 +179,13 @@ pub async fn login(
 
     let _ = state
         .db
-        .append_audit_log(&uid, "admin_login", &uname, json!({}), &ip.to_string())
+        .append_audit_log(&uid, "login", &uname, json!({ "role": role }), &ip.to_string())
         .await;
-    state
-        .notifier
-        .send("info", "Admin Login", format!("Admin '{uname}' logged in from {ip}"));
+    if role == "admin" {
+        state
+            .notifier
+            .send_event("login_alert", "info", "Admin Login", format!("Admin '{uname}' logged in from {ip}"));
+    }
 
     let is_https = headers
         .get("x-forwarded-proto")
@@ -92,7 +196,7 @@ pub async fn login(
         "{SESSION_COOKIE}={raw_token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800{secure_attr}"
     );
 
-    let mut resp = Json(json!({ "ok": true, "username": uname })).into_response();
+    let mut resp = Json(json!({ "ok": true, "user_id": uid, "username": uname, "role": role })).into_response();
     if let Ok(hv) = HeaderValue::from_str(&cookie) {
         resp.headers_mut().insert(header::SET_COOKIE, hv);
     }
@@ -111,8 +215,16 @@ pub async fn logout(headers: HeaderMap, State(state): State<AppState>) -> Respon
     resp
 }
 
-pub async fn me(admin: AdminUser) -> Json<Value> {
-    Json(json!({ "user_id": admin.user_id, "username": admin.username }))
+pub async fn me(SessionUser(user): SessionUser) -> Json<Value> {
+    Json(json!({
+        "user_id": user.id,
+        "username": user.username,
+        "role": user.role,
+        "github_id": user.github_id,
+        "totp_enabled": user.totp_enabled,
+        "sub_token": user.sub_token,
+        "sub_alias": user.sub_alias,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -121,7 +233,8 @@ pub struct ChangePasswordReq {
 }
 
 pub async fn change_password(
-    admin: AdminUser,
+    headers: HeaderMap,
+    SessionUser(user): SessionUser,
     State(state): State<AppState>,
     Json(req): Json<ChangePasswordReq>,
 ) -> Response {
@@ -131,9 +244,14 @@ pub async fn change_password(
     let Ok(hash) = hash_password(&req.new_password) else {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, "hash failed");
     };
-    if let Err(e) = state.db.update_admin_password(&admin.user_id, &hash).await {
+    if let Err(e) = state.db.update_admin_password(&user.id, &hash).await {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
     }
+    let current_hash = extract_cookie(&headers, SESSION_COOKIE).map(|t| sha256_hex(&t));
+    let _ = state
+        .db
+        .delete_user_sessions_except(&user.id, current_hash.as_deref())
+        .await;
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -169,6 +287,9 @@ pub async fn overview(_admin: AdminUser, State(state): State<AppState>) -> Respo
 
     // Optional live monitor-probe nodes summary
     let probe_nodes = fetch_probe_nodes(&state).await;
+    let db_size_bytes = std::fs::metadata(&state.config.db_path)
+        .map(|m| m.len())
+        .unwrap_or(0);
 
     Json(json!({
         "nodes_total": nodes.len(),
@@ -182,6 +303,7 @@ pub async fn overview(_admin: AdminUser, State(state): State<AppState>) -> Respo
         "traffic_30d": chart,
         "probe_connected": probe_nodes.is_some(),
         "probe_nodes": probe_nodes.unwrap_or(Value::Array(vec![])),
+        "db_size_bytes": db_size_bytes,
     }))
     .into_response()
 }
@@ -606,6 +728,10 @@ pub async fn issue_certificate(
             },
             Err(e) => Err(e),
         }
+    } else if cert.provider == "http01" || cert.provider == "http-01" {
+        issue_acme_http01(&state.db, &state.cipher, &cert, &state.http01_challenges)
+            .await
+            .map(|_| ())
     } else {
         issue_acme_dns01(&state.db, &state.cipher, &cert)
             .await
@@ -957,11 +1083,18 @@ pub struct UpsertForwardReq {
     pub target_port: i64,
     #[serde(default)]
     pub target_inbound_id: Option<String>,
+    #[serde(default = "default_tunnel_mode")]
+    pub tunnel_mode: String,
+    #[serde(default)]
+    pub tunnel_opts: Value,
+    #[serde(default)]
+    pub sort_order: i64,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
 fn default_engine() -> String { "userspace".into() }
 fn default_proto() -> String { "tcp+udp".into() }
+fn default_tunnel_mode() -> String { "direct".into() }
 
 pub async fn upsert_forward(
     _admin: AdminUser,
@@ -971,16 +1104,20 @@ pub async fn upsert_forward(
     let id = req.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     if let Err(e) = state
         .db
-        .upsert_forward_rule(
+        .upsert_forward_rule_full(
             id.clone(),
             req.name,
             req.node_id.clone(),
+            None,
             req.engine,
             req.protocol,
             req.listen_port,
             req.target_host,
             req.target_port,
             req.target_inbound_id,
+            req.tunnel_mode,
+            req.tunnel_opts,
+            req.sort_order,
             req.enabled,
         )
         .await
@@ -1080,6 +1217,8 @@ pub async fn list_users(_admin: AdminUser, State(state): State<AppState>) -> Res
 pub struct CreateMemberReq {
     pub username: String,
     #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
     pub plan_id: Option<String>,
     #[serde(default = "default_true")]
     pub sub_enabled: bool,
@@ -1089,6 +1228,20 @@ pub struct CreateMemberReq {
     pub expires_at: Option<i64>,
     #[serde(default)]
     pub max_concurrent_ips: Option<i64>,
+    #[serde(default)]
+    pub max_pull_ips: Option<i64>,
+    #[serde(default)]
+    pub forward_limit_bytes: Option<i64>,
+    #[serde(default)]
+    pub max_forward_rules: Option<i64>,
+    #[serde(default)]
+    pub sub_group: Option<String>,
+    #[serde(default)]
+    pub sub_tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub sub_alias: Option<String>,
+    #[serde(default)]
+    pub speed_limit_mbps: Option<i64>,
     #[serde(default)]
     pub notes: String,
 }
@@ -1123,6 +1276,36 @@ pub async fn create_user(
         return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
     }
 
+    if let Some(pw) = req.password.as_deref().filter(|s| s.len() >= 6) {
+        if let Ok(pw_hash) = hash_password(pw) {
+            let _ = state.db.update_admin_password(&id, &pw_hash).await;
+        }
+    }
+    let _ = state
+        .db
+        .update_member_extended(
+            &id,
+            req.sub_group,
+            req.sub_tags,
+            None,
+            None,
+            req.max_pull_ips,
+            req.forward_limit_bytes.map(Some),
+            req.max_forward_rules,
+            None,
+        )
+        .await;
+    if req.sub_alias.is_some() || req.speed_limit_mbps.is_some() {
+        let _ = state
+            .db
+            .update_user_alias_and_speed(
+                &id,
+                req.sub_alias.unwrap_or_default(),
+                req.speed_limit_mbps.unwrap_or(0),
+            )
+            .await;
+    }
+
     let _ = state
         .db
         .append_audit_log(&admin.user_id, "create_user", &req.username, json!({}), "")
@@ -1150,6 +1333,10 @@ pub struct UpdateMemberReq {
     pub status: String,
     #[serde(default)]
     pub notes: String,
+    #[serde(default)]
+    pub sub_alias: Option<String>,
+    #[serde(default)]
+    pub speed_limit_mbps: Option<i64>,
 }
 fn default_active() -> String { "active".into() }
 
@@ -1175,6 +1362,18 @@ pub async fn update_user(
         .await
     {
         return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    if req.sub_alias.is_some() || req.speed_limit_mbps.is_some() {
+        let cur = state.db.get_user(&id).await.ok().flatten();
+        let alias = req
+            .sub_alias
+            .unwrap_or_else(|| cur.as_ref().map(|u| u.sub_alias.clone()).unwrap_or_default());
+        let speed = req
+            .speed_limit_mbps
+            .unwrap_or_else(|| cur.as_ref().map(|u| u.speed_limit_mbps).unwrap_or(0));
+        if let Err(e) = state.db.update_user_alias_and_speed(&id, alias, speed).await {
+            return err_json(StatusCode::BAD_REQUEST, format!("alias conflict or invalid: {e:#}"));
+        }
     }
     state.sub_cache.invalidate();
     state.hub.sync_all_online(&state).await;
@@ -1344,7 +1543,15 @@ pub async fn sync_external_source(
     let parsed = if src.source_type == "manual_links" {
         parse_external_content(&src.manual_content)
     } else {
-        match fetch_url_bounded(&src.source_url, 5 * 1024 * 1024, 20, "clash-verge/v2.0.0").await {
+        let allow_local = state
+            .db
+            .get_setting("fetch_allow_local")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        match fetch_url_bounded_opts(&src.source_url, 5 * 1024 * 1024, 20, "clash-verge/v2.0.0", allow_local).await {
             Ok((bytes, _)) => {
                 let text = String::from_utf8_lossy(&bytes);
                 parse_external_content(&text)
@@ -1572,6 +1779,19 @@ pub async fn get_settings(_admin: AdminUser, State(state): State<AppState>) -> R
     match state.db.get_all_settings().await {
         Ok(mut map) => {
             map.remove("acme_account_enc");
+            map.remove("gist_passphrase");
+            for key in crate::backup::MASKED_SETTING_KEYS {
+                if map
+                    .get(*key)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.is_empty())
+                {
+                    map.insert(
+                        (*key).to_string(),
+                        Value::String(crate::backup::SECRET_MASK.to_string()),
+                    );
+                }
+            }
             Json(Value::Object(map)).into_response()
         }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
@@ -1584,7 +1804,12 @@ pub async fn put_settings(
     Json(body): Json<HashMap<String, Value>>,
 ) -> Response {
     for (k, v) in body {
-        if k == "acme_account_enc" {
+        if k == "acme_account_enc" || k == "gist_passphrase" {
+            continue;
+        }
+        if crate::backup::MASKED_SETTING_KEYS.contains(&k.as_str())
+            && v.as_str() == Some(crate::backup::SECRET_MASK)
+        {
             continue;
         }
         let _ = state.db.set_setting(&k, v).await;
@@ -1598,7 +1823,8 @@ pub async fn put_settings(
 }
 
 pub async fn test_notify(_admin: AdminUser, State(state): State<AppState>) -> Response {
-    state.notifier.send(
+    state.notifier.send_event(
+        "test",
         "info",
         "Panel-Probe Test Alert",
         "Telegram / Webhook notification pipeline is working.",

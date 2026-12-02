@@ -8,6 +8,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::forward_mgr::ForwardManager;
 use crate::kernel_mgr::{self_upgrade_agent, KernelManager};
 use crate::probe::{collect::Ifaces, sample_basic_metrics};
+use crate::sni_mux::SniMuxManager;
 use crate::stats::StatsCollector;
 use shared_proto::{
     AgentSyncRequest, AgentSyncResponse, ApplyResultPayload, CommandResultPayload, Envelope,
@@ -30,9 +31,9 @@ fn ws_control_url(server: &str, insecure: bool) -> String {
     format!("{ws}/ws/control")
 }
 
-fn http_sync_url(server: &str, insecure: bool) -> String {
+fn http_base_url(server: &str, insecure: bool) -> String {
     let base = server.trim_end_matches('/');
-    let http = if base.starts_with("http://") || base.starts_with("https://") {
+    if base.starts_with("http://") || base.starts_with("https://") {
         base.to_string()
     } else if let Some(rest) = base.strip_prefix("wss://") {
         format!("https://{rest}")
@@ -42,8 +43,11 @@ fn http_sync_url(server: &str, insecure: bool) -> String {
         format!("http://{base}")
     } else {
         format!("https://{base}")
-    };
-    format!("{http}/api/agent/v1/sync")
+    }
+}
+
+fn http_sync_url(server: &str, insecure: bool) -> String {
+    format!("{}/api/agent/v1/sync", http_base_url(server, insecure))
 }
 
 pub async fn run_control_loop(
@@ -54,6 +58,7 @@ pub async fn run_control_loop(
 ) {
     let mut kernels = KernelManager::new(data_dir.clone());
     let mut forwards = ForwardManager::new();
+    let mut sni_mux = SniMuxManager::new();
     let mut stats = StatsCollector::new(data_dir.clone());
     let ifaces = Ifaces::parse("").unwrap_or_else(|_| Ifaces::parse("").unwrap());
     let mut collector = crate::probe::collect::Collector::new(ifaces);
@@ -74,6 +79,7 @@ pub async fn run_control_loop(
                 &data_dir,
                 &mut kernels,
                 &mut forwards,
+                &mut sni_mux,
                 &mut stats,
                 &mut collector,
             )
@@ -88,6 +94,7 @@ pub async fn run_control_loop(
             &data_dir,
             &mut kernels,
             &mut forwards,
+            &mut sni_mux,
             &mut stats,
             &mut collector,
         )
@@ -128,6 +135,7 @@ async fn run_ws_session(
     data_dir: &PathBuf,
     kernels: &mut KernelManager,
     forwards: &mut ForwardManager,
+    sni_mux: &mut SniMuxManager,
     stats: &mut StatsCollector,
     collector: &mut crate::probe::collect::Collector,
 ) -> Result<()> {
@@ -179,7 +187,7 @@ async fn run_ws_session(
                             match env.msg_type.as_str() {
                                 "sync_config" => {
                                     if let Ok(sync) = serde_json::from_value::<SyncConfigPayload>(env.payload) {
-                                        let apply_res = apply_full_sync(kernels, forwards, &sync).await;
+                                        let apply_res = apply_full_sync(kernels, forwards, sni_mux, stats, &sync).await;
                                         let ack_env = Envelope::new(
                                             "apply_result",
                                             env.req_id,
@@ -227,6 +235,7 @@ async fn run_https_pull_fallback(
     data_dir: &PathBuf,
     kernels: &mut KernelManager,
     forwards: &mut ForwardManager,
+    sni_mux: &mut SniMuxManager,
     stats: &mut StatsCollector,
     collector: &mut crate::probe::collect::Collector,
 ) {
@@ -258,7 +267,7 @@ async fn run_https_pull_fallback(
                     stats.ack(&ack_id);
                 }
                 if let Some(sync) = sync_resp.sync_config {
-                    let _ = apply_full_sync(kernels, forwards, &sync).await;
+                    let _ = apply_full_sync(kernels, forwards, sni_mux, stats, &sync).await;
                 }
             }
         }
@@ -269,10 +278,16 @@ async fn run_https_pull_fallback(
 async fn apply_full_sync(
     kernels: &mut KernelManager,
     forwards: &mut ForwardManager,
+    sni_mux: &mut SniMuxManager,
+    stats: &mut StatsCollector,
     sync: &SyncConfigPayload,
 ) -> ApplyResultPayload {
-    forwards.reconcile(&sync.forward_rules).await;
-    match kernels.apply_sync(sync).await {
+    // Apply configs/certs first so TLS forward servers find freshly written cert files
+    let res = kernels.apply_sync(sync).await;
+    forwards.reconcile(&sync.forward_rules, &kernels.cert_dir()).await;
+    sni_mux.reconcile(&sync.sni_mux_rules).await;
+    stats.update_blocked_ips(sync.blocked_user_ips.clone()).await;
+    match res {
         Ok(()) => ApplyResultPayload {
             revision: sync.revision.clone(),
             success: true,
@@ -324,7 +339,7 @@ async fn execute_op(
         "upgrade_agent" => {
             let default_url = format!(
                 "{}/assets/agent/node-agent-linux-{}",
-                server.trim_end_matches('/'),
+                http_base_url(server, false),
                 std::env::consts::ARCH
             );
             let url = op.params["download_url"]
@@ -342,6 +357,93 @@ async fn execute_op(
                     false,
                 ),
             }
+        }
+        "diagnose_forward" => {
+            let host = op.params["target_host"].as_str().unwrap_or("");
+            let port = op.params["target_port"].as_u64().unwrap_or(443) as u16;
+            let timeout_ms = op.params["timeout_ms"].as_u64().unwrap_or(5000);
+            if host.is_empty() {
+                return (
+                    CommandResultPayload {
+                        ok: false,
+                        output: "missing target_host".into(),
+                    },
+                    false,
+                );
+            }
+            let start = std::time::Instant::now();
+            match tokio::time::timeout(
+                Duration::from_millis(timeout_ms),
+                tokio::net::TcpStream::connect(format!("{host}:{port}")),
+            )
+            .await
+            {
+                Ok(Ok(stream)) => {
+                    let rtt = start.elapsed().as_millis();
+                    let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+                    (
+                        CommandResultPayload {
+                            ok: true,
+                            output: format!("TCP 连通成功: {host}:{port} ({peer}) · 握手延迟 {rtt} ms"),
+                        },
+                        false,
+                    )
+                }
+                Ok(Err(e)) => (
+                    CommandResultPayload {
+                        ok: false,
+                        output: format!("TCP 连接失败: {host}:{port} -> {e}"),
+                    },
+                    false,
+                ),
+                Err(_) => (
+                    CommandResultPayload {
+                        ok: false,
+                        output: format!("TCP 连接超时 (>{timeout_ms} ms): {host}:{port}"),
+                    },
+                    false,
+                ),
+            }
+        }
+        "probe_latency" => {
+            let targets = op.params["targets"].as_array().cloned().unwrap_or_default();
+            let timeout_ms = op.params["timeout_ms"].as_u64().unwrap_or(3500);
+            let mut results = Vec::new();
+            for item in targets.into_iter().take(20) {
+                let id = item["id"].as_str().unwrap_or("").to_string();
+                let name = item["name"].as_str().unwrap_or("").to_string();
+                let host = item["host"].as_str().unwrap_or("").to_string();
+                let port = item["port"].as_u64().unwrap_or(443) as u16;
+                if host.is_empty() {
+                    continue;
+                }
+                let start = std::time::Instant::now();
+                let (ok, rtt_ms, error) = match tokio::time::timeout(
+                    Duration::from_millis(timeout_ms),
+                    tokio::net::TcpStream::connect(format!("{host}:{port}")),
+                )
+                .await
+                {
+                    Ok(Ok(_)) => (true, start.elapsed().as_millis() as i64, String::new()),
+                    Ok(Err(e)) => (false, 0, e.to_string()),
+                    Err(_) => (false, 0, format!("timeout >{timeout_ms}ms")),
+                };
+                results.push(serde_json::json!({
+                    "id": id,
+                    "name": name,
+                    "target": format!("{host}:{port}"),
+                    "ok": ok,
+                    "rtt_ms": rtt_ms,
+                    "error": error,
+                }));
+            }
+            (
+                CommandResultPayload {
+                    ok: true,
+                    output: serde_json::to_string(&results).unwrap_or_else(|_| "[]".into()),
+                },
+                false,
+            )
         }
         other => (
             CommandResultPayload {

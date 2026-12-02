@@ -21,32 +21,59 @@ fn map_plan(r: &Row) -> rusqlite::Result<PlanRow> {
     })
 }
 
-fn map_user(r: &Row) -> rusqlite::Result<UserRow> {
+pub(crate) fn map_user(r: &Row) -> rusqlite::Result<UserRow> {
+    let tags_str: String = r.get(23)?;
+    let blocked_str: String = r.get(32)?;
     Ok(UserRow {
         id: r.get(0)?,
         username: r.get(1)?,
         role: r.get(2)?,
-        plan_id: r.get(3)?,
-        proxy_uuid: r.get(4)?,
-        proxy_password: r.get(5)?,
-        sub_token: r.get(6)?,
-        sub_enabled: r.get::<_, i64>(7)? != 0,
-        sub_open_until: r.get(8)?,
-        traffic_limit_bytes: r.get(9)?,
-        traffic_used_up: r.get(10)?,
-        traffic_used_down: r.get(11)?,
-        traffic_reset_at: r.get(12)?,
-        expires_at: r.get(13)?,
-        max_concurrent_ips: r.get(14)?,
-        status: r.get(15)?,
-        notes: r.get(16)?,
-        created_at: r.get(17)?,
+        github_id: r.get(3)?,
+        plan_id: r.get(4)?,
+        proxy_uuid: r.get(5)?,
+        proxy_password: r.get(6)?,
+        sub_token: r.get(7)?,
+        sub_enabled: r.get::<_, i64>(8)? != 0,
+        sub_open_until: r.get(9)?,
+        temp_paused_until: r.get(10)?,
+        traffic_limit_bytes: r.get(11)?,
+        traffic_used_up: r.get(12)?,
+        traffic_used_down: r.get(13)?,
+        forward_limit_bytes: r.get(14)?,
+        forward_used_up: r.get(15)?,
+        forward_used_down: r.get(16)?,
+        max_forward_rules: r.get(17)?,
+        traffic_reset_at: r.get(18)?,
+        expires_at: r.get(19)?,
+        max_concurrent_ips: r.get(20)?,
+        max_pull_ips: r.get(21)?,
+        sub_group: r.get(22)?,
+        sub_tags: serde_json::from_str(&tags_str).unwrap_or_default(),
+        sub_pinned: r.get::<_, i64>(24)? != 0,
+        sub_sort_order: r.get(25)?,
+        status: r.get(26)?,
+        notes: r.get(27)?,
+        created_at: r.get(28)?,
+        sub_alias: r.get(29)?,
+        totp_enabled: r.get::<_, i64>(30)? != 0,
+        speed_limit_mbps: r.get(31)?,
+        blocked_ips: serde_json::from_str(&blocked_str).unwrap_or_default(),
     })
 }
 
-const USER_SELECT: &str = "SELECT id, username, role, plan_id, proxy_uuid, proxy_password, sub_token,
-    sub_enabled, sub_open_until, traffic_limit_bytes, traffic_used_up, traffic_used_down,
-    traffic_reset_at, expires_at, max_concurrent_ips, status, notes, created_at FROM users";
+pub(crate) const USER_COLS: &str = "id, username, role, github_id, plan_id, proxy_uuid, proxy_password, sub_token,
+    sub_enabled, sub_open_until, temp_paused_until, traffic_limit_bytes, traffic_used_up, traffic_used_down,
+    forward_limit_bytes, forward_used_up, forward_used_down, max_forward_rules,
+    traffic_reset_at, expires_at, max_concurrent_ips, max_pull_ips, sub_group, sub_tags_json,
+    sub_pinned, sub_sort_order, status, notes, created_at,
+    sub_alias, totp_enabled, speed_limit_mbps, blocked_ips_json";
+
+pub(crate) const USER_SELECT: &str = "SELECT id, username, role, github_id, plan_id, proxy_uuid, proxy_password, sub_token,
+    sub_enabled, sub_open_until, temp_paused_until, traffic_limit_bytes, traffic_used_up, traffic_used_down,
+    forward_limit_bytes, forward_used_up, forward_used_down, max_forward_rules,
+    traffic_reset_at, expires_at, max_concurrent_ips, max_pull_ips, sub_group, sub_tags_json,
+    sub_pinned, sub_sort_order, status, notes, created_at,
+    sub_alias, totp_enabled, speed_limit_mbps, blocked_ips_json FROM users";
 
 impl Db {
     pub async fn list_plans(&self) -> Result<Vec<PlanRow>> {
@@ -124,7 +151,7 @@ impl Db {
 
     pub async fn list_users(&self) -> Result<Vec<UserRow>> {
         self.read(|conn| {
-            let sql = format!("{USER_SELECT} ORDER BY created_at ASC");
+            let sql = format!("{USER_SELECT} ORDER BY sub_pinned DESC, sub_sort_order ASC, created_at ASC");
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], map_user)?;
             let mut out = Vec::new();
@@ -150,7 +177,7 @@ impl Db {
     pub async fn get_user_by_sub_token(&self, token: &str) -> Result<Option<UserRow>> {
         let token = token.to_string();
         self.read(move |conn| {
-            let sql = format!("{USER_SELECT} WHERE sub_token = ?1");
+            let sql = format!("{USER_SELECT} WHERE sub_token = ?1 OR (sub_alias != '' AND sub_alias = ?1)");
             conn.query_row(&sql, params![token], map_user)
                 .optional()
                 .map_err(Into::into)
@@ -214,6 +241,30 @@ impl Db {
         let token_hash = token_hash.to_string();
         self.write(move |conn| {
             conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![token_hash])?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn delete_user_sessions_except(
+        &self,
+        user_id: &str,
+        keep_token_hash: Option<&str>,
+    ) -> Result<()> {
+        let user_id = user_id.to_string();
+        let keep = keep_token_hash.map(ToOwned::to_owned);
+        self.write(move |conn| {
+            match keep {
+                Some(h) => {
+                    conn.execute(
+                        "DELETE FROM sessions WHERE user_id = ?1 AND token_hash != ?2",
+                        params![user_id, h],
+                    )?;
+                }
+                None => {
+                    conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
+                }
+            }
             Ok(())
         })
         .await

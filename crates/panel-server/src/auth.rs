@@ -75,6 +75,8 @@ pub struct AdminUser {
     pub username: String,
 }
 
+pub struct SessionUser(pub crate::db::models::UserRow);
+
 pub struct AuthRejection;
 
 impl IntoResponse for AuthRejection {
@@ -128,5 +130,32 @@ impl FromRequestParts<AppState> for AdminUser {
             user_id: session.0,
             username: session.1,
         })
+    }
+}
+
+impl FromRequestParts<AppState> for SessionUser {
+    type Rejection = AuthRejection;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let token = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .map(ToOwned::to_owned)
+            .or_else(|| extract_cookie(&parts.headers, SESSION_COOKIE))
+            .ok_or(AuthRejection)?;
+
+        let token_hash = sha256_hex(&token);
+        let user = state
+            .db
+            .verify_any_session(&token_hash)
+            .await
+            .map_err(|_| AuthRejection)?
+            .ok_or(AuthRejection)?;
+        Ok(SessionUser(user))
     }
 }

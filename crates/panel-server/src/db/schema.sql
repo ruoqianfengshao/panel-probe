@@ -100,12 +100,16 @@ CREATE TABLE IF NOT EXISTS forward_rules (
     id                  TEXT PRIMARY KEY,
     name                TEXT NOT NULL,
     node_id             TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    owner_user_id       TEXT REFERENCES users(id) ON DELETE SET NULL,
     engine              TEXT NOT NULL DEFAULT 'userspace',
     protocol            TEXT NOT NULL DEFAULT 'tcp+udp',
     listen_port         INTEGER NOT NULL,
     target_host         TEXT NOT NULL,
     target_port         INTEGER NOT NULL,
     target_inbound_id   TEXT REFERENCES inbounds(id) ON DELETE SET NULL,
+    tunnel_mode         TEXT NOT NULL DEFAULT 'direct',
+    tunnel_opts_json    TEXT NOT NULL DEFAULT '{}',
+    sort_order          INTEGER NOT NULL DEFAULT 0,
     up_bytes            INTEGER NOT NULL DEFAULT 0,
     down_bytes          INTEGER NOT NULL DEFAULT 0,
     enabled             INTEGER NOT NULL DEFAULT 1,
@@ -130,18 +134,34 @@ CREATE TABLE IF NOT EXISTS users (
     username            TEXT NOT NULL UNIQUE,
     role                TEXT NOT NULL DEFAULT 'member',
     password_hash       TEXT,
+    github_id           TEXT,
     plan_id             TEXT REFERENCES plans(id) ON DELETE SET NULL,
     proxy_uuid          TEXT NOT NULL UNIQUE,
     proxy_password      TEXT NOT NULL,
     sub_token           TEXT NOT NULL UNIQUE,
+    sub_alias           TEXT NOT NULL DEFAULT '',
     sub_enabled         INTEGER NOT NULL DEFAULT 1,
     sub_open_until      INTEGER,
+    temp_paused_until   INTEGER,
     traffic_limit_bytes INTEGER,
     traffic_used_up     INTEGER NOT NULL DEFAULT 0,
     traffic_used_down   INTEGER NOT NULL DEFAULT 0,
+    forward_limit_bytes INTEGER,
+    forward_used_up     INTEGER NOT NULL DEFAULT 0,
+    forward_used_down   INTEGER NOT NULL DEFAULT 0,
+    max_forward_rules   INTEGER NOT NULL DEFAULT 5,
+    speed_limit_mbps    INTEGER NOT NULL DEFAULT 0,
     traffic_reset_at    INTEGER,
     expires_at          INTEGER,
     max_concurrent_ips  INTEGER,
+    max_pull_ips        INTEGER NOT NULL DEFAULT 0,
+    blocked_ips_json    TEXT NOT NULL DEFAULT '[]',
+    totp_secret_enc     TEXT NOT NULL DEFAULT '',
+    totp_enabled        INTEGER NOT NULL DEFAULT 0,
+    sub_group           TEXT NOT NULL DEFAULT '',
+    sub_tags_json       TEXT NOT NULL DEFAULT '[]',
+    sub_pinned          INTEGER NOT NULL DEFAULT 0,
+    sub_sort_order      INTEGER NOT NULL DEFAULT 0,
     status              TEXT NOT NULL DEFAULT 'active',
     notes               TEXT NOT NULL DEFAULT '',
     created_at          INTEGER NOT NULL
@@ -227,9 +247,73 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     created_at          INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS sni_mux_rules (
+    id                  TEXT PRIMARY KEY,
+    node_id             TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    listen_port         INTEGER NOT NULL DEFAULT 443,
+    sni_pattern         TEXT NOT NULL,
+    target_host         TEXT NOT NULL DEFAULT '127.0.0.1',
+    target_port         INTEGER NOT NULL,
+    is_default          INTEGER NOT NULL DEFAULT 0,
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sub_pull_logs (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client              TEXT NOT NULL DEFAULT '',
+    ip                  TEXT NOT NULL DEFAULT '',
+    user_agent          TEXT NOT NULL DEFAULT '',
+    allowed             INTEGER NOT NULL DEFAULT 1,
+    reason              TEXT NOT NULL DEFAULT '',
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_passkeys (
+    id                  TEXT PRIMARY KEY,
+    user_id             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    credential_id       TEXT NOT NULL UNIQUE,
+    public_key_x        TEXT NOT NULL,
+    public_key_y        TEXT NOT NULL,
+    sign_count          INTEGER NOT NULL DEFAULT 0,
+    label               TEXT NOT NULL DEFAULT 'Passkey',
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS federation_shares (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    direction           TEXT NOT NULL DEFAULT 'outbound',
+    peer_url            TEXT NOT NULL DEFAULT '',
+    token_hash          TEXT NOT NULL DEFAULT '',
+    secret_token        TEXT NOT NULL DEFAULT '',
+    allowed_node_ids    TEXT NOT NULL DEFAULT '[]',
+    quota_bytes         INTEGER NOT NULL DEFAULT 0,
+    used_bytes          INTEGER NOT NULL DEFAULT 0,
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    notes               TEXT NOT NULL DEFAULT '',
+    created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS probe_latency_logs (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope               TEXT NOT NULL,
+    ref_id              TEXT NOT NULL DEFAULT '',
+    node_id             TEXT NOT NULL DEFAULT '',
+    target              TEXT NOT NULL,
+    ok                  INTEGER NOT NULL DEFAULT 1,
+    rtt_ms              INTEGER NOT NULL DEFAULT 0,
+    error               TEXT NOT NULL DEFAULT '',
+    checked_at          INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_inbounds_node ON inbounds(node_id);
 CREATE INDEX IF NOT EXISTS idx_forwards_node ON forward_rules(node_id);
 CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan_id);
 CREATE INDEX IF NOT EXISTS idx_users_sub_token ON users(sub_token);
 CREATE INDEX IF NOT EXISTS idx_traffic_date ON traffic_daily_stats(stat_date);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pull_logs_user_ts ON sub_pull_logs(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sni_mux_node ON sni_mux_rules(node_id);
+CREATE INDEX IF NOT EXISTS idx_probe_latency_ts ON probe_latency_logs(node_id, checked_at DESC);

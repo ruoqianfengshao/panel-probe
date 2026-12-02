@@ -86,13 +86,31 @@ pub async fn fetch_url_bounded(
     timeout_secs: u64,
     user_agent: &str,
 ) -> Result<(Vec<u8>, Option<String>)> {
+    fetch_url_bounded_opts(raw_url, max_bytes, timeout_secs, user_agent, false).await
+}
+
+pub async fn fetch_url_bounded_opts(
+    raw_url: &str,
+    max_bytes: usize,
+    timeout_secs: u64,
+    user_agent: &str,
+    allow_local: bool,
+) -> Result<(Vec<u8>, Option<String>)> {
     let client = reqwest::Client::builder()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(timeout_secs))
         .user_agent(user_agent)
         .build()?;
 
-    let mut current = validate_external_url(raw_url).await?;
+    let mut current = if allow_local {
+        let u = Url::parse(raw_url.trim()).map_err(|e| anyhow!("invalid URL: {e}"))?;
+        match u.scheme() {
+            "http" | "https" => u,
+            other => bail!("unsupported URL scheme: {other}"),
+        }
+    } else {
+        validate_external_url(raw_url).await?
+    };
     for _hop in 0..=3 {
         let mut resp = client.get(current.clone()).send().await?;
         if resp.status().is_redirection() {
@@ -102,7 +120,11 @@ pub async fn fetch_url_bounded(
                 .and_then(|v| v.to_str().ok())
                 .ok_or_else(|| anyhow!("redirect without Location header"))?;
             let next = current.join(loc)?;
-            current = validate_external_url(next.as_str()).await?;
+            current = if allow_local {
+                next
+            } else {
+                validate_external_url(next.as_str()).await?
+            };
             continue;
         }
         if !resp.status().is_success() {

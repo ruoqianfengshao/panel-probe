@@ -1,30 +1,102 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Plus,
-  RefreshCw,
-  Terminal,
-  Trash2,
-  Cpu,
-  HardDrive,
+  Activity,
+  ArrowUpCircle,
+  Check,
+  Copy,
+  FileText,
   KeyRound,
   Pencil,
+  Plus,
+  RefreshCw,
   RotateCw,
-  ArrowUpCircle,
-  FileText,
+  Server,
+  Terminal,
+  Trash2,
+  Wifi,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { copyText, formatBytes, formatTime } from '../lib/format';
-import { Badge, Button, Card, Drawer, Input, Modal, Select } from '../components/ui/primitives';
+import { cn } from '../lib/utils';
+import { Button } from '../components/ui/button';
+import { Chip } from '../components/ui/badge';
+import { Drawer, Modal } from '../components/ui/dialog';
+import { Input, Select } from '../components/ui/input';
+import { toast } from '../components/ui/toast';
+import {
+  EmptyHint,
+  FilterPills,
+  ListGroup,
+  ListRow,
+  PageHeader,
+  PageShell,
+  PageToolbar,
+  ViewModeSwitch,
+} from '../components/page-kit';
 
 export function NodesPage() {
   const [items, setItems] = useState<any[]>([]);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline'>('all');
+  const [viewMode, setViewMode] = useState<'cards' | 'list'>('cards');
   const [showAdd, setShowAdd] = useState(false);
   const [editNode, setEditNode] = useState<any>(null);
   const [selected, setSelected] = useState<any>(null);
   const [installCmd, setInstallCmd] = useState('');
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const [logKernel, setLogKernel] = useState('sing-box');
   const [logText, setLogText] = useState('');
   const [opBusy, setOpBusy] = useState(false);
+  const [sniRules, setSniRules] = useState<any[]>([]);
+  const [latencyLogs, setLatencyLogs] = useState<any[]>([]);
+  const [nodeActiveIps, setNodeActiveIps] = useState<any[]>([]);
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeResult, setProbeResult] = useState<any>(null);
+  const [sniForm, setSniForm] = useState({
+    listen_port: 443,
+    sni_pattern: '*.example.com',
+    target_host: '127.0.0.1',
+    target_port: 8443,
+    is_default: false,
+  });
+
+  async function loadSniRules(nodeId: string) {
+    try {
+      const [sniRes, latRes, ipRes] = await Promise.all([
+        apiFetch<{ items: any[] }>(`/sni-mux?node_id=${encodeURIComponent(nodeId)}`),
+        apiFetch<{ items: any[] }>(`/nodes/${encodeURIComponent(nodeId)}/latency-logs`).catch(() => ({ items: [] })),
+        apiFetch<{ items: any[] }>(`/nodes/${encodeURIComponent(nodeId)}/active-ips`).catch(() => ({ items: [] })),
+      ]);
+      setSniRules(sniRes.items || []);
+      setLatencyLogs(latRes.items || []);
+      setNodeActiveIps(ipRes.items || []);
+    } catch {
+      setSniRules([]);
+    }
+  }
+
+  async function probeServicesNow(nodeId: string) {
+    setProbeBusy(true);
+    try {
+      const res = await apiFetch<any>(`/nodes/${encodeURIComponent(nodeId)}/probe-services`, {
+        method: 'POST',
+      });
+      setProbeResult(res);
+      toast.success('可用性与自定义延迟探测完成');
+      loadSniRules(nodeId);
+    } catch (err: any) {
+      toast.error(err.message || '探测失败');
+    } finally {
+      setProbeBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (selected?.node?.id) {
+      setProbeResult(null);
+      loadSniRules(selected.node.id);
+    }
+  }, [selected?.node?.id]);
 
   const [form, setForm] = useState({
     name: '',
@@ -53,305 +125,636 @@ export function NodesPage() {
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    const res = await apiFetch('/nodes', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...form,
-        probe_token: form.probe_token || null,
-        tags: form.tags
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-      }),
-    });
-    setInstallCmd(res.install_command || '');
-    setShowAdd(false);
-    await load();
+    try {
+      const res = await apiFetch('/nodes', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...form,
+          probe_token: form.probe_token || null,
+          tags: form.tags
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+        }),
+      });
+      setInstallCmd(res.install_command || '');
+      setShowAdd(false);
+      toast.success('节点已创建，请复制非 root 安装指令');
+      await load();
+    } catch (err: any) {
+      toast.error(err.message || '创建节点失败');
+    }
   }
 
   async function handleUpdate(e: React.FormEvent) {
     e.preventDefault();
     if (!editNode) return;
-    await apiFetch(`/nodes/${editNode.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        name: editNode.name,
-        region_code: editNode.region_code,
-        flag_emoji: editNode.flag_emoji,
-        public_host: editNode.public_host,
-        probe_node_id: editNode.probe_node_id || null,
-        tags: String(editNode.tagsStr || '')
-          .split(',')
-          .map((s: string) => s.trim())
-          .filter(Boolean),
-        billing_cycle: editNode.billing_cycle || 'monthly',
-        price_cents: Number(editNode.price_cents || 0),
-        currency: editNode.currency || 'USD',
-      }),
-    });
-    setEditNode(null);
-    await load();
+    try {
+      await apiFetch(`/nodes/${editNode.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: editNode.name,
+          region_code: editNode.region_code,
+          flag_emoji: editNode.flag_emoji,
+          public_host: editNode.public_host,
+          probe_node_id: editNode.probe_node_id || null,
+          tags: String(editNode.tagsStr || '')
+            .split(',')
+            .map((s: string) => s.trim())
+            .filter(Boolean),
+          billing_cycle: editNode.billing_cycle || 'monthly',
+          price_cents: Number(editNode.price_cents || 0),
+          currency: editNode.currency || 'USD',
+        }),
+      });
+      setEditNode(null);
+      toast.success('节点信息已保存');
+      await load();
+    } catch (err: any) {
+      toast.error(err.message || '更新失败');
+    }
   }
 
   async function handleSync(id: string) {
-    await apiFetch(`/nodes/${id}/sync`, { method: 'POST' });
-    await load();
+    try {
+      await apiFetch(`/nodes/${id}/sync`, { method: 'POST' });
+      toast.success('已触发配置同步');
+      await load();
+    } catch (err: any) {
+      toast.error(err.message || '同步失败');
+    }
   }
 
   async function handleDelete(id: string) {
     if (!confirm('确认删除该节点及其下的入站/转发配置？')) return;
-    await apiFetch(`/nodes/${id}`, { method: 'DELETE' });
-    setSelected(null);
-    await load();
+    try {
+      await apiFetch(`/nodes/${id}`, { method: 'DELETE' });
+      setSelected(null);
+      toast.success('节点已删除');
+      await load();
+    } catch (err: any) {
+      toast.error(err.message || '删除失败');
+    }
   }
 
   async function handleRotateToken(id: string) {
-    const res = await apiFetch<{ agent_token: string }>(`/nodes/${id}/rotate-token`, {
-      method: 'POST',
-    });
-    setInstallCmd(`新的 Agent Token（仅显示一次）：${res.agent_token}`);
+    try {
+      const res = await apiFetch<{ agent_token: string }>(
+        `/nodes/${id}/rotate-token`,
+        { method: 'POST' }
+      );
+      setInstallCmd(`新的 Agent Token（仅显示一次）：${res.agent_token}`);
+      toast.success('Agent Token 已轮换');
+    } catch (err: any) {
+      toast.error(err.message || '轮换失败');
+    }
   }
 
   async function toggleKernel(nodeId: string, k: any) {
-    await apiFetch(`/nodes/${nodeId}/kernels`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        kernel_type: k.kernel_type,
-        desired_version: k.desired_version,
-        enabled: !k.enabled,
-      }),
-    });
-    await load();
+    try {
+      await apiFetch(`/nodes/${nodeId}/kernels`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          kernel_type: k.kernel_type,
+          desired_version: k.desired_version,
+          enabled: !k.enabled,
+        }),
+      });
+      toast.success(
+        `${k.kernel_type} 已${k.enabled ? '停用' : '启用'}，等待配置下发`
+      );
+      await load();
+    } catch (err: any) {
+      toast.error(err.message || '切换内核失败');
+    }
   }
 
-  async function runNodeOp(nodeId: string, op: string, params: Record<string, any> = {}) {
+  async function runNodeOp(
+    nodeId: string,
+    op: string,
+    params: Record<string, any> = {}
+  ) {
     setOpBusy(true);
     try {
-      const res = await apiFetch<{ ok: boolean; output: string }>(`/nodes/${nodeId}/op`, {
-        method: 'POST',
-        body: JSON.stringify({ op, params }),
-      });
+      const res = await apiFetch<{ ok: boolean; output: string }>(
+        `/nodes/${nodeId}/op`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ op, params }),
+        }
+      );
       if (op === 'fetch_logs') {
         setLogText(res.output || '(empty log)');
       } else {
         setLogText(`[${op}] ${res.ok ? 'OK' : 'ERR'}: ${res.output}`);
+        toast.info(res.ok ? '指令已执行' : '指令返回异常');
         await load();
       }
     } catch (e: any) {
       setLogText(`操作失败: ${e.message}`);
+      toast.error(e.message || '远程操作失败');
     } finally {
       setOpBusy(false);
     }
   }
 
+  const counts = useMemo(() => {
+    const online = items.filter((i) => i.node.status === 'online').length;
+    return { all: items.length, online, offline: items.length - online };
+  }, [items]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter((item) => {
+      const n = item.node;
+      if (statusFilter === 'online' && n.status !== 'online') return false;
+      if (statusFilter === 'offline' && n.status === 'online') return false;
+      if (!q) return true;
+      return (
+        n.name?.toLowerCase().includes(q) ||
+        n.public_host?.toLowerCase().includes(q) ||
+        n.region_code?.toLowerCase().includes(q) ||
+        (n.tags || []).some((t: string) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [items, search, statusFilter]);
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight">节点与探针中心</h1>
-          <p className="text-xs text-zinc-400">
-            单一非 root Rust Agent 同时承担系统探针、多内核托管与流量转发
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="secondary" size="sm" onClick={load}>
-            <RefreshCw className="h-3.5 w-3.5" /> 刷新
+    <PageShell>
+      <PageHeader
+        title="节点与探针"
+        subtitle="单一非 root Rust Agent 同时承载探针监控、多内核编排与端口转发"
+        count={items.length}
+        actions={
+          <Button variant="outline" size="sm" onClick={load}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>刷新</span>
           </Button>
-          <Button size="sm" onClick={() => setShowAdd(true)}>
-            <Plus className="h-4 w-4" /> 添加节点
-          </Button>
-        </div>
-      </div>
+        }
+      />
 
       {installCmd && (
-        <Card className="border-indigo-500/40 bg-indigo-950/20">
+        <div className="rounded-xl border border-divider bg-content1 p-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-medium text-indigo-300">
-              <Terminal className="h-4 w-4" /> 节点安装指令 / 凭证（请妥善保存，仅展示一次）
+            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+              <Terminal className="h-4 w-4 text-success" />
+              <span>节点安装指令 / 凭证（仅展示一次，请妥善保存）</span>
             </div>
-            <div className="flex gap-2">
-              <Button size="sm" onClick={() => copyText(installCmd)}>复制指令</Button>
-              <Button size="sm" variant="ghost" onClick={() => setInstallCmd('')}>关闭</Button>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="default"
+                onClick={async () => {
+                  if (await copyText(installCmd)) {
+                    setCopiedCmd(true);
+                    toast.success('已复制到剪贴板');
+                    setTimeout(() => setCopiedCmd(false), 1800);
+                  }
+                }}
+              >
+                {copiedCmd ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>{copiedCmd ? '已复制' : '复制指令'}</span>
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => setInstallCmd('')}
+              >
+                关闭
+              </Button>
             </div>
           </div>
-          <pre className="mt-3 overflow-x-auto rounded-lg bg-zinc-950 p-3 text-xs text-emerald-400">
+          <pre className="overflow-x-auto rounded-lg border border-divider/70 bg-background p-3 font-mono text-xs text-success-600 dark:text-success-400">
             {installCmd}
           </pre>
-        </Card>
+        </div>
       )}
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {items.map((item) => {
-          const n = item.node;
-          const sys = item.live?.system_metrics;
-          const memPct = sys?.mem_total_bytes
-            ? Math.round((sys.mem_used_bytes / sys.mem_total_bytes) * 100)
-            : 0;
-          const ipTotal = Object.values(item.live?.active_ips || {}).reduce(
-            (acc: number, v: any) => acc + Number(v || 0),
-            0
-          );
-          return (
-            <Card
-              key={n.id}
-              className="flex flex-col justify-between transition hover:border-indigo-500/40"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 font-semibold">
-                      <span>{n.flag_emoji || '🌐'}</span>
-                      <span>{n.name}</span>
+      <PageToolbar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="搜索节点名、域名或标签..."
+        left={
+          <FilterPills
+            active={statusFilter}
+            onChange={setStatusFilter}
+            items={[
+              { id: 'all', label: '全部', count: counts.all },
+              { id: 'online', label: '在线', count: counts.online },
+              { id: 'offline', label: '离线', count: counts.offline },
+            ]}
+          />
+        }
+        right={<ViewModeSwitch mode={viewMode} onChange={setViewMode} />}
+        primaryAction={
+          <Button size="sm" onClick={() => setShowAdd(true)}>
+            <Plus className="h-3.5 w-3.5" />
+            <span>添加节点</span>
+          </Button>
+        }
+      />
+
+      {filtered.length === 0 ? (
+        <EmptyHint
+          icon={<Server className="h-4 w-4" />}
+          title={items.length === 0 ? '暂无节点' : '没有匹配的节点'}
+          description={
+            items.length === 0
+              ? '点击右上角「添加节点」生成非 root 一键安装脚本'
+              : '请尝试修改搜索关键词或筛选条件'
+          }
+          action={
+            items.length === 0 && (
+              <Button size="sm" onClick={() => setShowAdd(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                <span>添加节点</span>
+              </Button>
+            )
+          }
+        />
+      ) : viewMode === 'list' ? (
+        <ListGroup title="节点列表" count={filtered.length}>
+          {filtered.map((item) => {
+            const n = item.node;
+            const online = n.status === 'online';
+            const sys = item.live?.system_metrics;
+            const memPct = sys?.mem_total_bytes
+              ? Math.round((sys.mem_used_bytes / sys.mem_total_bytes) * 100)
+              : null;
+            const ipTotal = Object.values(item.live?.active_ips || {}).reduce(
+              (acc: number, v: any) => acc + Number(v || 0),
+              0
+            );
+            return (
+              <ListRow
+                key={n.id}
+                status={n.last_error ? 'danger' : online ? 'success' : 'muted'}
+                title={
+                  <span>
+                    {n.flag_emoji ? `${n.flag_emoji} ` : ''}
+                    {n.name}
+                  </span>
+                }
+                badges={
+                  <>
+                    <Chip color={online ? 'success' : 'default'} size="sm">
+                      {online ? '在线' : n.status}
+                    </Chip>
+                    {ipTotal > 0 && (
+                      <Chip color="secondary" size="sm">
+                        {ipTotal} IP
+                      </Chip>
+                    )}
+                    {item.kernels
+                      .filter((k: any) => k.enabled)
+                      .map((k: any) => (
+                        <Chip
+                          key={k.kernel_type}
+                          color={
+                            k.running_status === 'running'
+                              ? 'success'
+                              : 'default'
+                          }
+                          size="sm"
+                        >
+                          {k.kernel_type}
+                        </Chip>
+                      ))}
+                  </>
+                }
+                meta={
+                  <>
+                    <span className="font-mono">{n.public_host}</span>
+                    {sys && (
+                      <span className="font-mono">
+                        CPU {sys.cpu_percent.toFixed(1)}% · MEM {memPct ?? 0}%
+                      </span>
+                    )}
+                    {n.last_error && (
+                      <span className="text-danger">{n.last_error}</span>
+                    )}
+                  </>
+                }
+                right={
+                  <>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() =>
+                        setEditNode({ ...n, tagsStr: (n.tags || []).join(', ') })
+                      }
+                      title="编辑"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => handleSync(n.id)}
+                    >
+                      同步
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        setLogText('');
+                        setSelected(item);
+                      }}
+                    >
+                      详情
+                    </Button>
+                  </>
+                }
+              />
+            );
+          })}
+        </ListGroup>
+      ) : (
+        <div className="grid gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+          {filtered.map((item) => {
+            const n = item.node;
+            const online = n.status === 'online';
+            const sys = item.live?.system_metrics;
+            const cpuPct = sys ? Math.min(100, sys.cpu_percent) : 0;
+            const memPct = sys?.mem_total_bytes
+              ? Math.round((sys.mem_used_bytes / sys.mem_total_bytes) * 100)
+              : 0;
+            const ipTotal = Object.values(item.live?.active_ips || {}).reduce(
+              (acc: number, v: any) => acc + Number(v || 0),
+              0
+            );
+
+            return (
+              <div
+                key={n.id}
+                className="flex flex-col justify-between rounded-xl border border-divider/80 bg-content1 p-4 transition-colors hover:border-default-300"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={cn(
+                            'h-2 w-2 shrink-0 rounded-full',
+                            n.last_error
+                              ? 'bg-danger'
+                              : online
+                              ? 'bg-success'
+                              : 'bg-default-300'
+                          )}
+                        />
+                        {n.flag_emoji && (
+                          <span className="text-sm">{n.flag_emoji}</span>
+                        )}
+                        <span className="truncate text-sm font-semibold text-foreground">
+                          {n.name}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate pl-4 font-mono text-[11px] text-default-400">
+                        {n.public_host}
+                      </div>
                     </div>
-                    <div className="mt-0.5 text-xs text-zinc-400">{n.public_host}</div>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    {ipTotal > 0 && <Badge tone="indigo">{ipTotal} IP 在线</Badge>}
-                    <Badge tone={n.status === 'online' ? 'emerald' : n.status === 'offline' ? 'rose' : 'amber'}>
-                      {n.status}
-                    </Badge>
-                  </div>
-                </div>
 
-                <div className="mt-4 grid grid-cols-2 gap-2 text-xs text-zinc-400">
-                  <div className="flex items-center gap-1.5 rounded-lg bg-zinc-950/60 px-2.5 py-2">
-                    <Cpu className="h-3.5 w-3.5 text-indigo-400" />
-                    <span>CPU {sys ? `${sys.cpu_percent.toFixed(1)}%` : '--'}</span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {ipTotal > 0 && (
+                        <Chip color="secondary" size="sm">
+                          {ipTotal} IP
+                        </Chip>
+                      )}
+                      <Chip
+                        color={
+                          online
+                            ? 'success'
+                            : n.status === 'offline'
+                            ? 'default'
+                            : 'warning'
+                        }
+                        size="sm"
+                      >
+                        {online ? '在线' : n.status}
+                      </Chip>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5 rounded-lg bg-zinc-950/60 px-2.5 py-2">
-                    <HardDrive className="h-3.5 w-3.5 text-sky-400" />
-                    <span>内存 {sys ? `${memPct}%` : '--'}</span>
-                  </div>
-                </div>
 
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {n.tags.map((t: string) => (
-                    <Badge key={t} tone="zinc">#{t}</Badge>
-                  ))}
-                  {item.kernels
-                    .filter((k: any) => k.enabled)
-                    .map((k: any) => (
-                      <Badge key={k.kernel_type} tone={k.running_status === 'running' ? 'emerald' : 'indigo'}>
-                        {k.kernel_type} {k.active_version || k.desired_version}
-                      </Badge>
+                  {/* Thin resource meters (flyx-style) */}
+                  <div className="mt-4 grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-default-500">
+                        <span>CPU</span>
+                        <span className="font-mono tabular-nums text-foreground">
+                          {sys ? `${sys.cpu_percent.toFixed(1)}%` : '--'}
+                        </span>
+                      </div>
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-default-200 dark:bg-default-100">
+                        <div
+                          className="h-full rounded-full bg-foreground/70 transition-all"
+                          style={{ width: `${sys ? cpuPct : 0}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-default-500">
+                        <span>内存</span>
+                        <span className="font-mono tabular-nums text-foreground">
+                          {sys ? `${memPct}%` : '--'}
+                        </span>
+                      </div>
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-default-200 dark:bg-default-100">
+                        <div
+                          className="h-full rounded-full bg-foreground/70 transition-all"
+                          style={{ width: `${sys ? memPct : 0}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {(n.tags || []).map((t: string) => (
+                      <Chip key={t} color="default" size="sm">
+                        #{t}
+                      </Chip>
                     ))}
-                </div>
-
-                {n.last_error && (
-                  <div className="mt-3 rounded-lg bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-400">
-                    {n.last_error}
+                    {item.kernels
+                      .filter((k: any) => k.enabled)
+                      .map((k: any) => (
+                        <Chip
+                          key={k.kernel_type}
+                          color={
+                            k.running_status === 'running'
+                              ? 'success'
+                              : 'warning'
+                          }
+                          size="sm"
+                        >
+                          {k.kernel_type} {k.active_version || k.desired_version}
+                        </Chip>
+                      ))}
                   </div>
-                )}
-              </div>
 
-              <div className="mt-4 flex items-center justify-between border-t border-zinc-800 pt-3">
-                <span className="text-[11px] text-zinc-500">
-                  {n.price_cents > 0 ? `${n.currency} ${(n.price_cents / 100).toFixed(2)}/${n.billing_cycle}` : '自用节点'}
-                </span>
-                <div className="flex gap-1">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() =>
-                      setEditNode({ ...n, tagsStr: (n.tags || []).join(', ') })
-                    }
-                    title="编辑节点"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => handleSync(n.id)}>
-                    同步
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      setLogText('');
-                      setSelected(item);
-                    }}
-                  >
-                    详情
-                  </Button>
+                  {n.last_error && (
+                    <div className="mt-3 rounded-lg border border-danger/25 bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger-600 dark:text-danger-400">
+                      {n.last_error}
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-4 flex items-center justify-between border-t border-divider/60 pt-3">
+                  <span className="font-mono text-[11px] text-default-400">
+                    {n.price_cents > 0
+                      ? `${n.currency} ${(n.price_cents / 100).toFixed(2)}/${
+                          n.billing_cycle
+                        }`
+                      : '自用节点'}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() =>
+                        setEditNode({ ...n, tagsStr: (n.tags || []).join(', ') })
+                      }
+                      title="编辑节点"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => handleSync(n.id)}
+                    >
+                      同步
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        setLogText('');
+                        setSelected(item);
+                      }}
+                    >
+                      详情
+                    </Button>
+                  </div>
                 </div>
               </div>
-            </Card>
-          );
-        })}
-        {items.length === 0 && (
-          <Card className="col-span-full py-12 text-center text-sm text-zinc-500">
-            暂无节点，点击右上角「添加节点」生成非 root 安装指令。
-          </Card>
-        )}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
-      <Modal open={showAdd} onClose={() => setShowAdd(false)} title="添加新节点">
-        <form onSubmit={handleCreate} className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
-            <Input
-              label="节点名称"
-              placeholder="HK-BGP-01"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              required
-            />
-            <Input
-              label="对外连接域名/IP"
-              placeholder="hk1.example.com"
-              value={form.public_host}
-              onChange={(e) => setForm({ ...form, public_host: e.target.value })}
-              required
-            />
-          </div>
-          <div className="grid grid-cols-3 gap-3">
-            <Input
-              label="地区代码"
-              value={form.region_code}
-              onChange={(e) => setForm({ ...form, region_code: e.target.value })}
-            />
-            <Input
-              label="旗帜 Emoji"
-              value={form.flag_emoji}
-              onChange={(e) => setForm({ ...form, flag_emoji: e.target.value })}
-            />
-            <Input
-              label="月费用 (分)"
-              type="number"
-              value={form.price_cents}
-              onChange={(e) => setForm({ ...form, price_cents: Number(e.target.value) })}
-            />
-          </div>
-          <Input
-            label="分组标签（逗号分隔，用于套餐权限过滤）"
-            value={form.tags}
-            onChange={(e) => setForm({ ...form, tags: e.target.value })}
-          />
-          <Input
-            label="monitor-probe Token（可选；若已在设置页配好 monitor 密码则自动创建）"
-            value={form.probe_token}
-            onChange={(e) => setForm({ ...form, probe_token: e.target.value })}
-            placeholder="留空则自动注册或仅运行主控探针"
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={() => setShowAdd(false)}>取消</Button>
+      {/* Add Node Modal */}
+      <Modal
+        open={showAdd}
+        onClose={() => setShowAdd(false)}
+        title="添加新节点"
+        description="生成非 root systemd 安装命令并自动关联探针"
+        onSubmit={handleCreate}
+        bodyClassName="space-y-4"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setShowAdd(false)}
+            >
+              取消
+            </Button>
             <Button type="submit">创建并生成安装脚本</Button>
-          </div>
-        </form>
+          </>
+        }
+      >
+        <div className="grid grid-cols-2 gap-3">
+          <Input
+            label="节点名称"
+            placeholder="HK-BGP-01"
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            required
+          />
+          <Input
+            label="对外连接域名 / IP"
+            placeholder="hk1.example.com"
+            value={form.public_host}
+            onChange={(e) => setForm({ ...form, public_host: e.target.value })}
+            required
+          />
+        </div>
+        <div className="grid grid-cols-3 gap-3">
+          <Input
+            label="地区代码"
+            value={form.region_code}
+            onChange={(e) => setForm({ ...form, region_code: e.target.value })}
+          />
+          <Input
+            label="旗帜 Emoji"
+            value={form.flag_emoji}
+            onChange={(e) => setForm({ ...form, flag_emoji: e.target.value })}
+          />
+          <Input
+            label="月费用 (分)"
+            type="number"
+            value={form.price_cents}
+            onChange={(e) =>
+              setForm({ ...form, price_cents: Number(e.target.value) })
+            }
+          />
+        </div>
+        <Input
+          label="分组标签（逗号分隔，用于套餐权限过滤）"
+          value={form.tags}
+          onChange={(e) => setForm({ ...form, tags: e.target.value })}
+        />
+        <Input
+          label="monitor-probe Token（可选；已在设置配好密码则自动创建）"
+          value={form.probe_token}
+          onChange={(e) => setForm({ ...form, probe_token: e.target.value })}
+          placeholder="留空则自动注册或仅运行主控探针"
+        />
       </Modal>
 
-      <Modal open={!!editNode} onClose={() => setEditNode(null)} title="编辑节点信息">
+      {/* Edit Node Modal */}
+      <Modal
+        open={!!editNode}
+        onClose={() => setEditNode(null)}
+        title="编辑节点信息"
+        onSubmit={handleUpdate}
+        bodyClassName="space-y-4"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setEditNode(null)}
+            >
+              取消
+            </Button>
+            <Button type="submit">保存修改</Button>
+          </>
+        }
+      >
         {editNode && (
-          <form onSubmit={handleUpdate} className="space-y-4">
+          <>
             <div className="grid grid-cols-2 gap-3">
               <Input
                 label="节点名称"
                 value={editNode.name}
-                onChange={(e) => setEditNode({ ...editNode, name: e.target.value })}
+                onChange={(e) =>
+                  setEditNode({ ...editNode, name: e.target.value })
+                }
                 required
               />
               <Input
-                label="对外域名/IP"
+                label="对外域名 / IP"
                 value={editNode.public_host}
-                onChange={(e) => setEditNode({ ...editNode, public_host: e.target.value })}
+                onChange={(e) =>
+                  setEditNode({ ...editNode, public_host: e.target.value })
+                }
                 required
               />
             </div>
@@ -359,107 +762,189 @@ export function NodesPage() {
               <Input
                 label="地区代码"
                 value={editNode.region_code}
-                onChange={(e) => setEditNode({ ...editNode, region_code: e.target.value })}
+                onChange={(e) =>
+                  setEditNode({ ...editNode, region_code: e.target.value })
+                }
               />
               <Input
                 label="旗帜 Emoji"
                 value={editNode.flag_emoji}
-                onChange={(e) => setEditNode({ ...editNode, flag_emoji: e.target.value })}
+                onChange={(e) =>
+                  setEditNode({ ...editNode, flag_emoji: e.target.value })
+                }
               />
               <Input
                 label="月费用 (分)"
                 type="number"
                 value={editNode.price_cents}
-                onChange={(e) => setEditNode({ ...editNode, price_cents: Number(e.target.value) })}
+                onChange={(e) =>
+                  setEditNode({
+                    ...editNode,
+                    price_cents: Number(e.target.value),
+                  })
+                }
               />
             </div>
             <Input
               label="分组标签（逗号分隔）"
               value={editNode.tagsStr}
-              onChange={(e) => setEditNode({ ...editNode, tagsStr: e.target.value })}
+              onChange={(e) =>
+                setEditNode({ ...editNode, tagsStr: e.target.value })
+              }
             />
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="ghost" onClick={() => setEditNode(null)}>取消</Button>
-              <Button type="submit">保存修改</Button>
-            </div>
-          </form>
+          </>
         )}
       </Modal>
 
+      {/* Node Detail Drawer */}
       <Drawer
         open={!!selected}
         onClose={() => setSelected(null)}
-        title={selected ? `节点管理 · ${selected.node.name}` : ''}
+        title={selected ? `${selected.node.flag_emoji || ''} ${selected.node.name}` : ''}
+        description={selected ? selected.node.public_host : undefined}
+        footer={
+          selected && (
+            <>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handleRotateToken(selected.node.id)}
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>轮换 Token</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={opBusy}
+                  onClick={() => {
+                    if (confirm('确认通知该节点在线升级并重启 Agent 进程？')) {
+                      runNodeOp(selected.node.id, 'upgrade_agent', {});
+                    }
+                  }}
+                >
+                  <ArrowUpCircle className="h-3.5 w-3.5" />
+                  <span>在线升级 Agent</span>
+                </Button>
+              </div>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => handleDelete(selected.node.id)}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>删除节点</span>
+              </Button>
+            </>
+          )
+        }
       >
         {selected && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="rounded-lg border border-zinc-800 p-3">
-                <div className="text-zinc-400">Agent 版本 / 架构</div>
-                <div className="mt-1 font-medium">
-                  {selected.node.agent_version || '未连接'} · {selected.live?.arch || 'linux'}
+              <div className="rounded-lg border border-divider/70 bg-default-50/40 p-3">
+                <div className="text-default-500">Agent 版本 / 架构</div>
+                <div className="mt-1 font-mono font-medium text-foreground">
+                  {selected.node.agent_version || '未连接'} ·{' '}
+                  {selected.live?.arch || 'linux'}
                 </div>
               </div>
-              <div className="rounded-lg border border-zinc-800 p-3">
-                <div className="text-zinc-400">最近心跳</div>
-                <div className="mt-1 font-medium">{formatTime(selected.node.last_seen_at)}</div>
+              <div className="rounded-lg border border-divider/70 bg-default-50/40 p-3">
+                <div className="text-default-500">最近心跳</div>
+                <div className="mt-1 font-medium text-foreground">
+                  {formatTime(selected.node.last_seen_at)}
+                </div>
               </div>
-              <div className="rounded-lg border border-zinc-800 p-3">
-                <div className="text-zinc-400">已应用配置版本</div>
-                <div className="mt-1 truncate font-mono">{selected.node.applied_revision || '--'}</div>
+              <div className="rounded-lg border border-divider/70 bg-default-50/40 p-3">
+                <div className="text-default-500">已应用配置版本</div>
+                <div className="mt-1 truncate font-mono text-foreground">
+                  {selected.node.applied_revision || '--'}
+                </div>
               </div>
-              <div className="rounded-lg border border-zinc-800 p-3">
-                <div className="text-zinc-400">内存 / 磁盘</div>
-                <div className="mt-1 font-medium">
+              <div className="rounded-lg border border-divider/70 bg-default-50/40 p-3">
+                <div className="text-default-500">内存 / 总量</div>
+                <div className="mt-1 font-mono font-medium text-foreground">
                   {selected.live?.system_metrics
-                    ? `${formatBytes(selected.live.system_metrics.mem_used_bytes)} / ${formatBytes(selected.live.system_metrics.mem_total_bytes)}`
+                    ? `${formatBytes(
+                        selected.live.system_metrics.mem_used_bytes
+                      )} / ${formatBytes(
+                        selected.live.system_metrics.mem_total_bytes
+                      )}`
                     : '--'}
                 </div>
               </div>
             </div>
 
-            {selected.live?.active_ip_lists && Object.keys(selected.live.active_ip_lists).length > 0 && (
-              <div>
-                <h4 className="mb-2 text-sm font-semibold">实时活跃客户端 IP</h4>
-                <div className="space-y-1.5 rounded-lg border border-zinc-800 p-3 text-xs">
-                  {Object.entries(selected.live.active_ip_lists).map(([utag, ips]: [string, any]) => (
-                    <div key={utag} className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-indigo-300">{utag}</span>
-                      <span className="text-zinc-400">{Array.isArray(ips) ? ips.join(', ') : ''}</span>
-                    </div>
-                  ))}
+            {selected.live?.active_ip_lists &&
+              Object.keys(selected.live.active_ip_lists).length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-semibold text-foreground">
+                    实时活跃客户端 IP
+                  </h4>
+                  <div className="divide-y divide-divider/60 rounded-lg border border-divider/70 bg-default-50/30 text-xs">
+                    {Object.entries(selected.live.active_ip_lists).map(
+                      ([utag, ips]: [string, any]) => (
+                        <div
+                          key={utag}
+                          className="flex items-center justify-between gap-3 px-3 py-2"
+                        >
+                          <span className="font-mono font-medium text-foreground">
+                            {utag}
+                          </span>
+                          <span className="font-mono text-default-500">
+                            {Array.isArray(ips) ? ips.join(', ') : ''}
+                          </span>
+                        </div>
+                      )
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            <div>
-              <h4 className="mb-2 text-sm font-semibold">托管代理内核</h4>
-              <div className="space-y-2">
+            <div className="space-y-2">
+              <h4 className="text-xs font-semibold text-foreground">
+                托管代理内核
+              </h4>
+              <div className="divide-y divide-divider/60 rounded-lg border border-divider/70">
                 {selected.kernels.map((k: any) => (
                   <div
                     key={k.kernel_type}
-                    className="flex items-center justify-between rounded-lg border border-zinc-800 px-3 py-2.5 text-sm"
+                    className="flex items-center justify-between px-3 py-2.5 text-sm"
                   >
                     <div>
-                      <span className="font-medium">{k.kernel_type}</span>
-                      <span className="ml-2 text-xs text-zinc-400">目标 v{k.desired_version}</span>
+                      <span className="text-xs font-semibold text-foreground">
+                        {k.kernel_type}
+                      </span>
+                      <span className="ml-2 font-mono text-[11px] text-default-400">
+                        v{k.desired_version}
+                      </span>
                     </div>
                     <div className="flex items-center gap-2">
-                      <Badge tone={k.running_status === 'running' ? 'emerald' : 'zinc'}>
-                        {k.running_status}
-                      </Badge>
-                      <Button
+                      <Chip
+                        color={
+                          k.running_status === 'running' ? 'success' : 'default'
+                        }
                         size="sm"
+                      >
+                        {k.running_status}
+                      </Chip>
+                      <Button
+                        size="xs"
                         variant="ghost"
                         disabled={opBusy}
-                        onClick={() => runNodeOp(selected.node.id, 'restart_kernel', { kernel: k.kernel_type })}
+                        onClick={() =>
+                          runNodeOp(selected.node.id, 'restart_kernel', {
+                            kernel: k.kernel_type,
+                          })
+                        }
                         title="重启该内核"
                       >
                         <RotateCw className="h-3.5 w-3.5" />
                       </Button>
                       <Button
-                        size="sm"
-                        variant="secondary"
+                        size="xs"
+                        variant="outline"
                         onClick={() => toggleKernel(selected.node.id, k)}
                       >
                         {k.enabled ? '停用' : '启用'}
@@ -470,63 +955,250 @@ export function NodesPage() {
               </div>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-sm font-semibold">远程日志与运维</h4>
+                <h4 className="text-xs font-semibold text-foreground">
+                  远程日志与运维
+                </h4>
                 <div className="flex items-center gap-2">
                   <Select
                     value={logKernel}
                     onChange={(e) => setLogKernel(e.target.value)}
-                    className="py-1 text-xs"
+                    className="h-8 text-xs w-32"
                   >
                     <option value="sing-box">sing-box</option>
                     <option value="xray">xray</option>
                     <option value="snell">snell</option>
+                    <option value="mieru">mieru</option>
                   </Select>
                   <Button
-                    size="sm"
-                    variant="secondary"
+                    size="xs"
+                    variant="outline"
                     disabled={opBusy}
                     onClick={() =>
-                      runNodeOp(selected.node.id, 'fetch_logs', { kernel: logKernel, lines: 120 })
+                      runNodeOp(selected.node.id, 'fetch_logs', {
+                        kernel: logKernel,
+                        lines: 120,
+                      })
                     }
                   >
-                    <FileText className="h-3.5 w-3.5" /> 拉取日志
+                    <FileText className="h-3.5 w-3.5" />
+                    <span>拉取日志</span>
                   </Button>
                 </div>
               </div>
               {logText && (
-                <pre className="max-h-56 overflow-auto rounded-lg bg-zinc-950 p-3 font-mono text-[11px] text-zinc-300">
+                <pre className="max-h-56 overflow-auto rounded-lg border border-divider/70 bg-background p-3 font-mono text-[11px] text-default-700 desktop-scrollbar">
                   {logText}
                 </pre>
               )}
             </div>
 
-            <div className="flex flex-wrap justify-between gap-2 border-t border-zinc-800 pt-4">
-              <div className="flex gap-2">
-                <Button size="sm" variant="secondary" onClick={() => handleRotateToken(selected.node.id)}>
-                  <KeyRound className="h-3.5 w-3.5" /> 轮换 Token
-                </Button>
+            {/* 443 TCP SNI Multiplexing */}
+            <div className="space-y-2.5 border-t border-divider/70 pt-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-xs font-semibold text-foreground">
+                    443 端口 TCP SNI 复用分流
+                  </h4>
+                  <p className="text-[11px] text-default-500">
+                    共享公网 443 端口，按 TLS ClientHello SNI 无缝路由至本地不同内核端口
+                  </p>
+                </div>
+              </div>
+
+              {sniRules.length > 0 && (
+                <div className="divide-y divide-divider/60 rounded-lg border border-divider/70 text-xs">
+                  {sniRules.map((r) => (
+                    <div
+                      key={r.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <div className="min-w-0 font-mono">
+                        <span className="font-semibold text-foreground">
+                          :{r.listen_port} [{r.sni_pattern}]
+                        </span>
+                        <span className="mx-1.5 text-default-400">→</span>
+                        <span className="text-default-600">
+                          {r.target_host}:{r.target_port}
+                        </span>
+                        {r.is_default && (
+                          <Chip color="secondary" size="sm" className="ml-2">
+                            默认回落
+                          </Chip>
+                        )}
+                      </div>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        className="text-default-400 hover:bg-danger/10 hover:text-danger"
+                        onClick={async () => {
+                          await apiFetch(`/sni-mux/${r.id}`, {
+                            method: 'DELETE',
+                          });
+                          toast.success('SNI 分流规则已删除');
+                          loadSniRules(selected.node.id);
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 items-end rounded-lg border border-divider/60 bg-default-50/40 p-2.5">
+                <Input
+                  label="复用端口"
+                  type="number"
+                  value={sniForm.listen_port}
+                  onChange={(e) =>
+                    setSniForm({
+                      ...sniForm,
+                      listen_port: Number(e.target.value),
+                    })
+                  }
+                  className="h-8 text-xs"
+                />
+                <Input
+                  label="SNI 匹配 (支持 *.)"
+                  value={sniForm.sni_pattern}
+                  onChange={(e) =>
+                    setSniForm({ ...sniForm, sni_pattern: e.target.value })
+                  }
+                  className="h-8 text-xs"
+                />
+                <Input
+                  label="目标本地端口"
+                  type="number"
+                  value={sniForm.target_port}
+                  onChange={(e) =>
+                    setSniForm({
+                      ...sniForm,
+                      target_port: Number(e.target.value),
+                    })
+                  }
+                  className="h-8 text-xs"
+                />
+                <label className="flex items-center gap-1.5 pb-1.5 text-xs text-default-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={sniForm.is_default}
+                    onChange={(e) =>
+                      setSniForm({ ...sniForm, is_default: e.target.checked })
+                    }
+                  />
+                  <span>默认回落</span>
+                </label>
                 <Button
+                  type="button"
                   size="sm"
-                  variant="secondary"
-                  disabled={opBusy}
-                  onClick={() => {
-                    if (confirm('确认通知该节点在线升级并重启 Agent 进程？')) {
-                      runNodeOp(selected.node.id, 'upgrade_agent', {});
+                  onClick={async () => {
+                    try {
+                      await apiFetch('/sni-mux', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          node_id: selected.node.id,
+                          ...sniForm,
+                        }),
+                      });
+                      toast.success('SNI 复用规则已保存并同步');
+                      loadSniRules(selected.node.id);
+                    } catch (err: any) {
+                      toast.error(err.message || '保存失败');
                     }
                   }}
                 >
-                  <ArrowUpCircle className="h-3.5 w-3.5" /> 在线升级 Agent
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>添加</span>
                 </Button>
               </div>
-              <Button size="sm" variant="danger" onClick={() => handleDelete(selected.node.id)}>
-                <Trash2 className="h-3.5 w-3.5" /> 删除节点
-              </Button>
+            </div>
+
+            {/* Service Availability Probe & Latency History & Active IPs */}
+            <div className="space-y-2.5 border-t border-divider/60 pt-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <Activity className="h-3.5 w-3.5 text-default-400" />
+                  <span>入站/转发可用性探测 & 延迟历史</span>
+                </div>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={probeBusy}
+                  onClick={() => probeServicesNow(selected.node.id)}
+                >
+                  <RefreshCw className={cn('h-3 w-3', probeBusy && 'animate-spin')} />
+                  <span>{probeBusy ? '探测中...' : '立即探活'}</span>
+                </Button>
+              </div>
+
+              {probeResult && (
+                <div className="space-y-1.5 rounded-lg border border-divider/70 bg-default-50/40 p-2.5 text-xs">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(probeResult.inbounds || []).map((i: any) => (
+                      <Chip key={i.id} color={i.ok ? 'success' : 'danger'} size="sm">
+                        入站 {i.tag}: {i.ok ? `${i.rtt_ms}ms` : '不通'}
+                      </Chip>
+                    ))}
+                    {(probeResult.forwards || []).map((f: any) => (
+                      <Chip key={f.id} color={f.ok ? 'success' : 'danger'} size="sm">
+                        转发 {f.name}: {f.ok ? `${f.rtt_ms}ms` : '不通'}
+                      </Chip>
+                    ))}
+                    {(probeResult.custom_targets || []).map((c: any) => (
+                      <Chip key={c.id || c.target} color={c.ok ? 'primary' : 'danger'} size="sm">
+                        {c.name || c.target}: {c.ok ? `${c.rtt_ms}ms` : '超时'}
+                      </Chip>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {latencyLogs.length > 0 && (
+                <div className="max-h-40 overflow-y-auto divide-y divide-divider/50 rounded-lg border border-divider/60 text-[11px] desktop-scrollbar">
+                  {latencyLogs.slice(0, 15).map((l) => (
+                    <div key={l.id} className="flex items-center justify-between px-3 py-1.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Chip color={l.ok ? 'success' : 'danger'} size="sm">
+                          {l.scope}
+                        </Chip>
+                        <span className="truncate font-mono text-foreground">{l.target}</span>
+                      </div>
+                      <span className="shrink-0 font-mono text-default-400">
+                        {l.ok ? `${l.rtt_ms}ms` : 'ERR'} · {formatTime(l.checked_at)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <Wifi className="h-3.5 w-3.5 text-default-400" />
+                  <span>实时在线客户端 IP ({nodeActiveIps.reduce((a, b) => a + (b.count || 0), 0)})</span>
+                </div>
+                {nodeActiveIps.length === 0 ? (
+                  <div className="text-[11px] text-default-400">当前暂无活跃连接 IP 上报</div>
+                ) : (
+                  <div className="space-y-1 rounded-lg border border-divider/60 bg-default-50/40 p-2.5 text-[11px]">
+                    {nodeActiveIps.map((item: any) => (
+                      <div key={item.user_tag} className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-medium text-foreground">
+                          {item.user_tag}:
+                        </span>
+                        {(item.ips || []).map((ip: string) => (
+                          <Chip key={ip} size="sm">{ip}</Chip>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
       </Drawer>
-    </div>
+    </PageShell>
   );
 }

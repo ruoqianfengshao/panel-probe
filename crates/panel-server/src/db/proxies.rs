@@ -32,20 +32,25 @@ fn map_inbound(r: &Row) -> rusqlite::Result<InboundRow> {
 }
 
 fn map_forward(r: &Row) -> rusqlite::Result<ForwardRuleRow> {
+    let opts_str: String = r.get(11)?;
     Ok(ForwardRuleRow {
         id: r.get(0)?,
         name: r.get(1)?,
         node_id: r.get(2)?,
-        engine: r.get(3)?,
-        protocol: r.get(4)?,
-        listen_port: r.get(5)?,
-        target_host: r.get(6)?,
-        target_port: r.get(7)?,
-        target_inbound_id: r.get(8)?,
-        up_bytes: r.get(9)?,
-        down_bytes: r.get(10)?,
-        enabled: r.get::<_, i64>(11)? != 0,
-        created_at: r.get(12)?,
+        owner_user_id: r.get(3)?,
+        engine: r.get(4)?,
+        protocol: r.get(5)?,
+        listen_port: r.get(6)?,
+        target_host: r.get(7)?,
+        target_port: r.get(8)?,
+        target_inbound_id: r.get(9)?,
+        tunnel_mode: r.get(10)?,
+        tunnel_opts: serde_json::from_str(&opts_str).unwrap_or_else(|_| serde_json::json!({})),
+        sort_order: r.get(12)?,
+        up_bytes: r.get(13)?,
+        down_bytes: r.get(14)?,
+        enabled: r.get::<_, i64>(15)? != 0,
+        created_at: r.get(16)?,
     })
 }
 
@@ -456,9 +461,9 @@ impl Db {
             let mut out = Vec::new();
             if let Some(nid) = node_id {
                 let mut stmt = conn.prepare(
-                    "SELECT id, name, node_id, engine, protocol, listen_port, target_host, target_port,
-                            target_inbound_id, up_bytes, down_bytes, enabled, created_at
-                     FROM forward_rules WHERE node_id = ?1 ORDER BY created_at ASC",
+                    "SELECT id, name, node_id, owner_user_id, engine, protocol, listen_port, target_host, target_port,
+                            target_inbound_id, tunnel_mode, tunnel_opts_json, sort_order, up_bytes, down_bytes, enabled, created_at
+                     FROM forward_rules WHERE node_id = ?1 ORDER BY sort_order ASC, created_at ASC",
                 )?;
                 let rows = stmt.query_map(params![nid], map_forward)?;
                 for r in rows {
@@ -466,9 +471,9 @@ impl Db {
                 }
             } else {
                 let mut stmt = conn.prepare(
-                    "SELECT id, name, node_id, engine, protocol, listen_port, target_host, target_port,
-                            target_inbound_id, up_bytes, down_bytes, enabled, created_at
-                     FROM forward_rules ORDER BY created_at ASC",
+                    "SELECT id, name, node_id, owner_user_id, engine, protocol, listen_port, target_host, target_port,
+                            target_inbound_id, tunnel_mode, tunnel_opts_json, sort_order, up_bytes, down_bytes, enabled, created_at
+                     FROM forward_rules ORDER BY sort_order ASC, created_at ASC",
                 )?;
                 let rows = stmt.query_map([], map_forward)?;
                 for r in rows {
@@ -494,17 +499,57 @@ impl Db {
         target_inbound_id: Option<String>,
         enabled: bool,
     ) -> Result<()> {
+        self.upsert_forward_rule_full(
+            id,
+            name,
+            node_id,
+            None,
+            engine,
+            protocol,
+            listen_port,
+            target_host,
+            target_port,
+            target_inbound_id,
+            "direct".into(),
+            serde_json::json!({}),
+            0,
+            enabled,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_forward_rule_full(
+        &self,
+        id: String,
+        name: String,
+        node_id: String,
+        owner_user_id: Option<String>,
+        engine: String,
+        protocol: String,
+        listen_port: i64,
+        target_host: String,
+        target_port: i64,
+        target_inbound_id: Option<String>,
+        tunnel_mode: String,
+        tunnel_opts: serde_json::Value,
+        sort_order: i64,
+        enabled: bool,
+    ) -> Result<()> {
         let now = Utc::now().timestamp();
+        let opts_str = tunnel_opts.to_string();
         self.write(move |conn| {
             conn.execute(
-                "INSERT INTO forward_rules (id, name, node_id, engine, protocol, listen_port, target_host, target_port, target_inbound_id, enabled, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                "INSERT INTO forward_rules (id, name, node_id, owner_user_id, engine, protocol, listen_port, target_host, target_port, target_inbound_id, tunnel_mode, tunnel_opts_json, sort_order, enabled, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(id) DO UPDATE SET
-                   name=excluded.name, engine=excluded.engine, protocol=excluded.protocol,
+                   name=excluded.name, owner_user_id=COALESCE(excluded.owner_user_id, forward_rules.owner_user_id),
+                   engine=excluded.engine, protocol=excluded.protocol,
                    listen_port=excluded.listen_port, target_host=excluded.target_host,
                    target_port=excluded.target_port, target_inbound_id=excluded.target_inbound_id,
-                   enabled=excluded.enabled",
-                params![id, name, node_id, engine, protocol, listen_port, target_host, target_port, target_inbound_id, enabled as i64, now],
+                   tunnel_mode=excluded.tunnel_mode, tunnel_opts_json=excluded.tunnel_opts_json,
+                   sort_order=excluded.sort_order, enabled=excluded.enabled",
+                params![id, name, node_id, owner_user_id, engine, protocol, listen_port, target_host, target_port, target_inbound_id, tunnel_mode, opts_str, sort_order, enabled as i64, now],
             )?;
             Ok(())
         })

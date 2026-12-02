@@ -2,6 +2,7 @@ mod control;
 mod forward_mgr;
 mod kernel_mgr;
 mod probe;
+mod sni_mux;
 mod stats;
 
 use anyhow::{bail, Result};

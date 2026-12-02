@@ -1,9 +1,18 @@
+use futures_util::{SinkExt, StreamExt};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::{DigitallySignedStruct, SignatureScheme};
+use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
 
 use shared_proto::{ForwardEngine, ForwardRuleSpec};
 
@@ -19,9 +28,6 @@ struct RunningRule {
     handles: Vec<JoinHandle<()>>,
 }
 
-/// Manages TCP/UDP port forwarding rules.
-/// - `Userspace`: runs inside `node-agent` using Tokio, works completely unprivileged.
-/// - `Nftables`: applies isolated `table inet panel_probe` rules when `CAP_NET_ADMIN` is present.
 const MAX_UDP_SESSIONS: usize = 2048;
 
 pub struct ForwardManager {
@@ -37,7 +43,7 @@ impl ForwardManager {
         }
     }
 
-    pub async fn reconcile(&mut self, rules: &[ForwardRuleSpec]) {
+    pub async fn reconcile(&mut self, rules: &[ForwardRuleSpec], cert_dir: &Path) {
         let mut desired: HashMap<String, &ForwardRuleSpec> = HashMap::new();
         for r in rules.iter().filter(|r| r.enabled) {
             desired.insert(r.id.clone(), r);
@@ -55,6 +61,9 @@ impl ForwardManager {
                         || old.target_port != new_spec.target_port
                         || old.protocol != new_spec.protocol
                         || old.engine != new_spec.engine
+                        || old.tunnel_mode != new_spec.tunnel_mode
+                        || serde_json::to_string(&old.tunnel_opts).unwrap_or_default()
+                            != serde_json::to_string(&new_spec.tunnel_opts).unwrap_or_default()
                 }
             };
             if needs_restart {
@@ -66,10 +75,11 @@ impl ForwardManager {
             }
         }
 
-        // Start newly added userspace rules
         let mut nft_rules = Vec::new();
         for (id, spec) in desired {
-            if spec.engine == ForwardEngine::Nftables {
+            if spec.engine == ForwardEngine::Nftables
+                && (spec.tunnel_mode.is_empty() || spec.tunnel_mode == "direct")
+            {
                 nft_rules.push((*spec).clone());
                 continue;
             }
@@ -81,15 +91,34 @@ impl ForwardManager {
                 down: Arc::new(AtomicU64::new(0)),
             };
             let mut handles = Vec::new();
-            if spec.protocol.contains("tcp") {
-                handles.push(tokio::spawn(run_tcp_forward(
-                    spec.listen_port,
-                    spec.target_host.clone(),
-                    spec.target_port,
-                    counters.clone(),
-                )));
+            let mode = if spec.tunnel_mode.is_empty() {
+                "direct".to_string()
+            } else {
+                spec.tunnel_mode.clone()
+            };
+            let is_direct = mode == "direct";
+
+            if spec.protocol.contains("tcp") || !is_direct {
+                let s_clone = (*spec).clone();
+                let c_dir = cert_dir.to_path_buf();
+                let ctr = counters.clone();
+                let mode_task = mode.clone();
+                handles.push(tokio::spawn(async move {
+                    if mode_task == "direct" {
+                        run_tcp_forward(
+                            s_clone.listen_port,
+                            s_clone.target_host,
+                            s_clone.target_port,
+                            s_clone.tunnel_opts.proxy_protocol,
+                            ctr,
+                        )
+                        .await;
+                    } else {
+                        run_tunnel_forward(s_clone, c_dir, ctr).await;
+                    }
+                }));
             }
-            if spec.protocol.contains("udp") {
+            if is_direct && spec.protocol.contains("udp") {
                 handles.push(tokio::spawn(run_udp_forward(
                     spec.listen_port,
                     spec.target_host.clone(),
@@ -129,10 +158,33 @@ impl ForwardManager {
     }
 }
 
+async fn write_proxy_protocol_v1<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    peer: SocketAddr,
+    local_port: u16,
+) -> std::io::Result<()> {
+    let header = match peer {
+        SocketAddr::V4(v4) => format!(
+            "PROXY TCP4 {} 127.0.0.1 {} {}\r\n",
+            v4.ip(),
+            v4.port(),
+            local_port
+        ),
+        SocketAddr::V6(v6) => format!(
+            "PROXY TCP6 {} ::1 {} {}\r\n",
+            v6.ip(),
+            v6.port(),
+            local_port
+        ),
+    };
+    writer.write_all(header.as_bytes()).await
+}
+
 async fn run_tcp_forward(
     listen_port: u16,
     target_host: String,
     target_port: u16,
+    proxy_protocol: bool,
     counters: ForwardCounters,
 ) {
     let bind_addr = format!("0.0.0.0:{listen_port}");
@@ -143,7 +195,7 @@ async fn run_tcp_forward(
     tracing::info!("TCP forwarder listening on {bind_addr} -> {target_host}:{target_port}");
 
     loop {
-        let Ok((mut inbound, _)) = listener.accept().await else {
+        let Ok((mut inbound, peer)) = listener.accept().await else {
             continue;
         };
         let target = format!("{target_host}:{target_port}");
@@ -152,12 +204,281 @@ async fn run_tcp_forward(
             let Ok(mut outbound) = TcpStream::connect(&target).await else {
                 return;
             };
+            if proxy_protocol && write_proxy_protocol_v1(&mut outbound, peer, listen_port).await.is_err() {
+                return;
+            }
             if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await {
                 c.up.fetch_add(up, Ordering::Relaxed);
                 c.down.fetch_add(down, Ordering::Relaxed);
             }
         });
     }
+}
+
+async fn run_tunnel_forward(
+    spec: ForwardRuleSpec,
+    cert_dir: std::path::PathBuf,
+    counters: ForwardCounters,
+) {
+    let bind_addr = format!("0.0.0.0:{}", spec.listen_port);
+    let Ok(listener) = TcpListener::bind(&bind_addr).await else {
+        tracing::error!("failed to bind tunnel forwarder on {bind_addr}");
+        return;
+    };
+    let mode = spec.tunnel_mode.as_str();
+    tracing::info!(
+        "Encrypted tunnel ({mode}) listening on {bind_addr} -> {}:{}",
+        spec.target_host,
+        spec.target_port
+    );
+
+    let acceptor = if mode == "tls_server" || mode == "wss_server" || mode == "mtls_server" {
+        match load_tls_acceptor(&cert_dir, spec.tunnel_opts.cert_id.as_deref()) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                tracing::error!("tunnel {} failed to load TLS server cert: {e:#}", spec.id);
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
+    let connector = if mode == "tls_client" || mode == "mtls_client" {
+        Some(build_tls_connector(spec.tunnel_opts.insecure_skip_verify))
+    } else {
+        None
+    };
+
+    loop {
+        let Ok((inbound, peer)) = listener.accept().await else {
+            continue;
+        };
+        let spec_ref = spec.clone();
+        let ctr = counters.clone();
+        let acc = acceptor.clone();
+        let conn = connector.clone();
+
+        tokio::spawn(async move {
+            let m = spec_ref.tunnel_mode.as_str();
+            let target = format!("{}:{}", spec_ref.target_host, spec_ref.target_port);
+            match m {
+                "tls_client" | "mtls_client" => {
+                    let Some(tls_conn) = conn else { return };
+                    let Ok(mut in_tcp) = Ok::<TcpStream, ()>(inbound) else { return };
+                    let Ok(out_tcp) = TcpStream::connect(&target).await else { return };
+                    let sni_name = if spec_ref.tunnel_opts.sni.is_empty() {
+                        spec_ref.target_host.clone()
+                    } else {
+                        spec_ref.tunnel_opts.sni.clone()
+                    };
+                    let Ok(server_name) = ServerName::try_from(sni_name) else { return };
+                    let Ok(mut out_tls) = tls_conn.connect(server_name, out_tcp).await else {
+                        return;
+                    };
+                    if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut in_tcp, &mut out_tls).await {
+                        ctr.up.fetch_add(up, Ordering::Relaxed);
+                        ctr.down.fetch_add(down, Ordering::Relaxed);
+                    }
+                }
+                "tls_server" | "mtls_server" => {
+                    let Some(tls_acc) = acc else { return };
+                    let Ok(mut in_tls) = tls_acc.accept(inbound).await else { return };
+                    let Ok(mut out_tcp) = TcpStream::connect(&target).await else { return };
+                    if spec_ref.tunnel_opts.proxy_protocol
+                        && write_proxy_protocol_v1(&mut out_tcp, peer, spec_ref.listen_port)
+                            .await
+                            .is_err()
+                    {
+                        return;
+                    }
+                    if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut in_tls, &mut out_tcp).await {
+                        ctr.up.fetch_add(up, Ordering::Relaxed);
+                        ctr.down.fetch_add(down, Ordering::Relaxed);
+                    }
+                }
+                "ws_client" | "wss_client" => {
+                    let scheme = if m == "wss_client" { "wss" } else { "ws" };
+                    let path = if spec_ref.tunnel_opts.ws_path.is_empty() {
+                        "/tunnel"
+                    } else {
+                        spec_ref.tunnel_opts.ws_path.as_str()
+                    };
+                    let url = format!("{scheme}://{}{path}", target);
+                    let Ok(mut req) = url.into_client_request() else { return };
+                    if !spec_ref.tunnel_opts.sni.is_empty() {
+                        if let Ok(hv) = spec_ref.tunnel_opts.sni.parse() {
+                            req.headers_mut().insert("Host", hv);
+                        }
+                    }
+                    let Ok((ws_stream, _)) = tokio_tungstenite::connect_async(req).await else {
+                        return;
+                    };
+                    pipe_tcp_and_ws(inbound, ws_stream, ctr).await;
+                }
+                "ws_server" => {
+                    let Ok(ws_stream) = tokio_tungstenite::accept_async(inbound).await else {
+                        return;
+                    };
+                    let Ok(mut out_tcp) = TcpStream::connect(&target).await else { return };
+                    if spec_ref.tunnel_opts.proxy_protocol
+                        && write_proxy_protocol_v1(&mut out_tcp, peer, spec_ref.listen_port)
+                            .await
+                            .is_err()
+                    {
+                        return;
+                    }
+                    pipe_tcp_and_ws(out_tcp, ws_stream, ctr).await;
+                }
+                "wss_server" => {
+                    let Some(tls_acc) = acc else { return };
+                    let Ok(tls_stream) = tls_acc.accept(inbound).await else { return };
+                    let Ok(ws_stream) = tokio_tungstenite::accept_async(tls_stream).await else {
+                        return;
+                    };
+                    let Ok(mut out_tcp) = TcpStream::connect(&target).await else { return };
+                    if spec_ref.tunnel_opts.proxy_protocol
+                        && write_proxy_protocol_v1(&mut out_tcp, peer, spec_ref.listen_port)
+                            .await
+                            .is_err()
+                    {
+                        return;
+                    }
+                    pipe_tcp_and_ws(out_tcp, ws_stream, ctr).await;
+                }
+                _ => {
+                    let Ok(mut out_tcp) = TcpStream::connect(&target).await else { return };
+                    let mut in_tcp = inbound;
+                    if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut in_tcp, &mut out_tcp).await {
+                        ctr.up.fetch_add(up, Ordering::Relaxed);
+                        ctr.down.fetch_add(down, Ordering::Relaxed);
+                    }
+                }
+            }
+        });
+    }
+}
+
+async fn pipe_tcp_and_ws<S>(
+    tcp: TcpStream,
+    ws: tokio_tungstenite::WebSocketStream<S>,
+    counters: ForwardCounters,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut tcp_rx, mut tcp_tx) = tcp.into_split();
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    let c1 = counters.clone();
+    let c2 = counters;
+
+    let up_task = async move {
+        let mut buf = vec![0u8; 32768];
+        loop {
+            match tcp_rx.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    c1.up.fetch_add(n as u64, Ordering::Relaxed);
+                    if ws_tx.send(Message::Binary(buf[..n].to_vec().into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = ws_tx.close().await;
+    };
+
+    let down_task = async move {
+        while let Some(Ok(msg)) = ws_rx.next().await {
+            match msg {
+                Message::Binary(data) => {
+                    c2.down.fetch_add(data.len() as u64, Ordering::Relaxed);
+                    if tcp_tx.write_all(&data).await.is_err() {
+                        break;
+                    }
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+    };
+
+    tokio::select! {
+        _ = up_task => {},
+        _ = down_task => {},
+    }
+}
+
+fn load_tls_acceptor(cert_dir: &Path, cert_id: Option<&str>) -> anyhow::Result<TlsAcceptor> {
+    let cid = cert_id.ok_or_else(|| anyhow::anyhow!("TLS tunnel server requires cert_id"))?;
+    let crt_bytes = std::fs::read(cert_dir.join(format!("{cid}.crt")))?;
+    let key_bytes = std::fs::read(cert_dir.join(format!("{cid}.key")))?;
+    let certs: Vec<CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut &crt_bytes[..]).collect::<Result<Vec<_>, _>>()?;
+    let key = rustls_pemfile::private_key(&mut &key_bytes[..])?
+        .ok_or_else(|| anyhow::anyhow!("no private key in {cid}.key"))?;
+    let cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)?;
+    Ok(TlsAcceptor::from(Arc::new(cfg)))
+}
+
+#[derive(Debug)]
+struct NoCertVerifier;
+
+impl ServerCertVerifier for NoCertVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![
+            SignatureScheme::RSA_PKCS1_SHA256,
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            SignatureScheme::ED25519,
+            SignatureScheme::RSA_PSS_SHA256,
+        ]
+    }
+}
+
+fn build_tls_connector(insecure_skip_verify: bool) -> TlsConnector {
+    let cfg = if insecure_skip_verify {
+        rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoCertVerifier))
+            .with_no_client_auth()
+    } else {
+        let root_store = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        rustls::ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth()
+    };
+    TlsConnector::from(Arc::new(cfg))
 }
 
 async fn run_udp_forward(
@@ -260,8 +581,6 @@ async fn apply_nftables_rules(rules: &[ForwardRuleSpec]) {
             let _ = stdin.write_all(script.as_bytes()).await;
         }
         let _ = c.wait().await;
-    } else {
-        tracing::warn!("nft command unavailable or missing CAP_NET_ADMIN; skipped nftables rules");
     }
 }
 

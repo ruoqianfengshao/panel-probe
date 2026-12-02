@@ -10,8 +10,10 @@ use rcgen::{CertificateParams, DistinguishedName, KeyPair};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::Sha1;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::RwLock;
 
 use crate::crypto::MasterCipher;
 use crate::db::models::CertificateSecret;
@@ -149,6 +151,86 @@ pub async fn issue_acme_dns01(
                 let _ = alidns_delete_txt(&http, &creds, &rid, &rname).await;
             }
             _ => {}
+        }
+    }
+    final_res?;
+
+    let mut params = CertificateParams::new(vec![domain.clone()])?;
+    params.distinguished_name = DistinguishedName::new();
+    let kp = KeyPair::generate()?;
+    let csr = params.serialize_request(&kp)?;
+    order.finalize(csr.der()).await?;
+
+    let cert_chain_pem = loop {
+        match order.certificate().await? {
+            Some(pem) => break pem,
+            None => tokio::time::sleep(Duration::from_secs(2)).await,
+        }
+    };
+
+    let expires_at = Utc::now().timestamp() + 89 * 86400;
+    let key_pem = kp.serialize_pem();
+    let key_enc = cipher.encrypt_str(&key_pem)?;
+    db.update_certificate_material(&cert.id, &cert_chain_pem, key_enc, expires_at)
+        .await?;
+    Ok((cert_chain_pem, key_pem, expires_at))
+}
+
+/// Issues or renews a certificate using Let's Encrypt HTTP-01 challenge (`/.well-known/acme-challenge/{token}`).
+pub async fn issue_acme_http01(
+    db: &Db,
+    cipher: &MasterCipher,
+    cert: &CertificateSecret,
+    challenges: &Arc<RwLock<HashMap<String, String>>>,
+) -> Result<(String, String, i64)> {
+    let domain = cert.domain.trim().to_string();
+    if domain.starts_with("*.") {
+        bail!("wildcard certificates require DNS-01; HTTP-01 only supports exact domains");
+    }
+
+    let acct = load_or_create_acme_account(db, cipher).await?;
+    let identifiers = vec![Identifier::Dns(domain.clone())];
+    let mut order = acct.new_order(&NewOrder { identifiers: &identifiers }).await?;
+    let authorizations = order.authorizations().await?;
+
+    let mut inserted_tokens = Vec::new();
+    for authz in &authorizations {
+        if matches!(authz.status, AuthorizationStatus::Valid) {
+            continue;
+        }
+        let chall = authz
+            .challenges
+            .iter()
+            .find(|c| c.r#type == ChallengeType::Http01)
+            .ok_or_else(|| anyhow!("ACME server offered no http-01 challenge"))?;
+        let key_auth = order.key_authorization(chall);
+        {
+            let mut guard = challenges.write().await;
+            guard.insert(chall.token.clone(), key_auth.as_str().to_string());
+        }
+        inserted_tokens.push(chall.token.clone());
+        order.set_challenge_ready(&chall.url).await?;
+    }
+
+    let mut attempts = 0;
+    let final_res = loop {
+        attempts += 1;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let state = order.state();
+        match state.status {
+            OrderStatus::Ready => break Ok(()),
+            OrderStatus::Invalid => break Err(anyhow!("ACME HTTP-01 order became invalid")),
+            OrderStatus::Pending if attempts < 20 => {
+                order.refresh().await?;
+            }
+            _ => break Err(anyhow!("ACME HTTP-01 order timed out")),
+        }
+    };
+
+    {
+        let mut guard = challenges.write().await;
+        for tok in inserted_tokens {
+            guard.remove(&tok);
         }
     }
     final_res?;

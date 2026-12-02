@@ -9,6 +9,7 @@ use crate::ssrf::validate_external_url;
 
 #[derive(Debug, Clone)]
 pub struct AlertEvent {
+    pub event_key: String,
     pub title: String,
     pub message: String,
     pub level: String, // info | warn | critical
@@ -29,9 +30,21 @@ impl Notifier {
 
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                if !get_bool(&db, "notify_enabled", true).await && ev.event_key != "test" {
+                    continue;
+                }
+                let allowed_events = get_str(&db, "notify_events").await;
+                if ev.event_key != "test" && ev.event_key != "general" && !allowed_events.is_empty() {
+                    let list: Vec<&str> = allowed_events.split(',').map(str::trim).collect();
+                    if !list.iter().any(|k| *k == ev.event_key) {
+                        continue;
+                    }
+                }
+
                 let bot_token = get_str(&db, "telegram_bot_token").await;
                 let chat_id = get_str(&db, "telegram_chat_id").await;
                 let webhook = get_str(&db, "webhook_url").await;
+                let allow_local = get_bool(&db, "fetch_allow_local", false).await;
 
                 if !bot_token.is_empty() && !chat_id.is_empty() {
                     let url = format!("https://api.telegram.org/bot{bot_token}/sendMessage");
@@ -43,10 +56,11 @@ impl Notifier {
                         .await;
                 }
 
-                if !webhook.is_empty() && validate_external_url(&webhook).await.is_ok() {
+                if !webhook.is_empty() && (allow_local || validate_external_url(&webhook).await.is_ok()) {
                     let _ = http
                         .post(&webhook)
                         .json(&json!({
+                            "event": ev.event_key,
                             "level": ev.level,
                             "title": ev.title,
                             "message": ev.message
@@ -61,12 +75,32 @@ impl Notifier {
     }
 
     pub fn send(&self, level: &str, title: impl Into<String>, message: impl Into<String>) {
+        self.send_event("general", level, title, message);
+    }
+
+    pub fn send_event(
+        &self,
+        event_key: &str,
+        level: &str,
+        title: impl Into<String>,
+        message: impl Into<String>,
+    ) {
         let _ = self.tx.try_send(AlertEvent {
+            event_key: event_key.to_string(),
             level: level.to_string(),
             title: title.into(),
             message: message.into(),
         });
     }
+}
+
+async fn get_bool(db: &Db, key: &str, default_val: bool) -> bool {
+    db.get_setting(key)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(default_val)
 }
 
 async fn get_str(db: &Db, key: &str) -> String {

@@ -43,6 +43,27 @@ pub struct AgentHub {
     pub traffic_tx: mpsc::Sender<TrafficDelta>,
 }
 
+async fn resolve_public_http_base_url(state: &AppState) -> String {
+    for key in ["agent_ws_url", "panel_public_url"] {
+        if let Ok(Some(val)) = state.db.get_setting(key).await {
+            if let Some(raw) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let base = raw.trim_end_matches('/');
+                if let Some(rest) = base.strip_prefix("wss://") {
+                    return format!("https://{rest}");
+                }
+                if let Some(rest) = base.strip_prefix("ws://") {
+                    return format!("http://{rest}");
+                }
+                if base.starts_with("http://") || base.starts_with("https://") {
+                    return base.to_string();
+                }
+                return format!("https://{base}");
+            }
+        }
+    }
+    String::new()
+}
+
 impl AgentHub {
     pub fn spawn(
         state_db: crate::db::Db,
@@ -161,15 +182,7 @@ impl AgentHub {
                 .map(|a| a.arch.clone())
                 .unwrap_or_else(|| "x86_64".into())
         };
-        let base_url = state
-            .db
-            .get_setting("agent_ws_url")
-            .await
-            .ok()
-            .flatten()
-            .and_then(|v| v.as_str().map(ToOwned::to_owned))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_default();
+        let base_url = resolve_public_http_base_url(state).await;
 
         if let Ok(cfg) =
             crate::compiler::compile_node_sync_config(&state.db, &state.cipher, &base_url, node_id, &arch)
@@ -204,12 +217,13 @@ async fn flush_traffic(
 ) {
     let batch = std::mem::take(buffer);
     match db.apply_traffic_batch(batch).await {
-        Ok(exhausted_users) => {
-            if !exhausted_users.is_empty() {
+        Ok(outcome) => {
+            if !outcome.exhausted_users.is_empty() || outcome.disabled_forwards {
                 let _ = on_exhausted_tx.try_send(());
             }
-            for uid in exhausted_users {
-                notifier.send(
+            for uid in outcome.exhausted_users {
+                notifier.send_event(
+                    "traffic_exhausted",
                     "warn",
                     "User Traffic Exhausted",
                     format!("User {uid} reached their traffic quota and was disabled."),
@@ -470,7 +484,8 @@ async fn enforce_concurrent_ip_limits(state: &AppState) {
             .map(|s| s.len() as i64)
             .unwrap_or_else(|| agg_counts.get(&utag).copied().unwrap_or(0) as i64);
         if active_count > limit {
-            state.notifier.send(
+            state.notifier.send_event(
+                "ip_limit",
                 "critical",
                 "Concurrent IP Limit Exceeded",
                 format!(
@@ -490,6 +505,20 @@ async fn enforce_concurrent_ip_limits(state: &AppState) {
                 .await;
             if action == "suspend" && state.db.disable_user(&u.id).await.is_ok() {
                 suspended_any = true;
+            } else if action == "temp_pause" {
+                let mins = state
+                    .db
+                    .get_setting("ip_temp_pause_minutes")
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(15)
+                    .max(1);
+                let until = chrono::Utc::now().timestamp() + mins * 60;
+                if state.db.set_temp_paused_until(&u.id, until).await.is_ok() {
+                    suspended_any = true;
+                }
             }
         }
     }
@@ -505,14 +534,7 @@ async fn build_sync_if_needed(
     arch: &str,
     applied_rev: &str,
 ) -> anyhow::Result<Option<SyncConfigPayload>> {
-    let base_url = state
-        .db
-        .get_setting("agent_ws_url")
-        .await
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_str().map(ToOwned::to_owned))
-        .unwrap_or_default();
+    let base_url = resolve_public_http_base_url(state).await;
     let cfg = crate::compiler::compile_node_sync_config(
         &state.db,
         &state.cipher,

@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use crate::db::models::{InboundRow, NodeOutboundRow, UserRow};
-use shared_proto::kernel_user_tag;
+use shared_proto::inbound_user_tag;
 
 use super::merge_safe_override;
 
@@ -34,39 +34,54 @@ pub fn compile_xray_config(
         });
 
         let mut obj = match inb.protocol.as_str() {
-            "vless-reality" | "vless" => {
-                let flow = s.get("flow").and_then(|v| v.as_str()).unwrap_or("xtls-rprx-vision");
+            "vless-reality" | "vless-xhttp" | "vless-ws" | "vless-grpc" | "vless" => {
+                let is_reality = inb.protocol == "vless-reality";
+                let net = if inb.protocol == "vless-xhttp" {
+                    "xhttp"
+                } else if inb.protocol == "vless-ws" {
+                    "ws"
+                } else if inb.protocol == "vless-grpc" {
+                    "grpc"
+                } else {
+                    s.get("network").and_then(|v| v.as_str()).unwrap_or(if is_reality { "tcp" } else { "xhttp" })
+                };
+                let flow = if is_reality || net == "tcp" {
+                    s.get("flow").and_then(|v| v.as_str()).unwrap_or("xtls-rprx-vision")
+                } else {
+                    ""
+                };
                 let clients: Vec<Value> = users
                     .iter()
                     .map(|u| {
                         json!({
                             "id": u.proxy_uuid,
-                            "email": kernel_user_tag(&u.id),
+                            "email": inbound_user_tag(&u.id, &inb.id),
                             "flow": flow
                         })
                     })
                     .collect();
 
-                let stream_settings = if inb.protocol == "vless-reality" {
+                let stream_settings = if is_reality {
                     let sni = s.get("server_name").and_then(|v| v.as_str()).unwrap_or("www.apple.com");
                     let dest = s.get("dest").and_then(|v| v.as_str()).unwrap_or("www.apple.com:443");
                     let priv_key = s.get("private_key").and_then(|v| v.as_str()).unwrap_or("");
                     let short_id = s.get("short_id").and_then(|v| v.as_str()).unwrap_or("0123456789abcdef");
+                    let xver = s.get("xver").and_then(|v| v.as_u64()).unwrap_or(0);
                     json!({
-                        "network": s.get("network").and_then(|v| v.as_str()).unwrap_or("tcp"),
+                        "network": net,
                         "security": "reality",
                         "realitySettings": {
                             "show": false,
                             "dest": dest,
-                            "xver": 0,
+                            "xver": xver,
                             "serverNames": [sni],
                             "privateKey": priv_key,
                             "shortIds": [short_id]
                         }
                     })
                 } else {
-                    let net = s.get("network").and_then(|v| v.as_str()).unwrap_or("xhttp");
                     let path = s.get("path").and_then(|v| v.as_str()).unwrap_or("/ray");
+                    let mode = s.get("mode").and_then(|v| v.as_str()).unwrap_or("auto");
                     let mut ss = json!({
                         "network": net,
                         "security": if tls_settings.is_some() { "tls" } else { "none" }
@@ -75,7 +90,7 @@ pub fn compile_xray_config(
                         ss["tlsSettings"] = ts;
                     }
                     match net {
-                        "xhttp" => ss["xhttpSettings"] = json!({ "path": path }),
+                        "xhttp" => ss["xhttpSettings"] = json!({ "path": path, "mode": mode }),
                         "ws" => ss["wsSettings"] = json!({ "path": path }),
                         "grpc" => ss["grpcSettings"] = json!({ "serviceName": path.trim_start_matches('/') }),
                         _ => {}
@@ -96,10 +111,39 @@ pub fn compile_xray_config(
                     "sniffing": { "enabled": true, "destOverride": ["http", "tls", "quic"] }
                 })
             }
+            "ss2022" | "shadowsocks" => {
+                let method = s.get("method").and_then(|v| v.as_str()).unwrap_or("2022-blake3-aes-128-gcm");
+                let key_len = if method.contains("256") || method.contains("chacha20") { 32 } else { 16 };
+                let clients: Vec<Value> = users
+                    .iter()
+                    .map(|u| {
+                        let pw = if method.starts_with("2022-") {
+                            shared_proto::derive_ss2022_user_key(&u.proxy_password, key_len, &inb.id)
+                        } else {
+                            u.proxy_password.clone()
+                        };
+                        json!({
+                            "password": pw,
+                            "email": inbound_user_tag(&u.id, &inb.id)
+                        })
+                    })
+                    .collect();
+                json!({
+                    "tag": inb.tag,
+                    "listen": "::",
+                    "port": inb.listen_port,
+                    "protocol": "shadowsocks",
+                    "settings": {
+                        "method": method,
+                        "clients": clients,
+                        "network": "tcp,udp"
+                    }
+                })
+            }
             "vmess" => {
                 let clients: Vec<Value> = users
                     .iter()
-                    .map(|u| json!({ "id": u.proxy_uuid, "email": kernel_user_tag(&u.id) }))
+                    .map(|u| json!({ "id": u.proxy_uuid, "email": inbound_user_tag(&u.id, &inb.id) }))
                     .collect();
                 let path = s.get("path").and_then(|v| v.as_str()).unwrap_or("/vmess");
                 let mut ss = json!({
@@ -122,7 +166,7 @@ pub fn compile_xray_config(
             "trojan" => {
                 let clients: Vec<Value> = users
                     .iter()
-                    .map(|u| json!({ "password": u.proxy_password, "email": kernel_user_tag(&u.id) }))
+                    .map(|u| json!({ "password": u.proxy_password, "email": inbound_user_tag(&u.id, &inb.id) }))
                     .collect();
                 json!({
                     "tag": inb.tag,

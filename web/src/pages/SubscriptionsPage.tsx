@@ -1,34 +1,64 @@
-import React, { useEffect, useState } from 'react';
-import { BookOpen, Eye, Link2, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  BookOpen,
+  Code2,
+  Download,
+  Eye,
+  FileCode2,
+  FlaskConical,
+  GitBranch,
+  Link2,
+  Plus,
+  RefreshCw,
+  Save,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatBytes, formatTime } from '../lib/format';
-import { Badge, Button, Card, Input, Modal, Select, Textarea } from '../components/ui/primitives';
-
-interface VisualGroup {
-  name: string;
-  type: string;
-  include_all: boolean;
-  filter_regex: string;
-  extra_proxies: string[];
-  dialer_proxy?: string;
-}
+import { Button } from '../components/ui/button';
+import { Chip } from '../components/ui/badge';
+import { Modal } from '../components/ui/dialog';
+import { Input, Select, Switch, Textarea } from '../components/ui/input';
+import { toast } from '../components/ui/toast';
+import {
+  BentoCard,
+  EmptyHint,
+  FilterPills,
+  PageHeader,
+  PageShell,
+  PageTabs,
+} from '../components/page-kit';
+import {
+  GroupFlowEditor,
+  type NodeCandidate,
+  type VisualGroup,
+} from '../components/GroupFlowEditor';
 
 export function SubscriptionsPage() {
-  const [tab, setTab] = useState<'templates' | 'external' | 'rules' | 'preview'>('templates');
+  const [tab, setTab] = useState<'templates' | 'external' | 'rules' | 'preview'>(
+    'templates'
+  );
   const [templates, setTemplates] = useState<any[]>([]);
   const [sources, setSources] = useState<any[]>([]);
   const [rules, setRules] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
+  const [nodes, setNodes] = useState<any[]>([]);
+  const [inbounds, setInbounds] = useState<any[]>([]);
 
-  const [showTpl, setShowTpl] = useState(false);
-  const [visualMode, setVisualMode] = useState(true);
+  // Full-width Template Flow Studio state
+  const [editingTpl, setEditingTpl] = useState(false);
+  const [studioMode, setStudioMode] = useState<'flow' | 'body' | 'json'>('flow');
   const [visualGroups, setVisualGroups] = useState<VisualGroup[]>([]);
   const [tplForm, setTplForm] = useState({
     id: '',
     name: '',
     target_client: 'mihomo',
     template_body: '',
-    proxy_groups: '[\n  { "name": "🚀 节点选择", "type": "select", "include_all": true, "extra_proxies": ["DIRECT"] }\n]',
+    proxy_groups:
+      '[\n  { "name": "🚀 节点选择", "type": "select", "include_all": true, "extra_proxies": ["DIRECT"] }\n]',
     rename_rules: '[]',
     is_default: false,
   });
@@ -49,7 +79,8 @@ export function SubscriptionsPage() {
     name: 'cn_domain',
     format: 'yaml',
     behavior: 'domain',
-    upstream_url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml',
+    upstream_url:
+      'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml',
     use_gh_proxy: true,
   });
 
@@ -57,17 +88,45 @@ export function SubscriptionsPage() {
   const [previewClient, setPreviewClient] = useState('mihomo');
   const [previewOut, setPreviewOut] = useState('');
 
+  // Remote URL template import modal
+  const [showImportTpl, setShowImportTpl] = useState(false);
+  const [importTplForm, setImportTplForm] = useState({
+    name: 'ACL4SSR / Mihomo 在线模板',
+    url: '',
+    target_client: 'mihomo',
+  });
+  const [importingTpl, setImportingTpl] = useState(false);
+
+  // External source probing & regex tester
+  const [probingExtId, setProbingExtId] = useState<string | null>(null);
+  const [regexSource, setRegexSource] = useState<any>(null);
+  const [regexForm, setRegexForm] = useState({
+    include_regex: '',
+    exclude_regex: '',
+    name_prefix: '',
+    rename_pattern: '',
+    rename_replace: '',
+  });
+  const [regexPreview, setRegexPreview] = useState<{
+    matched: any[];
+    excluded: string[];
+  } | null>(null);
+
   async function load() {
-    const [tRes, eRes, rRes, uRes] = await Promise.all([
+    const [tRes, eRes, rRes, uRes, nRes, iRes] = await Promise.all([
       apiFetch<{ items: any[] }>('/sub-templates'),
       apiFetch<{ items: any[] }>('/external-sources'),
       apiFetch<{ items: any[] }>('/rule-providers'),
       apiFetch<{ items: any[] }>('/users'),
+      apiFetch<{ items: any[] }>('/nodes').catch(() => ({ items: [] })),
+      apiFetch<{ items: any[] }>('/inbounds').catch(() => ({ items: [] })),
     ]);
     setTemplates(tRes.items || []);
     setSources(eRes.items || []);
     setRules(rRes.items || []);
     setUsers(uRes.items || []);
+    setNodes(nRes.items || []);
+    setInbounds(iRes.items || []);
     if (!previewUser && uRes.items?.length) {
       setPreviewUser(uRes.items[0].id);
     }
@@ -77,9 +136,40 @@ export function SubscriptionsPage() {
     load();
   }, []);
 
-  function openTplModal(t?: any) {
+  // Build candidate node names for real-time Flow regex matching & dialer selection
+  const nodeCandidates = useMemo<NodeCandidate[]>(() => {
+    const list: NodeCandidate[] = [];
+    const nodeById = new Map<string, any>();
+    nodes.forEach((n) => {
+      if (n.node) nodeById.set(n.node.id, n.node);
+    });
+    inbounds.forEach((inb) => {
+      const hostNode = nodeById.get(inb.node_id);
+      if (hostNode) {
+        const prefix = hostNode.flag_emoji ? `${hostNode.flag_emoji} ` : '';
+        list.push({
+          name: `${prefix}${hostNode.name} (${inb.protocol})`,
+          source: '自建入站',
+        });
+      }
+    });
+    sources.forEach((s) => {
+      if (Array.isArray(s.cached_nodes)) {
+        s.cached_nodes.forEach((cn: any) => {
+          if (cn?.name) {
+            list.push({ name: cn.name, source: s.name });
+          }
+        });
+      }
+    });
+    return list;
+  }, [nodes, inbounds, sources]);
+
+  function openTplStudio(t?: any) {
     if (t) {
-      const groupsArr: VisualGroup[] = Array.isArray(t.proxy_groups) ? t.proxy_groups : [];
+      const groupsArr: VisualGroup[] = Array.isArray(t.proxy_groups)
+        ? t.proxy_groups
+        : [];
       setVisualGroups(groupsArr);
       setTplForm({
         id: t.id,
@@ -95,9 +185,17 @@ export function SubscriptionsPage() {
         {
           name: '🚀 节点选择',
           type: 'select',
+          include_all: false,
+          filter_regex: '',
+          extra_proxies: ['⚡ 自动测速', 'DIRECT'],
+          dialer_proxy: '',
+        },
+        {
+          name: '⚡ 自动测速',
+          type: 'url-test',
           include_all: true,
           filter_regex: '',
-          extra_proxies: ['DIRECT'],
+          extra_proxies: [],
           dialer_proxy: '',
         },
       ];
@@ -112,7 +210,8 @@ export function SubscriptionsPage() {
         is_default: false,
       });
     }
-    setShowTpl(true);
+    setStudioMode('flow');
+    setEditingTpl(true);
   }
 
   function updateVisualGroups(next: VisualGroup[]) {
@@ -123,526 +222,1022 @@ export function SubscriptionsPage() {
     }));
   }
 
-  async function saveTpl(e: React.FormEvent) {
-    e.preventDefault();
-    const groupsPayload = visualMode ? visualGroups : JSON.parse(tplForm.proxy_groups || '[]');
-    await apiFetch('/sub-templates', {
-      method: 'POST',
-      body: JSON.stringify({
-        id: tplForm.id || undefined,
-        name: tplForm.name,
-        target_client: tplForm.target_client,
-        template_body: tplForm.template_body,
-        proxy_groups: groupsPayload,
-        rename_rules: JSON.parse(tplForm.rename_rules || '[]'),
-        is_default: tplForm.is_default,
-      }),
-    });
-    setShowTpl(false);
-    await load();
+  async function saveTpl() {
+    if (!tplForm.name.trim()) {
+      toast.error('请填写模板名称');
+      return;
+    }
+    try {
+      const groupsPayload =
+        studioMode === 'json'
+          ? JSON.parse(tplForm.proxy_groups || '[]')
+          : visualGroups;
+      await apiFetch('/sub-templates', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: tplForm.id || undefined,
+          name: tplForm.name,
+          target_client: tplForm.target_client,
+          template_body: tplForm.template_body,
+          proxy_groups: groupsPayload,
+          rename_rules: JSON.parse(tplForm.rename_rules || '[]'),
+          is_default: tplForm.is_default,
+        }),
+      });
+      setEditingTpl(false);
+      toast.success('订阅模板已保存');
+      await load();
+    } catch (err: any) {
+      toast.error(err.message || '保存模板失败（请检查 JSON 格式）');
+    }
   }
 
   async function saveExt(e: React.FormEvent) {
     e.preventDefault();
-    await apiFetch('/external-sources', {
-      method: 'POST',
-      body: JSON.stringify(extForm),
-    });
-    setShowExt(false);
-    await load();
+    try {
+      await apiFetch('/external-sources', {
+        method: 'POST',
+        body: JSON.stringify(extForm),
+      });
+      setShowExt(false);
+      toast.success('外部订阅源已保存');
+      await load();
+    } catch (err: any) {
+      toast.error(err.message || '保存失败');
+    }
   }
 
   async function saveRule(e: React.FormEvent) {
     e.preventDefault();
-    await apiFetch('/rule-providers', {
-      method: 'POST',
-      body: JSON.stringify(ruleForm),
-    });
-    setShowRule(false);
-    await load();
+    try {
+      await apiFetch('/rule-providers', {
+        method: 'POST',
+        body: JSON.stringify(ruleForm),
+      });
+      setShowRule(false);
+      toast.success('规则集已创建');
+      await load();
+    } catch (err: any) {
+      toast.error(err.message || '保存规则集失败');
+    }
   }
 
   async function runPreview() {
     if (!previewUser) return;
-    const res = await apiFetch<{ content: string }>(
-      `/subscriptions/preview?user_id=${encodeURIComponent(previewUser)}&client=${encodeURIComponent(previewClient)}`
-    );
-    setPreviewOut(res.content || '');
+    try {
+      const res = await apiFetch<{ content: string }>(
+        `/subscriptions/preview?user_id=${encodeURIComponent(
+          previewUser
+        )}&client=${encodeURIComponent(previewClient)}`
+      );
+      setPreviewOut(res.content || '');
+    } catch (err: any) {
+      toast.error(err.message || '生成预览失败');
+    }
   }
 
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight">订阅工坊与规则集托管</h1>
-          <p className="text-xs text-zinc-400">
-            混编自建与外部节点、客户端侧 dialer-proxy 链式代理、本地缓存 GitHub 规则集
-          </p>
-        </div>
-        <div className="flex gap-2">
-          {tab === 'templates' && (
-            <Button size="sm" onClick={() => openTplModal()}>
-              <Plus className="h-4 w-4" /> 新建订阅模板
-            </Button>
-          )}
-          {tab === 'external' && (
-            <Button size="sm" onClick={() => setShowExt(true)}>
-              <Plus className="h-4 w-4" /> 导入外部源/散节点
-            </Button>
-          )}
-          {tab === 'rules' && (
-            <Button size="sm" onClick={() => setShowRule(true)}>
-              <Plus className="h-4 w-4" /> 托管规则集
-            </Button>
-          )}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap gap-2 border-b border-zinc-800 pb-2">
-        {[
-          { k: 'templates', label: `订阅模板与链式分组 (${templates.length})`, icon: Sparkles },
-          { k: 'external', label: `外部订阅与散节点 (${sources.length})`, icon: Link2 },
-          { k: 'rules', label: `本地托管规则集 (${rules.length})`, icon: BookOpen },
-          { k: 'preview', label: '订阅实时预览', icon: Eye },
-        ].map((t) => (
-          <button
-            key={t.k}
-            onClick={() => setTab(t.k as any)}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${
-              tab === t.k ? 'bg-indigo-600 text-white' : 'text-zinc-400 hover:bg-zinc-800'
-            }`}
-          >
-            <t.icon className="h-3.5 w-3.5" /> {t.label}
-          </button>
-        ))}
-      </div>
-
-      {tab === 'templates' && (
-        <div className="grid gap-4 md:grid-cols-2">
-          {templates.map((t) => (
-            <Card key={t.id} className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold">{t.name}</span>
-                  <Badge tone="indigo">{t.target_client}</Badge>
-                  {t.is_default && <Badge tone="emerald">默认</Badge>}
-                </div>
-                <div className="flex gap-1">
-                  <Button size="sm" variant="secondary" onClick={() => openTplModal(t)}>
-                    编辑
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={async () => {
-                      await apiFetch(`/sub-templates/${t.id}`, { method: 'DELETE' });
-                      load();
-                    }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              </div>
-              <pre className="max-h-36 overflow-auto rounded bg-zinc-950 p-2 text-[11px] text-zinc-400">
-                {JSON.stringify(t.proxy_groups, null, 2)}
-              </pre>
-            </Card>
-          ))}
-        </div>
-      )}
-
-      {tab === 'external' && (
-        <div className="grid gap-4 md:grid-cols-2">
-          {sources.map((s) => (
-            <Card key={s.id} className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="flex items-center gap-2 font-semibold">
-                    <span>{s.name}</span>
-                    <Badge tone="zinc">{s.source_type}</Badge>
-                  </div>
-                  <div className="mt-0.5 text-xs text-zinc-400">
-                    已解析 {Array.isArray(s.cached_nodes) ? s.cached_nodes.length : 0} 个节点 · 同步：{formatTime(s.last_synced_at)}
-                  </div>
-                </div>
-                <div className="flex gap-1">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={async () => {
-                      await apiFetch(`/external-sources/${s.id}/sync`, { method: 'POST' });
-                      load();
-                    }}
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" /> 同步
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={async () => {
-                      await apiFetch(`/external-sources/${s.id}`, { method: 'DELETE' });
-                      load();
-                    }}
-                  >
-                    删除
-                  </Button>
-                </div>
-              </div>
-              {s.last_error && (
-                <div className="rounded bg-rose-500/10 p-2 text-xs text-rose-400">{s.last_error}</div>
-              )}
-            </Card>
-          ))}
-        </div>
-      )}
-
-      {tab === 'rules' && (
-        <div className="grid gap-4 md:grid-cols-2">
-          {rules.map((r) => (
-            <Card key={r.id} className="space-y-2">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="flex items-center gap-2 font-semibold">
-                    <span>{r.name}</span>
-                    <Badge tone="indigo">{r.format}</Badge>
-                    <Badge tone="zinc">{r.behavior}</Badge>
-                  </div>
-                  <div className="mt-1 text-xs text-zinc-400">
-                    缓存路径：<code className="text-indigo-300">/rules/{r.name}</code> ({formatBytes(r.size_bytes)})
-                  </div>
-                </div>
-                <div className="flex gap-1">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={async () => {
-                      await apiFetch(`/rule-providers/${r.id}/sync`, { method: 'POST' });
-                      load();
-                    }}
-                  >
-                    拉取缓存
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={async () => {
-                      await apiFetch(`/rule-providers/${r.id}`, { method: 'DELETE' });
-                      load();
-                    }}
-                  >
-                    删除
-                  </Button>
-                </div>
-              </div>
-              {r.last_error && (
-                <div className="rounded bg-rose-500/10 p-2 text-xs text-rose-400">{r.last_error}</div>
-              )}
-            </Card>
-          ))}
-        </div>
-      )}
-
-      {tab === 'preview' && (
-        <Card className="space-y-4">
-          <div className="flex flex-wrap items-end gap-3">
-            <Select label="选择用户" value={previewUser} onChange={(e) => setPreviewUser(e.target.value)}>
-              {users.map((u) => (
-                <option key={u.id} value={u.id}>{u.username}</option>
-              ))}
-            </Select>
-            <Select label="目标客户端" value={previewClient} onChange={(e) => setPreviewClient(e.target.value)}>
-              <option value="mihomo">Mihomo / Clash Meta (YAML)</option>
-              <option value="sing-box">sing-box (JSON)</option>
-              <option value="surge">Surge (INI)</option>
-              <option value="base64">Base64 / Shadowrocket</option>
-            </Select>
-            <Button onClick={runPreview}>生成预览</Button>
-          </div>
-          <pre className="max-h-[500px] overflow-auto rounded-xl bg-zinc-950 p-4 font-mono text-xs text-emerald-300">
-            {previewOut || '点击「生成预览」查看实际下发给该朋友的订阅内容...'}
-          </pre>
-        </Card>
-      )}
-
-      <Modal open={showTpl} onClose={() => setShowTpl(false)} title="订阅模板与可视化链式代理编排" maxWidth="max-w-3xl">
-        <form onSubmit={saveTpl} className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
-            <Input
-              label="模板名称"
-              value={tplForm.name}
-              onChange={(e) => setTplForm({ ...tplForm, name: e.target.value })}
-              required
-            />
-            <Select
-              label="目标客户端"
-              value={tplForm.target_client}
-              onChange={(e) => setTplForm({ ...tplForm, target_client: e.target.value })}
-            >
-              <option value="mihomo">mihomo</option>
-              <option value="sing-box">sing-box</option>
-              <option value="surge">surge</option>
-              <option value="base64">base64</option>
-            </Select>
-          </div>
-
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-zinc-400">代理组与链式代理（dialer-proxy / detour）</span>
-            <div className="flex gap-2">
+  // Full-width Flow Studio view when editing or creating a template
+  if (editingTpl) {
+    return (
+      <PageShell className="max-w-7xl">
+        <PageHeader
+          title={
+            <span className="flex items-center gap-2.5">
               <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => setVisualMode(!visualMode)}
+                size="xs"
+                variant="outline"
+                onClick={() => setEditingTpl(false)}
               >
-                {visualMode ? '切换到原始 JSON' : '切换到可视化编辑器'}
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>返回</span>
               </Button>
-              {visualMode && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() =>
-                    updateVisualGroups([
-                      ...visualGroups,
-                      {
-                        name: '🌐 新分组',
-                        type: 'select',
-                        include_all: true,
-                        filter_regex: '',
-                        extra_proxies: [],
-                        dialer_proxy: '',
-                      },
-                    ])
-                  }
-                >
-                  <Plus className="h-3.5 w-3.5" /> 添加组
-                </Button>
-              )}
-            </div>
-          </div>
+              <span>{tplForm.id ? `编排模板 · ${tplForm.name}` : '新建订阅模板'}</span>
+            </span>
+          }
+          subtitle="拖拽连线编排策略组包含关系与 dialer-proxy 链式代理，保存后即时对订阅渲染生效"
+          actions={
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setEditingTpl(false)}
+              >
+                取消
+              </Button>
+              <Button size="sm" onClick={saveTpl}>
+                <Save className="h-3.5 w-3.5" />
+                <span>保存模板</span>
+              </Button>
+            </>
+          }
+        />
 
-          {visualMode ? (
-            <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
-              {visualGroups.map((g, idx) => (
-                <div
-                  key={idx}
-                  className="grid gap-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 md:grid-cols-6 items-end"
-                >
-                  <Input
-                    label="组名"
-                    value={g.name}
-                    onChange={(e) => {
-                      const next = [...visualGroups];
-                      next[idx] = { ...g, name: e.target.value };
-                      updateVisualGroups(next);
-                    }}
-                  />
-                  <Select
-                    label="类型"
-                    value={g.type}
-                    onChange={(e) => {
-                      const next = [...visualGroups];
-                      next[idx] = { ...g, type: e.target.value };
-                      updateVisualGroups(next);
-                    }}
-                  >
-                    <option value="select">select</option>
-                    <option value="url-test">url-test</option>
-                    <option value="fallback">fallback</option>
-                    <option value="load-balance">load-balance</option>
-                  </Select>
-                  <Input
-                    label="节点正则过滤"
-                    placeholder="US|美"
-                    value={g.filter_regex || ''}
-                    onChange={(e) => {
-                      const next = [...visualGroups];
-                      next[idx] = { ...g, filter_regex: e.target.value };
-                      updateVisualGroups(next);
-                    }}
-                  />
-                  <Input
-                    label="前置链式代理 (可选)"
-                    placeholder="填写中转组或节点名"
-                    value={g.dialer_proxy || ''}
-                    onChange={(e) => {
-                      const next = [...visualGroups];
-                      next[idx] = { ...g, dialer_proxy: e.target.value };
-                      updateVisualGroups(next);
-                    }}
-                  />
-                  <label className="flex items-center gap-1.5 pb-2 text-xs">
-                    <input
-                      type="checkbox"
-                      checked={g.include_all}
-                      onChange={(e) => {
-                        const next = [...visualGroups];
-                        next[idx] = { ...g, include_all: e.target.checked };
-                        updateVisualGroups(next);
-                      }}
-                    />
-                    全选节点
-                  </label>
-                  <div className="flex justify-end pb-1">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="danger"
-                      onClick={() => updateVisualGroups(visualGroups.filter((_, i) => i !== idx))}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-              ))}
+        {/* Compact Top Metadata & View Switcher Bar */}
+        <BentoCard>
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="grid flex-1 min-w-[260px] gap-3 sm:grid-cols-3">
+              <Input
+                label="模板名称"
+                placeholder="Mihomo 链式混编模板"
+                value={tplForm.name}
+                onChange={(e) =>
+                  setTplForm({ ...tplForm, name: e.target.value })
+                }
+                required
+              />
+              <Select
+                label="目标客户端"
+                value={tplForm.target_client}
+                onChange={(e) =>
+                  setTplForm({ ...tplForm, target_client: e.target.value })
+                }
+              >
+                <option value="mihomo">mihomo</option>
+                <option value="sing-box">sing-box</option>
+                <option value="surge">surge</option>
+                <option value="base64">base64</option>
+              </Select>
+              <div className="flex h-9 items-center self-end pb-0.5">
+                <Switch
+                  checked={tplForm.is_default}
+                  onCheckedChange={(checked) =>
+                    setTplForm({ ...tplForm, is_default: checked })
+                  }
+                  label="设为该客户端默认模板"
+                />
+              </div>
             </div>
-          ) : (
+
+            <FilterPills
+              size="md"
+              active={studioMode}
+              onChange={(m) => setStudioMode(m)}
+              items={[
+                { id: 'flow', label: 'Flow 链路画布' },
+                { id: 'body', label: 'YAML / 重命名规则' },
+                { id: 'json', label: '原始 Groups JSON' },
+              ]}
+            />
+          </div>
+        </BentoCard>
+
+        {studioMode === 'flow' && (
+          <GroupFlowEditor
+            groups={visualGroups}
+            onChange={updateVisualGroups}
+            candidates={nodeCandidates}
+          />
+        )}
+
+        {studioMode === 'body' && (
+          <div className="grid gap-4 lg:grid-cols-2">
+            <BentoCard
+              title="模板主体（YAML / JSON）"
+              subtitle="定义 DNS、基础配置及 rules 分流路由规则，会自动注入策略组与节点"
+            >
+              <Textarea
+                rows={16}
+                value={tplForm.template_body}
+                onChange={(e) =>
+                  setTplForm({ ...tplForm, template_body: e.target.value })
+                }
+              />
+            </BentoCard>
+            <BentoCard
+              title="正则重命名规则（rename_rules）"
+              subtitle='JSON 数组格式：[{"pattern": "...", "replace": "..."}]，在分组匹配前执行'
+            >
+              <Textarea
+                rows={16}
+                value={tplForm.rename_rules}
+                onChange={(e) =>
+                  setTplForm({ ...tplForm, rename_rules: e.target.value })
+                }
+              />
+            </BentoCard>
+          </div>
+        )}
+
+        {studioMode === 'json' && (
+          <BentoCard
+            title="ProxyGroups 原始 JSON"
+            subtitle="与 Flow 画布双向同步，适合批量粘贴或脚本生成结构"
+            action={
+              <span className="inline-flex items-center gap-1 text-xs text-default-400">
+                <Code2 className="h-3.5 w-3.5" /> JSON
+              </span>
+            }
+          >
             <Textarea
-              rows={6}
+              rows={18}
               value={tplForm.proxy_groups}
               onChange={(e) => {
                 setTplForm({ ...tplForm, proxy_groups: e.target.value });
                 try {
                   const parsed = JSON.parse(e.target.value);
                   if (Array.isArray(parsed)) setVisualGroups(parsed);
-                } catch {}
+                } catch {
+                  // ignore while editing invalid json
+                }
               }}
             />
-          )}
+          </BentoCard>
+        )}
+      </PageShell>
+    );
+  }
 
-          <Textarea
-            label="正则重命名规则 JSON（[{ pattern, replace }]）"
-            rows={2}
-            value={tplForm.rename_rules}
-            onChange={(e) => setTplForm({ ...tplForm, rename_rules: e.target.value })}
+  return (
+    <PageShell>
+      <PageHeader
+        title="订阅工坊"
+        subtitle="混编自建与外部节点、Flow 可视化链式代理编排及本地规则集托管"
+        actions={
+          <>
+            {tab === 'templates' && (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setShowImportTpl(true)}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>从 URL 导入模板</span>
+                </Button>
+                <Button size="sm" onClick={() => openTplStudio()}>
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>新建订阅模板</span>
+                </Button>
+              </>
+            )}
+            {tab === 'external' && (
+              <Button size="sm" onClick={() => setShowExt(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                <span>导入外部源 / 散节点</span>
+              </Button>
+            )}
+            {tab === 'rules' && (
+              <Button size="sm" onClick={() => setShowRule(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                <span>托管规则集</span>
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      <PageTabs
+        active={tab}
+        onChange={setTab}
+        items={[
+          {
+            id: 'templates',
+            label: '订阅模板与链式分组',
+            count: templates.length,
+            icon: <Sparkles className="h-3.5 w-3.5" />,
+          },
+          {
+            id: 'external',
+            label: '外部订阅与散节点',
+            count: sources.length,
+            icon: <Link2 className="h-3.5 w-3.5" />,
+          },
+          {
+            id: 'rules',
+            label: '本地托管规则集',
+            count: rules.length,
+            icon: <BookOpen className="h-3.5 w-3.5" />,
+          },
+          {
+            id: 'preview',
+            label: '实时预览',
+            icon: <Eye className="h-3.5 w-3.5" />,
+          },
+        ]}
+      />
+
+      {tab === 'templates' &&
+        (templates.length === 0 ? (
+          <EmptyHint
+            icon={<GitBranch className="h-4 w-4" />}
+            title="暂无订阅模板"
+            description="点击右上角「新建订阅模板」，在 Flow 画布中可视化编排策略组与链式代理"
           />
-          <Textarea
-            label="模板主体（YAML / JSON）"
-            rows={7}
-            value={tplForm.template_body}
-            onChange={(e) => setTplForm({ ...tplForm, template_body: e.target.value })}
-          />
-          <label className="flex items-center gap-2 text-xs">
-            <input
-              type="checkbox"
-              checked={tplForm.is_default}
-              onChange={(e) => setTplForm({ ...tplForm, is_default: e.target.checked })}
-            />
-            设为该客户端默认模板
-          </label>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={() => setShowTpl(false)}>取消</Button>
-            <Button type="submit">保存模板</Button>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            {templates.map((t) => {
+              const groups: VisualGroup[] = Array.isArray(t.proxy_groups)
+                ? t.proxy_groups
+                : [];
+              const chainCount = groups.filter(
+                (g) => g.dialer_proxy && g.dialer_proxy.trim()
+              ).length;
+
+              return (
+                <BentoCard
+                  key={t.id}
+                  title={
+                    <span className="flex items-center gap-2">
+                      <span>{t.name}</span>
+                      <Chip color="secondary" size="sm">
+                        {t.target_client}
+                      </Chip>
+                      {t.is_default && (
+                        <Chip color="success" size="sm">
+                          默认
+                        </Chip>
+                      )}
+                    </span>
+                  }
+                  subtitle={`${groups.length} 个策略组${
+                    chainCount > 0 ? ` · ${chainCount} 条链式跳板` : ''
+                  }`}
+                  action={
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => openTplStudio(t)}
+                      >
+                        <GitBranch className="h-3.5 w-3.5" />
+                        <span>Flow 编排</span>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        className="text-default-400 hover:text-danger hover:bg-danger/10"
+                        onClick={async () => {
+                          await apiFetch(`/sub-templates/${t.id}`, {
+                            method: 'DELETE',
+                          });
+                          toast.success('模板已删除');
+                          load();
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  }
+                >
+                  {groups.length === 0 ? (
+                    <div className="py-4 text-center text-xs text-default-400">
+                      尚未配置策略组，点击右上角「Flow 编排」添加
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {groups.slice(0, 5).map((g, i) => (
+                        <div
+                          key={i}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-divider/60 bg-background/70 px-3 py-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="truncate font-medium text-foreground">
+                              {g.name}
+                            </span>
+                            <Chip color="default" size="sm">
+                              {g.type}
+                            </Chip>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11px]">
+                            {g.dialer_proxy ? (
+                              <Chip color="warning" size="sm">
+                                ⛓ via {g.dialer_proxy}
+                              </Chip>
+                            ) : (
+                              <span className="font-mono text-default-400">
+                                {g.filter_regex
+                                  ? `/${g.filter_regex}/`
+                                  : g.include_all
+                                  ? '全部节点'
+                                  : '组合引用'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                      {groups.length > 5 && (
+                        <div className="text-center text-[11px] text-default-400">
+                          还有 {groups.length - 5} 个策略组，进入 Flow 编排查看完整拓扑
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </BentoCard>
+              );
+            })}
           </div>
-        </form>
-      </Modal>
+        ))}
 
-      <Modal open={showExt} onClose={() => setShowExt(false)} title="添加外部订阅源 / 手动散节点">
-        <form onSubmit={saveExt} className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
-            <Input
-              label="名称"
-              value={extForm.name}
-              onChange={(e) => setExtForm({ ...extForm, name: e.target.value })}
-              required
-            />
-            <Select
-              label="类型"
-              value={extForm.source_type}
-              onChange={(e) => setExtForm({ ...extForm, source_type: e.target.value })}
+      {tab === 'external' &&
+        (sources.length === 0 ? (
+          <EmptyHint
+            icon={<Link2 className="h-4 w-4" />}
+            title="暂无外部订阅或散节点"
+            description="支持定时拉取机场订阅或直接粘贴 vless:// / hy2:// / ss:// 链接进行混编"
+          />
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            {sources.map((s) => {
+              const cached = Array.isArray(s.cached_nodes) ? s.cached_nodes : [];
+              const probedCount = cached.filter(
+                (n: any) => n?.extra?.alive !== undefined
+              ).length;
+              const aliveCount = cached.filter(
+                (n: any) => n?.extra?.alive === true
+              ).length;
+              return (
+              <BentoCard
+                key={s.id}
+                title={
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span>{s.name}</span>
+                    <Chip color="default" size="sm">
+                      {s.source_type}
+                    </Chip>
+                    {probedCount > 0 && (
+                      <Chip
+                        color={aliveCount > 0 ? 'success' : 'danger'}
+                        size="sm"
+                      >
+                        可用 {aliveCount}/{cached.length}
+                      </Chip>
+                    )}
+                  </span>
+                }
+                subtitle={`已解析 ${cached.length} 个节点 · 同步：${formatTime(s.last_synced_at)}`}
+                action={
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={probingExtId === s.id}
+                      onClick={async () => {
+                        setProbingExtId(s.id);
+                        try {
+                          const res = await apiFetch<any>(
+                            `/external-sources/${s.id}/probe`,
+                            { method: 'POST' }
+                          );
+                          toast.success(
+                            `真连测速完成：可用 ${res.alive ?? 0}/${res.total ?? 0}`
+                          );
+                          load();
+                        } catch (err: any) {
+                          toast.error(err.message || '探测失败');
+                        } finally {
+                          setProbingExtId(null);
+                        }
+                      }}
+                    >
+                      <Activity className="h-3 w-3" />
+                      <span>{probingExtId === s.id ? '测速中' : '真连测速'}</span>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        setRegexSource(s);
+                        setRegexForm({
+                          include_regex: s.include_regex || '',
+                          exclude_regex: s.exclude_regex || '',
+                          name_prefix: s.name_prefix || '',
+                          rename_pattern: '',
+                          rename_replace: '',
+                        });
+                        setRegexPreview(null);
+                      }}
+                    >
+                      <FlaskConical className="h-3 w-3" />
+                      <span>正则测试</span>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={async () => {
+                        await apiFetch(`/external-sources/${s.id}/sync`, {
+                          method: 'POST',
+                        });
+                        toast.success('外部源同步完成');
+                        load();
+                      }}
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>同步</span>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="danger"
+                      onClick={async () => {
+                        await apiFetch(`/external-sources/${s.id}`, {
+                          method: 'DELETE',
+                        });
+                        toast.success('外部源已删除');
+                        load();
+                      }}
+                    >
+                      删除
+                    </Button>
+                  </div>
+                }
+              >
+                {s.last_error ? (
+                  <div className="rounded-lg border border-danger/25 bg-danger/10 p-2.5 text-xs text-danger-600 dark:text-danger-400">
+                    {s.last_error}
+                  </div>
+                ) : (
+                  <div className="space-y-2 text-xs text-default-500">
+                    <div>
+                      前缀：{s.name_prefix || '无'}
+                      {s.include_regex ? ` · 包含 /${s.include_regex}/` : ''}
+                      {s.exclude_regex ? ` · 排除 /${s.exclude_regex}/` : ''}
+                    </div>
+                    {cached.length > 0 && probedCount > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {cached.slice(0, 6).map((n: any, idx: number) => (
+                          <Chip
+                            key={idx}
+                            size="sm"
+                            color={n?.extra?.alive ? 'success' : 'danger'}
+                          >
+                            {n.name}
+                            {n?.extra?.alive ? ` ${n.extra.latency_ms}ms` : ' ✕'}
+                          </Chip>
+                        ))}
+                        {cached.length > 6 && (
+                          <span className="text-[11px] text-default-400">
+                            等 {cached.length} 个
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </BentoCard>
+              );
+            })}
+          </div>
+        ))}
+
+      {tab === 'rules' &&
+        (rules.length === 0 ? (
+          <EmptyHint
+            icon={<BookOpen className="h-4 w-4" />}
+            title="暂无本地托管规则集"
+            description="面板可定时缓存 GitHub 上游 yaml / mrs / srs 规则集并经由加速域名直供客户端"
+          />
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            {rules.map((r) => (
+              <BentoCard
+                key={r.id}
+                title={
+                  <span className="flex items-center gap-2">
+                    <span>{r.name}</span>
+                    <Chip color="secondary" size="sm">
+                      {r.format}
+                    </Chip>
+                    <Chip color="default" size="sm">
+                      {r.behavior}
+                    </Chip>
+                  </span>
+                }
+                subtitle={
+                  <span className="font-mono">
+                    /rules/{r.name} · {formatBytes(r.size_bytes)}
+                  </span>
+                }
+                action={
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={async () => {
+                        await apiFetch(`/rule-providers/${r.id}/sync`, {
+                          method: 'POST',
+                        });
+                        toast.success('规则集缓存已更新');
+                        load();
+                      }}
+                    >
+                      拉取缓存
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="danger"
+                      onClick={async () => {
+                        await apiFetch(`/rule-providers/${r.id}`, {
+                          method: 'DELETE',
+                        });
+                        toast.success('规则集已删除');
+                        load();
+                      }}
+                    >
+                      删除
+                    </Button>
+                  </div>
+                }
+              >
+                {r.last_error ? (
+                  <div className="rounded-lg border border-danger/25 bg-danger/10 p-2.5 text-xs text-danger-600 dark:text-danger-400">
+                    {r.last_error}
+                  </div>
+                ) : (
+                  <div className="truncate font-mono text-[11px] text-default-400">
+                    {r.upstream_url}
+                  </div>
+                )}
+              </BentoCard>
+            ))}
+          </div>
+        ))}
+
+      {tab === 'preview' && (
+        <BentoCard
+          title="渲染订阅实时预览"
+          subtitle="检查特定用户在不同客户端下实际渲染出的最终订阅配置"
+        >
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="w-48">
+                <Select
+                  label="选择用户"
+                  value={previewUser}
+                  onChange={(e) => setPreviewUser(e.target.value)}
+                >
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.username}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="w-56">
+                <Select
+                  label="目标客户端"
+                  value={previewClient}
+                  onChange={(e) => setPreviewClient(e.target.value)}
+                >
+                  <option value="mihomo">Mihomo / Clash Meta (YAML)</option>
+                  <option value="egern">Egern (YAML)</option>
+                  <option value="stash">Stash (YAML)</option>
+                  <option value="sing-box">sing-box (JSON)</option>
+                  <option value="surge">Surge (INI)</option>
+                  <option value="surfboard">Surfboard (INI)</option>
+                  <option value="loon">Loon</option>
+                  <option value="quanx">Quantumult X</option>
+                  <option value="base64">Base64 / Shadowrocket</option>
+                </Select>
+              </div>
+              <Button size="md" onClick={runPreview}>
+                <FileCode2 className="h-3.5 w-3.5" />
+                <span>生成预览</span>
+              </Button>
+            </div>
+            <pre className="max-h-[500px] overflow-auto rounded-lg border border-divider/70 bg-background p-4 font-mono text-xs text-foreground desktop-scrollbar">
+              {previewOut || '点击「生成预览」查看实际下发给该用户的订阅内容...'}
+            </pre>
+          </div>
+        </BentoCard>
+      )}
+
+      {/* External Source Modal */}
+      <Modal
+        open={showExt}
+        onClose={() => setShowExt(false)}
+        title="添加外部订阅源 / 手动散节点"
+        onSubmit={saveExt}
+        bodyClassName="space-y-4"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setShowExt(false)}
             >
-              <option value="sub_url">外部订阅 URL (定时抓取)</option>
-              <option value="manual_links">手动分享链接 / Clash YAML</option>
-            </Select>
-          </div>
-          {extForm.source_type === 'sub_url' ? (
-            <Input
-              label="订阅 URL (内置 SSRF 内网防护)"
-              value={extForm.source_url}
-              onChange={(e) => setExtForm({ ...extForm, source_url: e.target.value })}
-              required
-            />
-          ) : (
-            <Textarea
-              label="每行一个分享链接（vless:// / hy2:// / ss:// ...）"
-              rows={5}
-              value={extForm.manual_content}
-              onChange={(e) => setExtForm({ ...extForm, manual_content: e.target.value })}
-            />
-          )}
-          <div className="grid grid-cols-3 gap-3">
-            <Input
-              label="节点名前缀"
-              value={extForm.name_prefix}
-              onChange={(e) => setExtForm({ ...extForm, name_prefix: e.target.value })}
-            />
-            <Input
-              label="包含正则"
-              value={extForm.include_regex}
-              onChange={(e) => setExtForm({ ...extForm, include_regex: e.target.value })}
-            />
-            <Input
-              label="排除正则"
-              value={extForm.exclude_regex}
-              onChange={(e) => setExtForm({ ...extForm, exclude_regex: e.target.value })}
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={() => setShowExt(false)}>取消</Button>
+              取消
+            </Button>
             <Button type="submit">保存</Button>
-          </div>
-        </form>
-      </Modal>
-
-      <Modal open={showRule} onClose={() => setShowRule(false)} title="新增本地托管规则集">
-        <form onSubmit={saveRule} className="space-y-4">
-          <div className="grid grid-cols-3 gap-3">
-            <Input
-              label="规则集名称"
-              value={ruleForm.name}
-              onChange={(e) => setRuleForm({ ...ruleForm, name: e.target.value })}
-              required
-            />
-            <Select
-              label="格式"
-              value={ruleForm.format}
-              onChange={(e) => setRuleForm({ ...ruleForm, format: e.target.value })}
-            >
-              <option value="yaml">yaml</option>
-              <option value="mrs">mrs (Mihomo)</option>
-              <option value="srs">srs (sing-box)</option>
-              <option value="text">text</option>
-            </Select>
-            <Select
-              label="Behavior"
-              value={ruleForm.behavior}
-              onChange={(e) => setRuleForm({ ...ruleForm, behavior: e.target.value })}
-            >
-              <option value="classical">classical</option>
-              <option value="domain">domain</option>
-              <option value="ipcidr">ipcidr</option>
-            </Select>
-          </div>
+          </>
+        }
+      >
+        <div className="grid grid-cols-2 gap-3">
           <Input
-            label="上游规则集 URL"
-            value={ruleForm.upstream_url}
-            onChange={(e) => setRuleForm({ ...ruleForm, upstream_url: e.target.value })}
+            label="名称"
+            value={extForm.name}
+            onChange={(e) => setExtForm({ ...extForm, name: e.target.value })}
             required
           />
-          <label className="flex items-center gap-2 text-xs">
-            <input
-              type="checkbox"
-              checked={ruleForm.use_gh_proxy}
-              onChange={(e) => setRuleForm({ ...ruleForm, use_gh_proxy: e.target.checked })}
-            />
-            抓取 GitHub 时走面板配置的加速站
-          </label>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={() => setShowRule(false)}>取消</Button>
-            <Button type="submit">保存规则集</Button>
-          </div>
-        </form>
+          <Select
+            label="类型"
+            value={extForm.source_type}
+            onChange={(e) =>
+              setExtForm({ ...extForm, source_type: e.target.value })
+            }
+          >
+            <option value="sub_url">外部订阅 URL (定时抓取)</option>
+            <option value="manual_links">手动分享链接 / Clash YAML</option>
+          </Select>
+        </div>
+        {extForm.source_type === 'sub_url' ? (
+          <Input
+            label="订阅 URL (内置 SSRF 内网防护)"
+            value={extForm.source_url}
+            onChange={(e) =>
+              setExtForm({ ...extForm, source_url: e.target.value })
+            }
+            required
+          />
+        ) : (
+          <Textarea
+            label="每行一个分享链接（vless:// / hy2:// / ss:// ...）"
+            rows={5}
+            value={extForm.manual_content}
+            onChange={(e) =>
+              setExtForm({ ...extForm, manual_content: e.target.value })
+            }
+          />
+        )}
+        <div className="grid grid-cols-3 gap-3">
+          <Input
+            label="节点名前缀"
+            value={extForm.name_prefix}
+            onChange={(e) =>
+              setExtForm({ ...extForm, name_prefix: e.target.value })
+            }
+          />
+          <Input
+            label="包含正则"
+            value={extForm.include_regex}
+            onChange={(e) =>
+              setExtForm({ ...extForm, include_regex: e.target.value })
+            }
+          />
+          <Input
+            label="排除正则"
+            value={extForm.exclude_regex}
+            onChange={(e) =>
+              setExtForm({ ...extForm, exclude_regex: e.target.value })
+            }
+          />
+        </div>
       </Modal>
-    </div>
+
+      {/* Rule Provider Modal */}
+      <Modal
+        open={showRule}
+        onClose={() => setShowRule(false)}
+        title="新增本地托管规则集"
+        onSubmit={saveRule}
+        bodyClassName="space-y-4"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setShowRule(false)}
+            >
+              取消
+            </Button>
+            <Button type="submit">保存规则集</Button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-3 gap-3">
+          <Input
+            label="规则集名称"
+            value={ruleForm.name}
+            onChange={(e) =>
+              setRuleForm({ ...ruleForm, name: e.target.value })
+            }
+            required
+          />
+          <Select
+            label="格式"
+            value={ruleForm.format}
+            onChange={(e) =>
+              setRuleForm({ ...ruleForm, format: e.target.value })
+            }
+          >
+            <option value="yaml">yaml</option>
+            <option value="mrs">mrs (Mihomo)</option>
+            <option value="srs">srs (sing-box)</option>
+            <option value="text">text</option>
+          </Select>
+          <Select
+            label="Behavior"
+            value={ruleForm.behavior}
+            onChange={(e) =>
+              setRuleForm({ ...ruleForm, behavior: e.target.value })
+            }
+          >
+            <option value="classical">classical</option>
+            <option value="domain">domain</option>
+            <option value="ipcidr">ipcidr</option>
+          </Select>
+        </div>
+        <Input
+          label="上游规则集 URL"
+          value={ruleForm.upstream_url}
+          onChange={(e) =>
+            setRuleForm({ ...ruleForm, upstream_url: e.target.value })
+          }
+          required
+        />
+        <label className="flex items-center gap-2 text-xs text-default-600 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={ruleForm.use_gh_proxy}
+            onChange={(e) =>
+              setRuleForm({ ...ruleForm, use_gh_proxy: e.target.checked })
+            }
+          />
+          <span>抓取 GitHub 时走面板配置的加速站</span>
+        </label>
+      </Modal>
+
+      {/* Import Remote Subscription Template Modal */}
+      <Modal
+        open={showImportTpl}
+        onClose={() => setShowImportTpl(false)}
+        title="从远程 URL 导入订阅模板"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setImportingTpl(true);
+          try {
+            const res = await apiFetch<any>('/sub-templates/import-url', {
+              method: 'POST',
+              body: JSON.stringify(importTplForm),
+            });
+            setShowImportTpl(false);
+            toast.success(`模板导入成功（解析到 ${res.group_count ?? 1} 个策略组）`);
+            load();
+          } catch (err: any) {
+            toast.error(err.message || '导入模板失败');
+          } finally {
+            setImportingTpl(false);
+          }
+        }}
+        bodyClassName="space-y-4"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setShowImportTpl(false)}
+            >
+              取消
+            </Button>
+            <Button type="submit" disabled={importingTpl}>
+              {importingTpl ? '正在拉取解析...' : '导入并生成模板'}
+            </Button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-2 gap-3">
+          <Input
+            label="模板名称"
+            value={importTplForm.name}
+            onChange={(e) =>
+              setImportTplForm({ ...importTplForm, name: e.target.value })
+            }
+            required
+          />
+          <Select
+            label="目标客户端"
+            value={importTplForm.target_client}
+            onChange={(e) =>
+              setImportTplForm({
+                ...importTplForm,
+                target_client: e.target.value,
+              })
+            }
+          >
+            <option value="mihomo">Mihomo / Clash</option>
+            <option value="egern">Egern</option>
+            <option value="stash">Stash</option>
+            <option value="surge">Surge</option>
+            <option value="sing-box">sing-box</option>
+          </Select>
+        </div>
+        <Input
+          label="远程模板 URL（支持 Clash/Mihomo YAML 或 ACL4SSR INI）"
+          placeholder="https://raw.githubusercontent.com/.../config.yaml"
+          value={importTplForm.url}
+          onChange={(e) =>
+            setImportTplForm({ ...importTplForm, url: e.target.value })
+          }
+          required
+        />
+      </Modal>
+
+      {/* External Source Regex Tester Modal */}
+      <Modal
+        open={!!regexSource}
+        onClose={() => setRegexSource(null)}
+        title={regexSource ? `正则筛选与重命名实时调试 · ${regexSource.name}` : ''}
+        maxWidth="max-w-2xl"
+        bodyClassName="space-y-4"
+        footer={
+          <Button type="button" variant="outline" onClick={() => setRegexSource(null)}>
+            关闭
+          </Button>
+        }
+      >
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Input
+            label="包含正则 (include)"
+            placeholder="香港|HK|狮城"
+            value={regexForm.include_regex}
+            onChange={(e) =>
+              setRegexForm({ ...regexForm, include_regex: e.target.value })
+            }
+          />
+          <Input
+            label="排除正则 (exclude)"
+            placeholder="倍率|过期|官网"
+            value={regexForm.exclude_regex}
+            onChange={(e) =>
+              setRegexForm({ ...regexForm, exclude_regex: e.target.value })
+            }
+          />
+          <Input
+            label="节点前缀 (prefix)"
+            value={regexForm.name_prefix}
+            onChange={(e) =>
+              setRegexForm({ ...regexForm, name_prefix: e.target.value })
+            }
+          />
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 items-end">
+          <Input
+            label="重命名匹配正则"
+            placeholder="\\s*\\[.*?\\]"
+            value={regexForm.rename_pattern}
+            onChange={(e) =>
+              setRegexForm({ ...regexForm, rename_pattern: e.target.value })
+            }
+          />
+          <Input
+            label="替换为"
+            placeholder=""
+            value={regexForm.rename_replace}
+            onChange={(e) =>
+              setRegexForm({ ...regexForm, rename_replace: e.target.value })
+            }
+          />
+          <Button
+            type="button"
+            size="md"
+            onClick={async () => {
+              if (!regexSource) return;
+              try {
+                const res = await apiFetch<any>('/external-sources/regex-test', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    source_id: regexSource.id,
+                    ...regexForm,
+                  }),
+                });
+                setRegexPreview(res);
+              } catch (err: any) {
+                toast.error(err.message || '正则测试失败');
+              }
+            }}
+          >
+            <FlaskConical className="h-3.5 w-3.5" />
+            <span>测试匹配效果</span>
+          </Button>
+        </div>
+
+        {regexPreview && (
+          <div className="grid gap-3 sm:grid-cols-2 text-xs">
+            <div className="rounded-lg border border-success/30 bg-success/5 p-3">
+              <div className="mb-2 font-medium text-success-700 dark:text-success-400">
+                保留并预览 ({regexPreview.matched?.length || 0})
+              </div>
+              <div className="max-h-48 space-y-1 overflow-y-auto desktop-scrollbar">
+                {(regexPreview.matched || []).map((m: any, i: number) => (
+                  <div key={i} className="truncate font-mono text-[11px] text-foreground">
+                    {m.preview}
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="rounded-lg border border-divider bg-default-50/40 p-3">
+              <div className="mb-2 font-medium text-default-500">
+                已排除 ({regexPreview.excluded?.length || 0})
+              </div>
+              <div className="max-h-48 space-y-1 overflow-y-auto desktop-scrollbar">
+                {(regexPreview.excluded || []).map((name: string, i: number) => (
+                  <div key={i} className="truncate font-mono text-[11px] text-default-400">
+                    {name}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </PageShell>
   );
 }
