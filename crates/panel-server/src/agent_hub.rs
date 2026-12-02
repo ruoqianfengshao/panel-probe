@@ -640,13 +640,20 @@ pub async fn agent_pull_sync_handler(
     .into_response()
 }
 
-/// Transparently proxies `WSS /ws/probe` to the internal `monitor-probe/monitor` instance (`/api/agent/ws`).
+/// Handles `WSS /ws/probe`: routes directly into the in-process embedded Monitor-Probe
+/// engine when running in single-service mode, or proxies to external `PANEL_MONITOR_URL`.
 pub async fn probe_ws_proxy_handler(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
     peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
     State(state): State<AppState>,
 ) -> Response {
+    if let Some(hub) = state.embedded_monitor.clone() {
+        let addr = peer
+            .map(|axum::extract::Extension(ConnectInfo(a))| a)
+            .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
+        return hub.agent_ws(ws, addr, headers).await;
+    }
     let Some(monitor_url) = state.config.monitor_url.clone() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "monitor-probe backend not configured")
             .into_response();

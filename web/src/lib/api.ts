@@ -4,7 +4,7 @@ export function getAdminApiBase(): string {
     return '/api/admin';
   }
   const seg = path.split('/').filter(Boolean)[0];
-  if (seg && seg !== 'admin' && !['dashboard', 'nodes', 'proxies', 'forwards', 'users', 'subscriptions', 'federation', 'audit', 'settings', 'settings_basic', 'settings_config', 'settings_security', 'settings_appearance'].includes(seg)) {
+  if (seg && seg !== 'admin' && !['dashboard', 'nodes', 'proxies', 'forwards', 'users', 'subscriptions', 'federation', 'audit', 'settings', 'settings_basic', 'settings_config', 'settings_security', 'settings_appearance', 'settings_status'].includes(seg)) {
     return `/${seg}/api`;
   }
   return '/api/admin';

@@ -251,11 +251,13 @@ export function NodesPage() {
 
   async function handleRotateToken(id: string) {
     try {
-      const res = await apiFetch<{ agent_token: string }>(
-        `/nodes/${id}/rotate-token`,
-        { method: 'POST' }
+      const res = await apiFetch<{
+        agent_token: string;
+        install_command?: string;
+      }>(`/nodes/${id}/rotate-token`, { method: 'POST' });
+      setInstallCmd(
+        res.install_command || `新的 Agent Token（仅显示一次）：${res.agent_token}`
       );
-      setInstallCmd(`新的 Agent Token（仅显示一次）：${res.agent_token}`);
       toast.success('Agent Token 已轮换');
     } catch (err: any) {
       toast.error(err.message || '轮换失败');
@@ -906,17 +908,17 @@ export function NodesPage() {
         }
       >
         <Input
-          label="极简探针面板地址（留空则使用内置探针 127.0.0.1:3001）"
-          placeholder="https://probe.example.com"
+          label="极简探针面板地址（留空则直接读取内置探针引擎）"
+          placeholder="留空使用内置探针，或填 https://probe.example.com"
           value={probeSyncForm.probe_url}
           onChange={(e) =>
             setProbeSyncForm({ ...probeSyncForm, probe_url: e.target.value })
           }
         />
         <Input
-          label="探针管理员密码（可选；填写后可同步私有节点与公网 IP）"
+          label="探针管理员密码（内置探针无需密码；仅同步外部探针时需要）"
           type="password"
-          placeholder="未设置公开访问密码可留空"
+          placeholder="内置探针留空即可"
           value={probeSyncForm.password}
           onChange={(e) =>
             setProbeSyncForm({ ...probeSyncForm, password: e.target.value })

@@ -29,6 +29,9 @@ mod tests {
             data_dir: data_dir.clone(),
             web_dir: data_dir.join("web"),
             monitor_url: None,
+            monitor_db_path: data_dir.join("monitor.db"),
+            monitor_themes_dir: data_dir.join("monitor-themes"),
+            monitor_site: String::new(),
             master_key: [7u8; 32],
             bootstrap_admin_user: "admin".into(),
             bootstrap_admin_pass: Some("AdminPass123!".into()),
@@ -48,6 +51,7 @@ mod tests {
             sub_limiter: Arc::new(IpRateLimiter::new(50, Duration::from_secs(60))),
             webauthn: Arc::new(crate::webauthn::WebAuthnState::default()),
             http01_challenges: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+            embedded_monitor: None,
         }
     }
 
@@ -1128,5 +1132,167 @@ mod tests {
 
         let after = state.db.get_node(&n.id).await.unwrap().unwrap();
         assert_eq!(after.public_host, "jp.example.com");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn embedded_monitor_initializes_fresh_and_handles_themes_and_nodes() {
+        let mut state = test_state();
+        state
+            .db
+            .ensure_bootstrap_admin("admin", Some("AdminPass123!"))
+            .await
+            .unwrap();
+        let em = monitor_embed::EmbeddedMonitor::start(
+            &state.config.monitor_db_path,
+            &state.config.monitor_themes_dir,
+            "",
+        )
+        .unwrap();
+        state.embedded_monitor = Some(Arc::new(em));
+
+        let app = build_main_router(state.clone(), true);
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "username": "admin", "password": "AdminPass123!" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let cookie = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // 1. Fresh embedded monitor starts with public_page enabled and theme list populated
+        let ps_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/probe/settings")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ps_resp.status(), StatusCode::OK);
+        let ps_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(ps_resp.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(ps_json["embedded"], true);
+        assert_eq!(ps_json["public_page"], true);
+
+        let th_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/probe/themes")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(th_resp.status(), StatusCode::OK);
+        let th_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(th_resp.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        let themes = th_json["themes"].as_array().unwrap();
+        assert!(!themes.is_empty());
+        let first_short = themes[0]["short"].as_str().unwrap().to_string();
+
+        // Save theme config overrides in monitor.db without touching panel.db
+        let cfg_put = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/admin/probe/themes/{first_short}/config"))
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({ "custom_accent": "#10b981" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cfg_put.status(), StatusCode::NO_CONTENT);
+
+        let cfg_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/admin/probe/themes/{first_short}/config"))
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let cfg_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(cfg_get.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(cfg_json["custom_accent"], "#10b981");
+
+        // 2. Creating a node in panel-probe auto-provisions monitor.db node and emits --probe-token
+        let create_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "Fresh-Node-1",
+                            "public_host": "1.2.3.4"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let created_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(create_resp.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert!(created_json["probe_token"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(created_json["install_command"]
+            .as_str()
+            .unwrap()
+            .contains("--probe-token"));
+        assert!(created_json["node"]["probe_node_id"].as_str().is_some());
+
+        // 3. /status and /status/ both respond 200 with rewritten /status/ paths & history shim
+        for uri in ["/status", "/status/"] {
+            let st = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(st.status(), StatusCode::OK, "uri {uri} failed");
+            let html = String::from_utf8(
+                axum::body::to_bytes(st.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            assert!(html.contains("var P='/status'"), "missing history shim on {uri}");
+        }
     }
 }

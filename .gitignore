@@ -1,6 +1,8 @@
 # Rust build artifacts
 /target/
 vendor/*/target/
+crates/monitor-embed/target/
+crates/monitor-embed/web-admin/
 Cargo.lock
 
 # Frontend dependencies & build outputs

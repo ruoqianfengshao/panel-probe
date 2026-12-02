@@ -53,6 +53,7 @@ import { SettingsAppearancePage } from './pages/SettingsAppearancePage';
 import { SettingsBasicPage } from './pages/SettingsBasicPage';
 import { SettingsConfigPage } from './pages/SettingsConfigPage';
 import { SettingsSecurityPage } from './pages/SettingsSecurityPage';
+import { SettingsStatusPage } from './pages/SettingsStatusPage';
 import { SubscriptionsPage } from './pages/SubscriptionsPage';
 import { UsersPlansPage } from './pages/UsersPlansPage';
 
@@ -69,6 +70,7 @@ export type NavKey =
   | 'settings_basic'
   | 'settings_config'
   | 'settings_appearance'
+  | 'settings_status'
   | 'my_forwards'
   | 'my_subscription';
 
@@ -114,6 +116,7 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
     items: [
       { key: 'settings_basic', label: '基本信息', icon: Info },
       { key: 'settings_config', label: '参数配置', icon: SlidersHorizontal },
+      { key: 'settings_status', label: '状态页与主题', icon: Activity },
       { key: 'settings_appearance', label: '主题外观', icon: Palette },
     ],
   },
@@ -682,6 +685,7 @@ function AppShell() {
               {nav === 'audit' && <AuditPage />}
               {nav === 'settings_basic' && <SettingsBasicPage />}
               {nav === 'settings_config' && <SettingsConfigPage />}
+              {nav === 'settings_status' && <SettingsStatusPage />}
               {nav === 'settings_appearance' && (
                 <SettingsAppearancePage
                   themeMode={themeMode}

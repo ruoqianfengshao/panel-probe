@@ -91,11 +91,10 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - name: Build web bundle
-        working-directory: web
+      - name: Build web bundle and embedded monitor-hub admin bundle
         run: |
-          pnpm install --frozen-lockfile || pnpm install
-          pnpm build
+          (cd web && (pnpm install --frozen-lockfile || pnpm install) && pnpm build)
+          (cd vendor/monitor-server/web-admin && npm ci && npm run build)
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -106,20 +105,13 @@ jobs:
           key: release-linux
           workspaces: |
             .
-            vendor/monitor-server
 
-      - name: Build release binaries (x86_64 + arm64 panel-server and static musl node-agent)
+      - name: Build release binaries (x86_64 + arm64 panel-server with embedded monitor-hub, and static musl node-agent)
         run: |
           cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 -p panel-server
           cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31 -p panel-server
           cargo zigbuild --release --target x86_64-unknown-linux-musl -p node-agent
           cargo zigbuild --release --target aarch64-unknown-linux-musl -p node-agent
-
-      - name: Build optional monitor-hub
-        if: github.event_name != 'workflow_dispatch' || inputs.build_monitor_hub
-        run: |
-          (cd vendor/monitor-server/web-admin && npm ci && npm run build)
-          (cd vendor/monitor-server && cargo build --release --locked)
 
       - name: Stage runtime bundle and archives
         run: |
@@ -136,11 +128,6 @@ jobs:
             cp deploy/entrypoint.sh "$dir/entrypoint.sh"
             chmod +x "$dir/panel-server" "$dir/agent/node-agent-linux-"* "$dir/entrypoint.sh"
           done
-
-          if [ -x vendor/monitor-server/target/release/monitor-hub ]; then
-            cp vendor/monitor-server/target/release/monitor-hub staging/optional-bin/monitor-hub
-            chmod +x staging/optional-bin/monitor-hub
-          fi
 
           cp staging/agent/node-agent-linux-x86_64 dist-release/node-agent-linux-x86_64
           cp staging/agent/node-agent-linux-aarch64 dist-release/node-agent-linux-aarch64

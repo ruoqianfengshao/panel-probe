@@ -45,6 +45,7 @@ pub struct AppState {
     pub sub_limiter: Arc<IpRateLimiter>,
     pub webauthn: Arc<webauthn::WebAuthnState>,
     pub http01_challenges: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
+    pub embedded_monitor: Option<Arc<monitor_embed::EmbeddedMonitor>>,
 }
 
 #[tokio::main]
@@ -62,6 +63,32 @@ async fn main() -> Result<()> {
         cfg.bootstrap_admin_pass.as_deref(),
     )
     .await?;
+
+    let embedded_monitor = if cfg.monitor_url.is_none() {
+        let site = if !cfg.monitor_site.is_empty() {
+            cfg.monitor_site.clone()
+        } else {
+            db.get_setting("sub_base_url")
+                .await
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_str().map(ToOwned::to_owned))
+                .unwrap_or_default()
+        };
+        let mon = monitor_embed::EmbeddedMonitor::start(
+            &cfg.monitor_db_path,
+            &cfg.monitor_themes_dir,
+            &site,
+        )?;
+        tracing::info!(
+            "embedded monitor-hub engine started (db={}, themes={})",
+            cfg.monitor_db_path.display(),
+            cfg.monitor_themes_dir.display()
+        );
+        Some(Arc::new(mon))
+    } else {
+        None
+    };
 
     let cipher = MasterCipher::new(cfg.master_key);
     let notifier = Notifier::spawn(db.clone());
@@ -86,6 +113,7 @@ async fn main() -> Result<()> {
         sub_limiter: Arc::new(IpRateLimiter::new(30, Duration::from_secs(60))),
         webauthn: Arc::new(webauthn::WebAuthnState::default()),
         http01_challenges: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+        embedded_monitor,
     };
 
     // Immediately revoke exhausted users across all online nodes

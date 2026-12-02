@@ -10,6 +10,9 @@ pub struct AppConfig {
     pub data_dir: PathBuf,
     pub web_dir: PathBuf,
     pub monitor_url: Option<String>,
+    pub monitor_db_path: PathBuf,
+    pub monitor_themes_dir: PathBuf,
+    pub monitor_site: String,
     pub master_key: [u8; 32],
     pub bootstrap_admin_user: String,
     pub bootstrap_admin_pass: Option<String>,
@@ -30,6 +33,18 @@ impl AppConfig {
         let mut monitor_url = std::env::var("PANEL_MONITOR_URL")
             .ok()
             .filter(|s| !s.trim().is_empty());
+        let mut monitor_db_path = std::env::var("PANEL_MONITOR_DB")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        let mut monitor_themes_dir = std::env::var("PANEL_MONITOR_THEMES_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        let monitor_site = std::env::var("PANEL_MONITOR_SITE")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
 
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -51,6 +66,12 @@ impl AppConfig {
                 "--monitor-url" => {
                     monitor_url = Some(args.next().context("--monitor-url requires value")?)
                 }
+                "--monitor-db" => {
+                    monitor_db_path = Some(PathBuf::from(args.next().context("--monitor-db requires value")?))
+                }
+                "--monitor-themes" => {
+                    monitor_themes_dir = Some(PathBuf::from(args.next().context("--monitor-themes requires value")?))
+                }
                 _ => {}
             }
         }
@@ -68,6 +89,10 @@ impl AppConfig {
         std::fs::create_dir_all(&data_dir)?;
         std::fs::create_dir_all(data_dir.join("rules"))?;
         std::fs::create_dir_all(data_dir.join("kernels"))?;
+        let monitor_db_path = monitor_db_path.unwrap_or_else(|| data_dir.join("monitor.db"));
+        let monitor_themes_dir =
+            monitor_themes_dir.unwrap_or_else(|| data_dir.join("monitor-themes"));
+        std::fs::create_dir_all(&monitor_themes_dir)?;
         if let Some(parent) = db_path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
@@ -89,6 +114,9 @@ impl AppConfig {
             data_dir,
             web_dir,
             monitor_url,
+            monitor_db_path,
+            monitor_themes_dir,
+            monitor_site,
             master_key,
             bootstrap_admin_user,
             bootstrap_admin_pass,

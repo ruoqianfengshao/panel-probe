@@ -480,8 +480,33 @@ pub async fn sync_nodes_from_probe(
     url_override: Option<&str>,
     pass_override: Option<&str>,
 ) -> Result<Value> {
-    let (base, password) = resolve_probe_config(state, url_override, pass_override).await?;
-    let probe_nodes = fetch_monitor_nodes(state, &base, &password).await?;
+    let explicit_url = url_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let saved_url = state
+        .db
+        .get_setting("probe_sync_url")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        .unwrap_or_default();
+
+    let (base, probe_nodes, use_embedded) =
+        if explicit_url.is_none() && saved_url.trim().is_empty() && state.config.monitor_url.is_none() {
+            if let Some(hub) = &state.embedded_monitor {
+                ("embedded://monitor-hub".to_string(), hub.list_nodes()?, true)
+            } else {
+                let (b, p) = resolve_probe_config(state, url_override, pass_override).await?;
+                let nodes = fetch_monitor_nodes(state, &b, &p).await?;
+                (b, nodes, false)
+            }
+        } else {
+            let (b, p) = resolve_probe_config(state, url_override, pass_override).await?;
+            let nodes = fetch_monitor_nodes(state, &b, &p).await?;
+            (b, nodes, false)
+        };
     let existing = state.db.list_nodes().await?;
 
     let mut by_probe_id: HashMap<String, crate::db::models::NodeRow> = HashMap::new();
@@ -616,8 +641,21 @@ pub async fn sync_nodes_from_probe(
                     reset_day,
                 )
                 .await?;
+            let probe_token = if use_embedded {
+                state.embedded_monitor.as_ref().and_then(|hub| {
+                    pid.parse::<i64>()
+                        .ok()
+                        .and_then(|id| hub.node_token(id).ok().flatten())
+                })
+            } else {
+                None
+            };
+            let probe_arg = probe_token
+                .as_ref()
+                .map(|t| format!(" --probe-token {t}"))
+                .unwrap_or_default();
             let install_cmd = format!(
-                "curl -fsSL {install_base}/install-agent.sh | sudo bash -s -- --server {install_base} --token {raw_token}"
+                "curl -fsSL {install_base}/install-agent.sh | sudo bash -s -- --server {install_base} --token {raw_token}{probe_arg}"
             );
             created_nodes.push(json!({
                 "id": new_id,
@@ -625,6 +663,7 @@ pub async fn sync_nodes_from_probe(
                 "public_host": public_host,
                 "probe_node_id": pid,
                 "agent_token": raw_token,
+                "probe_token": probe_token,
                 "install_command": install_cmd,
                 "needs_host": needs_host,
             }));

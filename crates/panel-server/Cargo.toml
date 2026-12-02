@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 shared-proto = { path = "../shared-proto" }
+monitor-embed = { path = "../monitor-embed" }
 anyhow.workspace = true
 argon2 = "0.5"
 axum = { version = "0.8", features = ["ws", "macros"] }

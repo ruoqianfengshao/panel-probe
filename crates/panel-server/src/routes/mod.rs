@@ -3,6 +3,7 @@ pub mod ext_api;
 pub mod public;
 
 use axum::{
+    response::IntoResponse,
     routing::{any, delete, get, post, put},
     Router,
 };
@@ -169,6 +170,14 @@ pub fn build_admin_api_router() -> Router<AppState> {
         )
         .route("/federation/{id}/fetch", get(ext_api::fetch_federation_remote))
         .route("/federation/{id}", delete(ext_api::delete_federation))
+        .route("/probe/settings", get(admin_api::probe_settings).put(admin_api::update_probe_settings))
+        .route("/probe/themes", get(admin_api::probe_themes))
+        .route("/probe/themes/install", post(admin_api::probe_install_theme))
+        .route("/probe/themes/upload", post(admin_api::probe_upload_theme))
+        .route("/probe/themes/{short}/preview", get(admin_api::probe_theme_preview))
+        .route("/probe/themes/{short}/config", get(admin_api::probe_theme_config).put(admin_api::save_probe_theme_config))
+        .route("/probe/themes/{short}/update", post(admin_api::probe_update_theme))
+        .route("/probe/themes/{short}", delete(admin_api::probe_delete_theme))
 }
 
 pub fn build_main_router(state: AppState, include_admin: bool) -> Router {
@@ -184,11 +193,6 @@ pub fn build_main_router(state: AppState, include_admin: bool) -> Router {
         .route("/.well-known/acme-challenge/{token}", get(public::acme_http01_challenge))
         .route("/api/federation/v1/nodes", get(ext_api::federation_gateway_nodes))
         .route("/rules/{name}", get(public::serve_rule_provider))
-        // Status page proxy to monitor-probe
-        .route("/status", any(public::proxy_status_page))
-        .route("/status/", any(public::proxy_status_page))
-        .route("/status/api/ws", get(public::proxy_status_ws))
-        .route("/status/{*rest}", any(public::proxy_status_page))
         // Agent Gateway & Kernel asset distribution
         .route("/ws/control", get(control_ws_handler))
         .route("/ws/probe", get(probe_ws_proxy_handler))
@@ -214,7 +218,16 @@ pub fn build_main_router(state: AppState, include_admin: bool) -> Router {
             }),
         );
 
-    if include_admin {
+    let embedded = state.embedded_monitor.clone();
+    if embedded.is_none() {
+        app = app
+            .route("/status", any(public::proxy_status_page))
+            .route("/status/", any(public::proxy_status_page))
+            .route("/status/api/ws", get(public::proxy_status_ws))
+            .route("/status/{*rest}", any(public::proxy_status_page));
+    }
+
+    let mut router: Router = if include_admin {
         let prefix = state.config.admin_prefix.clone();
         let api_prefix = if prefix == "/admin" {
             "/api/admin".to_string()
@@ -228,7 +241,29 @@ pub fn build_main_router(state: AppState, include_admin: bool) -> Router {
         let assets_dir = web_dir.join("assets");
         app.nest_service("/assets", ServeDir::new(assets_dir))
             .with_state(state)
+    };
+
+    if let Some(hub) = embedded {
+        let status_svc = public::build_embedded_status_router(hub.clone());
+        router = router
+            .nest("/status", status_svc.clone())
+            .route(
+                "/status/",
+                any(move |mut req: axum::extract::Request| {
+                    let svc = status_svc.clone();
+                    async move {
+                        *req.uri_mut() = axum::http::Uri::from_static("/");
+                        tower::ServiceExt::oneshot(svc, req)
+                            .await
+                            .unwrap_or_else(|_| {
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                            })
+                    }
+                }),
+            )
+            .merge(hub.agent_routes());
     }
+    router
 }
 
 pub fn build_admin_only_router(state: AppState) -> Router {

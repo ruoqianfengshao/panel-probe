@@ -309,6 +309,19 @@ pub async fn overview(_admin: AdminUser, State(state): State<AppState>) -> Respo
 }
 
 async fn fetch_probe_nodes(state: &AppState) -> Option<Vec<Value>> {
+    let saved_url = state
+        .db
+        .get_setting("probe_sync_url")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        .unwrap_or_default();
+    if saved_url.trim().is_empty() && state.config.monitor_url.is_none() {
+        if let Some(hub) = &state.embedded_monitor {
+            return hub.list_nodes().ok();
+        }
+    }
     let (base, password) = crate::prober::resolve_probe_config(state, None, None).await.ok()?;
     crate::prober::fetch_monitor_nodes(state, &base, &password).await.ok()
 }
@@ -453,6 +466,20 @@ async fn try_auto_provision_probe_node(
     state: &AppState,
     name: &str,
 ) -> Option<(String, String)> {
+    let saved_url = state
+        .db
+        .get_setting("probe_sync_url")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        .unwrap_or_default();
+    if saved_url.trim().is_empty() && state.config.monitor_url.is_none() {
+        if let Some(hub) = &state.embedded_monitor {
+            return hub.provision_node(name).ok();
+        }
+    }
+
     let base = state.config.monitor_url.as_ref()?.trim_end_matches('/');
     let mon_pass = state
         .db
@@ -533,7 +560,38 @@ pub async fn rotate_node_token(
     if let Err(e) = state.db.rotate_node_token(&id, &hash).await {
         return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
     }
-    Json(json!({ "agent_token": raw_token })).into_response()
+    let probe_token = if let Ok(Some(node)) = state.db.get_node(&id).await {
+        node.probe_node_id
+            .as_deref()
+            .and_then(|pid| pid.parse::<i64>().ok())
+            .and_then(|pid| {
+                state
+                    .embedded_monitor
+                    .as_ref()
+                    .and_then(|hub| hub.node_token(pid).ok().flatten())
+            })
+    } else {
+        None
+    };
+    let resolved_url = crate::agent_hub::resolve_public_http_base_url(&state).await;
+    let agent_url = if resolved_url.is_empty() {
+        "https://YOUR_PANEL_HOST".to_string()
+    } else {
+        resolved_url
+    };
+    let probe_arg = probe_token
+        .as_ref()
+        .map(|t| format!(" --probe-token {t}"))
+        .unwrap_or_default();
+    let install_command = format!(
+        "curl -fsSL {agent_url}/install-agent.sh | sudo bash -s -- --server {agent_url} --token {raw_token}{probe_arg}"
+    );
+    Json(json!({
+        "agent_token": raw_token,
+        "probe_token": probe_token,
+        "install_command": install_command
+    }))
+    .into_response()
 }
 
 pub async fn delete_node(
@@ -1904,4 +1962,201 @@ pub async fn download_db_backup(admin: AdminUser, State(state): State<AppState>)
         bytes,
     )
         .into_response()
+}
+
+// ==========================================
+// 11. Embedded Monitor-Probe Status & Themes
+// ==========================================
+
+fn require_embedded_monitor(
+    state: &AppState,
+) -> Result<&std::sync::Arc<monitor_embed::EmbeddedMonitor>, Response> {
+    state.embedded_monitor.as_ref().ok_or_else(|| {
+        err_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "当前运行在外部探针代理模式（PANEL_MONITOR_URL），未启用内置探针引擎",
+        )
+    })
+}
+
+pub async fn probe_settings(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    let Ok(hub) = require_embedded_monitor(&state) else {
+        return Json(json!({ "embedded": false })).into_response();
+    };
+    let mut val = hub.settings_json();
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("embedded".into(), json!(true));
+    }
+    Json(val).into_response()
+}
+
+pub async fn update_probe_settings(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let hub = match require_embedded_monitor(&state) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    // Accept both boolean `public_page` and upstream `"on"`/`"off"` strings for ergonomics
+    let mut normalized = body;
+    if let Some(obj) = normalized.as_object_mut() {
+        if let Some(pp) = obj.get("public_page").and_then(|v| v.as_bool()) {
+            obj.insert("public_page".into(), json!(if pp { "on" } else { "off" }));
+        }
+        if let Some(rd) = obj.get("retention_days").and_then(|v| v.as_i64()) {
+            obj.insert("retention_days".into(), json!(rd.to_string()));
+        }
+    }
+    let resp = hub.save_settings(headers, normalized).await;
+    if resp.status().is_success() {
+        let _ = state
+            .db
+            .append_audit_log(&admin.user_id, "update_probe_settings", "monitor.db", json!({}), "")
+            .await;
+    }
+    resp
+}
+
+pub async fn probe_themes(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    let hub = match require_embedded_monitor(&state) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    match hub.list_themes() {
+        Ok(themes) => Json(json!({ "themes": themes })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+pub async fn probe_theme_preview(
+    _admin: AdminUser,
+    Path(short): Path<String>,
+    State(state): State<AppState>,
+) -> Response {
+    let hub = match require_embedded_monitor(&state) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    hub.theme_preview(&short).await
+}
+
+pub async fn probe_theme_config(
+    _admin: AdminUser,
+    Path(short): Path<String>,
+    State(state): State<AppState>,
+) -> Response {
+    let hub = match require_embedded_monitor(&state) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    match hub.theme_config(&short) {
+        Ok(cfg) => Json(cfg).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+pub async fn save_probe_theme_config(
+    admin: AdminUser,
+    Path(short): Path<String>,
+    State(state): State<AppState>,
+    Json(values): Json<serde_json::Map<String, Value>>,
+) -> Response {
+    let hub = match require_embedded_monitor(&state) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    let resp = hub.save_theme_config(&short, values).await;
+    if resp.status().is_success() {
+        let _ = state
+            .db
+            .append_audit_log(&admin.user_id, "save_probe_theme_config", &short, json!({}), "")
+            .await;
+    }
+    resp
+}
+
+#[derive(Deserialize)]
+pub struct InstallThemeReq {
+    pub url: String,
+}
+
+pub async fn probe_install_theme(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<InstallThemeReq>,
+) -> Response {
+    let hub = match require_embedded_monitor(&state) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    let resp = hub.install_theme(&req.url).await;
+    if resp.status().is_success() {
+        let _ = state
+            .db
+            .append_audit_log(&admin.user_id, "install_probe_theme", &req.url, json!({}), "")
+            .await;
+    }
+    resp
+}
+
+pub async fn probe_update_theme(
+    admin: AdminUser,
+    Path(short): Path<String>,
+    State(state): State<AppState>,
+) -> Response {
+    let hub = match require_embedded_monitor(&state) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    let resp = hub.update_theme(&short).await;
+    if resp.status().is_success() {
+        let _ = state
+            .db
+            .append_audit_log(&admin.user_id, "update_probe_theme", &short, json!({}), "")
+            .await;
+    }
+    resp
+}
+
+pub async fn probe_delete_theme(
+    admin: AdminUser,
+    Path(short): Path<String>,
+    State(state): State<AppState>,
+) -> Response {
+    let hub = match require_embedded_monitor(&state) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    let resp = hub.delete_theme(&short).await;
+    if resp.status().is_success() {
+        let _ = state
+            .db
+            .append_audit_log(&admin.user_id, "delete_probe_theme", &short, json!({}), "")
+            .await;
+    }
+    resp
+}
+
+pub async fn probe_upload_theme(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    body: axum::body::Bytes,
+) -> Response {
+    let hub = match require_embedded_monitor(&state) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    match hub.upload_theme_archive(body.to_vec()).await {
+        Ok(theme) => {
+            let _ = state
+                .db
+                .append_audit_log(&admin.user_id, "upload_probe_theme", &theme.short, json!({}), "")
+                .await;
+            Json(json!({ "theme": theme })).into_response()
+        }
+        Err(e) => err_json(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
 }

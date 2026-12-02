@@ -523,6 +523,72 @@ fn rewrite_status_text(input: &str, is_html: bool) -> String {
     out
 }
 
+/// Axum middleware wrapping the in-process embedded `monitor-hub` router when mounted under `/status`.
+/// Strips `Accept-Encoding` so compressed upstream assets are rewritten as plain text before
+/// outer `CompressionLayer`, adapts HTML/JS `/assets/` and `/api/` prefixes, injects the SPA
+/// history shim, and rewrites root-relative redirects cleanly under `/status`.
+pub async fn status_rewrite_middleware(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let is_ws = req
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    req.headers_mut().remove(header::ACCEPT_ENCODING);
+
+    let resp = next.run(req).await;
+    if is_ws || resp.status() == StatusCode::SWITCHING_PROTOCOLS {
+        return resp;
+    }
+
+    let (mut parts, body) = resp.into_parts();
+    if let Some(loc) = parts.headers.get(header::LOCATION).and_then(|v| v.to_str().ok()) {
+        if loc.starts_with('/') && !loc.starts_with("/status") {
+            let prefixed = if loc == "/" {
+                "/status".to_string()
+            } else {
+                format!("/status{loc}")
+            };
+            if let Ok(val) = HeaderValue::from_str(&prefixed) {
+                parts.headers.insert(header::LOCATION, val);
+            }
+        }
+    }
+
+    let ct_str = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let is_html = ct_str.contains("text/html");
+    let is_js = ct_str.contains("javascript");
+    if (!is_html && !is_js)
+        || parts.status == StatusCode::NO_CONTENT
+        || parts.status == StatusCode::NOT_MODIFIED
+    {
+        return Response::from_parts(parts, body);
+    }
+
+    let bytes = axum::body::to_bytes(body, 16 * 1024 * 1024)
+        .await
+        .unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    let rewritten = rewrite_status_text(&text, is_html);
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.remove(header::ETAG);
+    Response::from_parts(parts, Body::from(rewritten))
+}
+
+pub fn build_embedded_status_router(
+    hub: std::sync::Arc<monitor_embed::EmbeddedMonitor>,
+) -> axum::Router {
+    hub.router
+        .clone()
+        .layer(axum::middleware::from_fn(status_rewrite_middleware))
+}
+
 /// Proxies `/status` and `/status/*` to the internal `monitor-probe/monitor` server.
 pub async fn proxy_status_page(
     State(state): State<AppState>,
