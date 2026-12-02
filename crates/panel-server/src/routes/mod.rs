@@ -186,6 +186,7 @@ pub fn build_main_router(state: AppState, include_admin: bool) -> Router {
         .route("/rules/{name}", get(public::serve_rule_provider))
         // Status page proxy to monitor-probe
         .route("/status", any(public::proxy_status_page))
+        .route("/status/", any(public::proxy_status_page))
         .route("/status/api/ws", get(public::proxy_status_ws))
         .route("/status/{*rest}", any(public::proxy_status_page))
         // Agent Gateway & Kernel asset distribution

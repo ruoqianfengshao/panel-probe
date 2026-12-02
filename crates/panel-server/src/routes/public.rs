@@ -501,6 +501,28 @@ pub async fn serve_agent_binary(
         .into_response()
 }
 
+const STATUS_HISTORY_SHIM: &str = r#"<script>(function(){var P='/status',H=history,oPush=H.pushState.bind(H),oRep=H.replaceState.bind(H);function toIn(u){if(typeof u!=='string')return u;return u.indexOf(P)===0?(u.slice(P.length)||'/'):u;}function toOut(u){if(typeof u!=='string'||u.charAt(0)!=='/')return u;if(u==='/')return P;return(u===P||u.indexOf(P+'/')===0)?u:P+u;}oRep(H.state,'',toIn(location.pathname)+location.search+location.hash);H.pushState=function(s,t,u){return oPush(s,t,toOut(u));};H.replaceState=function(s,t,u){return oRep(s,t,toOut(u));};window.addEventListener('DOMContentLoaded',function(){oRep(H.state,'',toOut(location.pathname+location.search+location.hash));},{once:true});window.addEventListener('popstate',function(){var p=location.pathname;if(p===P||p.indexOf(P+'/')===0){oRep(H.state,'',toIn(p)+location.search+location.hash);queueMicrotask(function(){oRep(H.state,'',toOut(location.pathname+location.search+location.hash));});}},true);})();</script>"#;
+
+fn rewrite_status_text(input: &str, is_html: bool) -> String {
+    let mut out = input
+        .replace("\"/assets/", "\"/status/assets/")
+        .replace("'/assets/", "'/status/assets/")
+        .replace("`/assets/", "`/status/assets/")
+        .replace("\"/api/", "\"/status/api/")
+        .replace("'/api/", "'/status/api/")
+        .replace("`/api/", "`/status/api/");
+    if is_html {
+        out = out
+            .replace("\"/manifest.json\"", "\"/status/manifest.json\"")
+            .replace("\"/favicon.ico\"", "\"/status/favicon.ico\"");
+        if let Some(idx) = out.find("<head>") {
+            let insert_at = idx + "<head>".len();
+            out.insert_str(insert_at, STATUS_HISTORY_SHIM);
+        }
+    }
+    out
+}
+
 /// Proxies `/status` and `/status/*` to the internal `monitor-probe/monitor` server.
 pub async fn proxy_status_page(
     State(state): State<AppState>,
@@ -520,7 +542,33 @@ pub async fn proxy_status_page(
     let target_path = if stripped.is_empty() { "/" } else { stripped };
     let target_url = format!("{}{}", monitor_url.trim_end_matches('/'), target_path);
 
-    match state.http.get(&target_url).send().await {
+    let req_method = reqwest::Method::from_bytes(req.method().as_str().as_bytes())
+        .unwrap_or(reqwest::Method::GET);
+    let mut up_req = state.http.request(req_method, &target_url);
+    for hdr_name in [
+        header::HOST,
+        header::COOKIE,
+        header::CONTENT_TYPE,
+        header::AUTHORIZATION,
+        header::ORIGIN,
+        header::REFERER,
+        header::HeaderName::from_static("x-forwarded-proto"),
+        header::HeaderName::from_static("x-forwarded-for"),
+    ] {
+        if let Some(val) = req.headers().get(&hdr_name) {
+            if let Ok(s) = val.to_str() {
+                up_req = up_req.header(hdr_name.as_str(), s);
+            }
+        }
+    }
+    let body_bytes = axum::body::to_bytes(req.into_body(), 8 * 1024 * 1024)
+        .await
+        .unwrap_or_default();
+    if !body_bytes.is_empty() {
+        up_req = up_req.body(body_bytes.to_vec());
+    }
+
+    match up_req.send().await {
         Ok(up) => {
             let status = StatusCode::from_u16(up.status().as_u16()).unwrap_or(StatusCode::OK);
             let ct = up
@@ -528,22 +576,33 @@ pub async fn proxy_status_page(
                 .get(header::CONTENT_TYPE)
                 .cloned()
                 .unwrap_or_else(|| HeaderValue::from_static("text/html; charset=utf-8"));
-            let ct_str = ct.to_str().unwrap_or("");
+            let ct_str = ct.to_str().unwrap_or("").to_string();
+            let set_cookies: Vec<HeaderValue> = up
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .cloned()
+                .collect();
+            let cache_ctrl = up.headers().get(header::CACHE_CONTROL).cloned();
             let bytes = up.bytes().await.unwrap_or_default();
 
-            let body = if ct_str.contains("text/html") || ct_str.contains("javascript") {
-                let text = String::from_utf8_lossy(&bytes)
-                    .replace("\"/assets/", "\"/status/assets/")
-                    .replace("'/assets/", "'/status/assets/")
-                    .replace("\"/api/", "\"/status/api/")
-                    .replace("'/api/", "'/status/api/");
-                Body::from(text)
+            let is_html = ct_str.contains("text/html");
+            let is_js = ct_str.contains("javascript");
+            let body = if is_html || is_js {
+                let text = String::from_utf8_lossy(&bytes);
+                Body::from(rewrite_status_text(&text, is_html))
             } else {
                 Body::from(bytes)
             };
             let mut resp = Response::new(body);
             *resp.status_mut() = status;
             resp.headers_mut().insert(header::CONTENT_TYPE, ct);
+            if let Some(cc) = cache_ctrl {
+                resp.headers_mut().insert(header::CACHE_CONTROL, cc);
+            }
+            for sc in set_cookies {
+                resp.headers_mut().append(header::SET_COOKIE, sc);
+            }
             resp
         }
         Err(_) => (StatusCode::BAD_GATEWAY, "status backend unreachable").into_response(),
@@ -553,13 +612,19 @@ pub async fn proxy_status_page(
 /// Proxies `/status/api/ws` WebSocket to internal `monitor-probe/monitor` `/api/ws`.
 pub async fn proxy_status_ws(
     ws: axum::extract::WebSocketUpgrade,
+    headers: HeaderMap,
     State(state): State<AppState>,
 ) -> Response {
     let Some(monitor_url) = state.config.monitor_url.clone() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "monitor-probe not configured").into_response();
     };
+    let cookie_hdr = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
     ws.on_upgrade(move |client_ws| async move {
         use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         use tokio_tungstenite::tungstenite::Message as TungMsg;
         use axum::extract::ws::Message as AxumMsg;
 
@@ -568,7 +633,15 @@ pub async fn proxy_status_ws(
             .replacen("http://", "ws://", 1)
             .replacen("https://", "wss://", 1)
             + "/api/ws";
-        let Ok((up_ws, _)) = tokio_tungstenite::connect_async(&upstream).await else {
+        let Ok(mut req) = upstream.into_client_request() else {
+            return;
+        };
+        if let Some(c) = cookie_hdr {
+            if let Ok(val) = c.parse() {
+                req.headers_mut().insert(header::COOKIE, val);
+            }
+        }
+        let Ok((up_ws, _)) = tokio_tungstenite::connect_async(req).await else {
             return;
         };
         let (mut c_tx, mut c_rx) = client_ws.split();
