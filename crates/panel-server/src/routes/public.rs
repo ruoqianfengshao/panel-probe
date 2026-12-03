@@ -502,17 +502,18 @@ pub async fn serve_agent_binary(
 }
 
 const STATUS_HISTORY_SHIM: &str = r#"<script>(function(){var P='/status',H=history,oPush=H.pushState.bind(H),oRep=H.replaceState.bind(H);function toIn(u){if(typeof u!=='string')return u;return u.indexOf(P)===0?(u.slice(P.length)||'/'):u;}function toOut(u){if(typeof u!=='string'||u.charAt(0)!=='/')return u;if(u==='/')return P;return(u===P||u.indexOf(P+'/')===0)?u:P+u;}oRep(H.state,'',toIn(location.pathname)+location.search+location.hash);H.pushState=function(s,t,u){return oPush(s,t,toOut(u));};H.replaceState=function(s,t,u){return oRep(s,t,toOut(u));};window.addEventListener('DOMContentLoaded',function(){oRep(H.state,'',toOut(location.pathname+location.search+location.hash));},{once:true});window.addEventListener('popstate',function(){var p=location.pathname;if(p===P||p.indexOf(P+'/')===0){oRep(H.state,'',toIn(p)+location.search+location.hash);queueMicrotask(function(){oRep(H.state,'',toOut(location.pathname+location.search+location.hash));});}},true);})();</script>"#;
+const STATUS_RESTORE_MODULE_SHIM: &str = r#"<script type="module">(function(){var P='/status',p=location.pathname;if(p!==P&&p.indexOf(P+'/')!==0){history.replaceState(history.state,'',p+location.search+location.hash);}})();</script>"#;
 
 fn rewrite_status_text(input: &str, is_html: bool, is_js: bool, is_css: bool) -> String {
     let mut out = input
-        .replace("\"/assets/", "\"/status/assets/")
-        .replace("'/assets/", "'/status/assets/")
-        .replace("`/assets/", "`/status/assets/")
-        .replace("}/assets/", "}/status/assets/")
-        .replace("\"/images/", "\"/status/images/")
-        .replace("'/images/", "'/status/images/")
-        .replace("`/images/", "`/status/images/")
-        .replace("}/images/", "}/status/images/")
+        .replace("\"/assets/", "\"/status/r2/assets/")
+        .replace("'/assets/", "'/status/r2/assets/")
+        .replace("`/assets/", "`/status/r2/assets/")
+        .replace("}/assets/", "}/status/r2/assets/")
+        .replace("\"/images/", "\"/status/r2/images/")
+        .replace("'/images/", "'/status/r2/images/")
+        .replace("`/images/", "`/status/r2/images/")
+        .replace("}/images/", "}/status/r2/images/")
         .replace("\"/api/", "\"/status/api/")
         .replace("'/api/", "'/status/api/")
         .replace("`/api/", "`/status/api/")
@@ -523,12 +524,12 @@ fn rewrite_status_text(input: &str, is_html: bool, is_js: bool, is_css: bool) ->
         .replace("'/admin/", "'/status/admin/")
         .replace("`/admin", "`/status/admin");
     if is_js {
-        out = out.replace("\"assets/", "\"status/assets/");
+        out = out.replace("\"assets/", "\"status/r2/assets/");
     }
     if is_css {
         out = out
-            .replace("url(/assets/", "url(/status/assets/")
-            .replace("url(/images/", "url(/status/images/");
+            .replace("url(/assets/", "url(/status/r2/assets/")
+            .replace("url(/images/", "url(/status/r2/images/");
     }
     if is_html {
         out = out
@@ -538,6 +539,9 @@ fn rewrite_status_text(input: &str, is_html: bool, is_js: bool, is_css: bool) ->
             let insert_at = idx + "<head>".len();
             out.insert_str(insert_at, STATUS_HISTORY_SHIM);
         }
+        if let Some(idx) = out.find("</head>") {
+            out.insert_str(idx, STATUS_RESTORE_MODULE_SHIM);
+        }
     }
     out
 }
@@ -545,8 +549,8 @@ fn rewrite_status_text(input: &str, is_html: bool, is_js: bool, is_css: bool) ->
 /// Axum middleware wrapping the in-process embedded `monitor-hub` router when mounted under `/status`.
 /// Strips `Accept-Encoding` so compressed upstream assets are rewritten as plain text before
 /// outer `CompressionLayer`, bridges authenticated Panel-Probe admin sessions into `monitor_session`,
-/// adapts HTML/JS/theme-config `/assets/` and `/api/` prefixes, injects the SPA history shim, and
-/// rewrites root-relative redirects cleanly under `/status`.
+/// adapts HTML/JS/CSS/theme-config `/assets/`, `/images/` and `/api/` prefixes, injects the SPA
+/// history shim, and rewrites root-relative redirects cleanly under `/status`.
 pub async fn status_rewrite_middleware(
     State(state): State<AppState>,
     mut req: axum::extract::Request,
@@ -557,6 +561,14 @@ pub async fn status_rewrite_middleware(
         .get(header::UPGRADE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    if let Some(pq) = req.uri().path_and_query().map(|x| x.as_str().to_string()) {
+        if let Some(stripped) = pq.strip_prefix("/r2") {
+            let next_pq = if stripped.is_empty() { "/" } else { stripped };
+            if let Ok(uri) = next_pq.parse::<axum::http::Uri>() {
+                *req.uri_mut() = uri;
+            }
+        }
+    }
     let req_path = req.uri().path().to_string();
     req.headers_mut().remove(header::ACCEPT_ENCODING);
 
@@ -630,13 +642,16 @@ pub async fn status_rewrite_middleware(
         .unwrap_or_default();
     let text = String::from_utf8_lossy(&bytes);
     let rewritten = if is_theme_cfg_json {
-        text.replace("\"/assets/", "\"/status/assets/")
-            .replace("\"/images/", "\"/status/images/")
+        text.replace("\"/assets/", "\"/status/r2/assets/")
+            .replace("\"/images/", "\"/status/r2/images/")
     } else {
         rewrite_status_text(&text, is_html, is_js, is_css)
     };
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(header::ETAG);
+    parts
+        .headers
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     Response::from_parts(parts, Body::from(rewritten))
 }
 
