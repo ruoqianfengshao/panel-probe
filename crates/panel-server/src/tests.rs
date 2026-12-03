@@ -1395,5 +1395,65 @@ mod tests {
         } else {
             assert_eq!(authed_admin.status(), StatusCode::NOT_FOUND);
         }
+
+        // 6. Embedded hub reports upstream monitor-server version ("1.6.0") rather than workspace "0.1.0",
+        //    and normalizes `1.3.0+node-agent-*` reported versions to `"1.3.0"`.
+        let hub = state.embedded_monitor.as_ref().unwrap();
+        {
+            let mut rel = hub.app.releases.lock().unwrap();
+            rel.read_at = chrono::Utc::now().timestamp();
+            rel.hub = "1.6.0".to_string();
+            rel.agent = "1.3.0".to_string();
+        }
+        let probe_nid: i64 = created_json["node"]["probe_node_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        hub.app
+            .db
+            .save_facts(
+                probe_nid,
+                &serde_json::json!({ "agent_version": "1.3.0+node-agent-0.1.0" }),
+                "1.2.3.4",
+                "1.2.3.4",
+            )
+            .unwrap();
+        monitor_embed::api::invalidate_snapshot(&hub.app);
+
+        let ver_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/status/api/version")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ver_resp.status(), StatusCode::OK);
+        let ver_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(ver_resp.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(ver_json["hub"], "1.6.0");
+
+        let nodes_after = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/status/api/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(nodes_after.status(), StatusCode::OK);
+        let nodes_after_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(nodes_after.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(nodes_after_json["nodes"][0]["agent_version"], "1.3.0");
     }
 }

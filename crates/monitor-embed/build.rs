@@ -4,6 +4,30 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
+fn read_vendor_version(cargo_toml: &Path) -> String {
+    let raw = fs::read_to_string(cargo_toml).expect("read vendor/monitor-server/Cargo.toml");
+    let mut in_package = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_package = trimmed == "[package]";
+            continue;
+        }
+        if in_package {
+            if let Some(rest) = trimmed.strip_prefix("version") {
+                let rest = rest.trim_start();
+                if let Some(rest) = rest.strip_prefix('=') {
+                    let val = rest.trim().trim_matches('"');
+                    if !val.is_empty() {
+                        return val.to_string();
+                    }
+                }
+            }
+        }
+    }
+    panic!("missing [package].version in {}", cargo_toml.display());
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) {
     let _ = fs::remove_dir_all(dst);
     fs::create_dir_all(dst).expect("create dst dir");
@@ -23,12 +47,17 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let vendor_dir = manifest_dir.join("../../vendor/monitor-server");
 
+    println!("cargo:rerun-if-changed={}", vendor_dir.join("Cargo.toml").display());
     println!("cargo:rerun-if-changed={}", vendor_dir.join("web-theme.pin").display());
     println!("cargo:rerun-if-changed={}", vendor_dir.join("scripts/theme.sh").display());
     println!("cargo:rerun-if-changed={}", vendor_dir.join("src/main.rs").display());
     println!("cargo:rerun-if-changed={}", vendor_dir.join("src/api.rs").display());
+    println!("cargo:rerun-if-changed={}", vendor_dir.join("src/db.rs").display());
     println!("cargo:rerun-if-changed={}", vendor_dir.join("web-admin/dist").display());
     println!("cargo:rerun-if-changed={}", vendor_dir.join("install.sh").display());
+
+    let vendor_version = read_vendor_version(&vendor_dir.join("Cargo.toml"));
+    let vendor_version_lit = format!("{vendor_version:?}");
 
     // Fetch pinned upstream theme into vendor/monitor-server/target/theme if missing/stale
     match Command::new("sh")
@@ -115,7 +144,8 @@ fn main() {
         .replace("fn advertised_url(site: &str, listen: SocketAddr) -> String", "pub fn advertised_url(site: &str, listen: SocketAddr) -> String")
         .replace("fn cycle_months(", "pub(crate) fn cycle_months(")
         .replace("fn cycle_name(", "pub(crate) fn cycle_name(")
-        .replace("fn release_url(", "pub(crate) fn release_url(");
+        .replace("fn release_url(", "pub(crate) fn release_url(")
+        .replace("env!(\"CARGO_PKG_VERSION\")", &vendor_version_lit);
 
     // Strip duplicate Shown + macro_rules! refuse since lib.rs defines them before modules
     if let Some(mod_idx) = patched.find("use std::collections::HashMap;") {
@@ -130,8 +160,25 @@ fn main() {
         .replace("//! ", "/// ")
         .replace("struct NodeView<'a> {", "pub struct NodeView<'a> {")
         .replace("fn with_visible_nodes<T>(", "pub fn with_visible_nodes<T>(")
-        .replace("fn invalidate_snapshot(app: &App)", "pub fn invalidate_snapshot(app: &App)");
+        .replace("fn invalidate_snapshot(app: &App)", "pub fn invalidate_snapshot(app: &App)")
+        .replace("env!(\"CARGO_PKG_VERSION\")", &vendor_version_lit);
     fs::write(out.join("upstream_api.rs"), patched_api).expect("write upstream_api.rs");
+
+    // Generate `$OUT_DIR/upstream_db.rs` to normalize `1.3.0+node-agent-*` agent versions to `1.3.0`
+    // so Monitor-Probe's strict semver check recognizes unified node-agent without altering vendor/.
+    let db_src = fs::read_to_string(vendor_dir.join("src/db.rs"))
+        .expect("read vendor/monitor-server/src/db.rs");
+    let patched_db = db_src
+        .replace("//! ", "/// ")
+        .replace(
+            "        let reader = match main_file(&conn) {",
+            "        let _ = conn.execute(\n            \"UPDATE node SET agent_version = substr(agent_version, 1, instr(agent_version, '+') - 1) WHERE agent_version LIKE '%+node-agent-%'\",\n            [],\n        );\n        let reader = match main_file(&conn) {",
+        )
+        .replace(
+            "                s(\"agent_version\"),",
+            "                { let v = s(\"agent_version\"); v.split('+').next().unwrap_or(&v).to_string() },",
+        );
+    fs::write(out.join("upstream_db.rs"), patched_db).expect("write upstream_db.rs");
 }
 
 fn list(dir: &Path, relative: &str, files: &mut Vec<String>) {

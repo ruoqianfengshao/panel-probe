@@ -14,8 +14,9 @@ pub mod api {
 }
 #[path = "../../../vendor/monitor-server/src/auth.rs"]
 pub mod auth;
-#[path = "../../../vendor/monitor-server/src/db.rs"]
-pub mod db;
+pub mod db {
+    include!(concat!(env!("OUT_DIR"), "/upstream_db.rs"));
+}
 #[path = "../../../vendor/monitor-server/src/frontend.rs"]
 pub mod frontend;
 #[path = "../../../vendor/monitor-server/src/notify.rs"]

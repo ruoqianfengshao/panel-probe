@@ -128,7 +128,7 @@ pub async fn run_probe_loop(server: String, probe_token: String, interval_secs: 
 
 fn collect_facts(collector: &mut Collector) -> Facts {
     let mut facts = collector.facts();
-    facts.agent_version = format!("1.3.0+node-agent-{}", env!("CARGO_PKG_VERSION"));
+    facts.agent_version = "1.3.0".to_string();
     facts
 }
 
