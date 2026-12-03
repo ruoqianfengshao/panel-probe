@@ -1390,7 +1390,7 @@ mod tests {
                     .to_vec(),
             )
             .unwrap();
-            assert!(admin_html.contains("/status/admin/assets/"));
+            assert!(admin_html.contains("/status/r2/admin/assets/"));
             assert!(!admin_html.contains("var P='/status'"));
         } else {
             assert_eq!(authed_admin.status(), StatusCode::NOT_FOUND);

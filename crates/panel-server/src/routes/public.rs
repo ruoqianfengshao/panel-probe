@@ -524,6 +524,12 @@ fn rewrite_status_text(
         .replace("'/api/", "'/status/api/")
         .replace("`/api/", "`/status/api/")
         .replace("}/api/", "}/status/api/")
+        .replace("\"/api$", "\"/status/api$")
+        .replace("'/api$", "'/status/api$")
+        .replace("`/api$", "`/status/api$")
+        .replace("\"/admin/assets/", "\"/status/r2/admin/assets/")
+        .replace("'/admin/assets/", "'/status/r2/admin/assets/")
+        .replace("`/admin/assets/", "`/status/r2/admin/assets/")
         .replace("\"/admin\"", "\"/status/admin\"")
         .replace("'/admin'", "'/status/admin'")
         .replace("\"/admin/", "\"/status/admin/")
@@ -533,7 +539,10 @@ fn rewrite_status_text(
         .replace("'/favicon.svg", "'/status/favicon.svg")
         .replace("`/favicon.svg", "`/status/favicon.svg");
     if is_js {
-        out = out.replace("\"assets/", "\"status/r2/assets/");
+        out = out
+            .replace("\"assets/", "\"status/r2/assets/")
+            .replace("href:`/`", "href:`/status`")
+            .replace("href:\"/\"", "href:\"/status\"");
     }
     if is_css {
         out = out
@@ -892,13 +901,14 @@ mod tests {
         let admin_html = r#"<html><head><link rel="icon" href="/admin/favicon.svg" /><script src="/admin/assets/index.js"></script></head><body></body></html>"#;
         let rewritten_admin = rewrite_status_text(admin_html, true, false, false, false);
         assert!(!rewritten_admin.contains("var P='/status'"));
-        assert!(rewritten_admin.contains("\"/status/admin/assets/index.js\""));
+        assert!(rewritten_admin.contains("\"/status/r2/admin/assets/index.js\""));
         assert!(rewritten_admin.contains("\"/status/admin/favicon.svg\""));
 
-        let admin_js = r#"fetch("/api/ping-tasks");icon="/favicon.svg?theme";p="/admin/ping""#;
+        let admin_js = r#"fetch(`/api${e}`);icon="/favicon.svg?theme";p="/admin/ping";jsx("a",{href:`/`})"#;
         let rewritten_js = rewrite_status_text(admin_js, false, true, false, false);
-        assert!(rewritten_js.contains("\"/status/api/ping-tasks\""));
+        assert!(rewritten_js.contains("`/status/api${e}`"));
         assert!(rewritten_js.contains("\"/status/favicon.svg?theme\""));
         assert!(rewritten_js.contains("\"/status/admin/ping\""));
+        assert!(rewritten_js.contains("href:`/status`"));
     }
 }
