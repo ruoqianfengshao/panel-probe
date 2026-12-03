@@ -1353,5 +1353,47 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bridged_nodes.status(), StatusCode::OK);
+
+        // 5. /status/admin requires Panel-Probe session and serves /status/admin/* without status-page history shim
+        let anon_admin = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/status/admin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(anon_admin.status().is_redirection());
+        assert_eq!(anon_admin.headers().get(header::LOCATION).unwrap(), "/");
+
+        let authed_admin = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/status/admin/nodes")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(!authed_admin.status().is_redirection());
+        // `vendor/monitor-server/web-admin/dist` is built in release CI (`build-linux`) and may
+        // be absent in test-only environments (`check-and-test`); validate HTML when present.
+        if authed_admin.status() == StatusCode::OK {
+            let admin_html = String::from_utf8(
+                axum::body::to_bytes(authed_admin.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            assert!(admin_html.contains("/status/admin/assets/"));
+            assert!(!admin_html.contains("var P='/status'"));
+        } else {
+            assert_eq!(authed_admin.status(), StatusCode::NOT_FOUND);
+        }
     }
 }

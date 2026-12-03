@@ -8,6 +8,7 @@ import React, {
 import {
   Activity,
   ArrowUpDown,
+  ExternalLink,
   Info,
   KeyRound,
   Languages,
@@ -53,7 +54,6 @@ import { SettingsAppearancePage } from './pages/SettingsAppearancePage';
 import { SettingsBasicPage } from './pages/SettingsBasicPage';
 import { SettingsConfigPage } from './pages/SettingsConfigPage';
 import { SettingsSecurityPage } from './pages/SettingsSecurityPage';
-import { SettingsStatusPage } from './pages/SettingsStatusPage';
 import { SubscriptionsPage } from './pages/SubscriptionsPage';
 import { UsersPlansPage } from './pages/UsersPlansPage';
 
@@ -70,7 +70,7 @@ export type NavKey =
   | 'settings_basic'
   | 'settings_config'
   | 'settings_appearance'
-  | 'settings_status'
+  | 'probe_admin'
   | 'my_forwards'
   | 'my_subscription';
 
@@ -80,6 +80,7 @@ interface NavGroup {
     key: NavKey;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
+    href?: string;
   }[];
 }
 
@@ -116,7 +117,7 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
     items: [
       { key: 'settings_basic', label: '基本信息', icon: Info },
       { key: 'settings_config', label: '参数配置', icon: SlidersHorizontal },
-      { key: 'settings_status', label: '状态页与主题', icon: Activity },
+      { key: 'probe_admin', label: '探针后台', icon: Activity, href: '/status/admin' },
       { key: 'settings_appearance', label: '主题外观', icon: Palette },
     ],
   },
@@ -439,36 +440,57 @@ function AppShell() {
                   </li>
                 )}
                 {group.items.map((item) => {
-                  const isActive = nav === item.key;
+                  const isActive = !item.href && nav === item.key;
                   const Icon = item.icon;
+                  const itemClass = cn(
+                    'flex h-9 w-full items-center rounded-lg text-left text-sm cursor-pointer transition-[color,background-color,transform] duration-150 active:scale-[0.98]',
+                    collapsed ? 'justify-center' : 'gap-2.5 px-2.5',
+                    isActive
+                      ? cn(
+                          !navPill && 'bg-default-200 dark:bg-default-100',
+                          'font-medium text-foreground'
+                        )
+                      : 'text-default-500 hover:bg-default-200/50 hover:text-foreground dark:hover:bg-default-100/50'
+                  );
                   return (
                     <li key={item.key} className="relative z-10 list-none">
-                      <button
-                        ref={(el) => {
-                          itemRefs.current[item.key] = el;
-                        }}
-                        type="button"
-                        aria-current={isActive ? 'page' : undefined}
-                        onClick={() => setNav(item.key)}
-                        title={collapsed ? t(item.label) : undefined}
-                        className={cn(
-                          'flex h-9 w-full items-center rounded-lg text-left text-sm cursor-pointer transition-[color,background-color,transform] duration-150 active:scale-[0.98]',
-                          collapsed ? 'justify-center' : 'gap-2.5 px-2.5',
-                          isActive
-                            ? cn(
-                                !navPill && 'bg-default-200 dark:bg-default-100',
-                                'font-medium text-foreground'
-                              )
-                            : 'text-default-500 hover:bg-default-200/50 hover:text-foreground dark:hover:bg-default-100/50'
-                        )}
-                      >
-                        <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-                          <Icon className="h-4 w-4" />
-                        </span>
-                        {!collapsed && (
-                          <span className="truncate">{t(item.label)}</span>
-                        )}
-                      </button>
+                      {item.href ? (
+                        <a
+                          href={item.href}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={collapsed ? t(item.label) : undefined}
+                          className={itemClass}
+                        >
+                          <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                            <Icon className="h-4 w-4" />
+                          </span>
+                          {!collapsed && (
+                            <>
+                              <span className="truncate">{t(item.label)}</span>
+                              <ExternalLink className="ml-auto h-3 w-3 shrink-0 opacity-50" />
+                            </>
+                          )}
+                        </a>
+                      ) : (
+                        <button
+                          ref={(el) => {
+                            itemRefs.current[item.key] = el;
+                          }}
+                          type="button"
+                          aria-current={isActive ? 'page' : undefined}
+                          onClick={() => setNav(item.key)}
+                          title={collapsed ? t(item.label) : undefined}
+                          className={itemClass}
+                        >
+                          <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                            <Icon className="h-4 w-4" />
+                          </span>
+                          {!collapsed && (
+                            <span className="truncate">{t(item.label)}</span>
+                          )}
+                        </button>
+                      )}
                     </li>
                   );
                 })}
@@ -640,8 +662,27 @@ function AppShell() {
                     </div>
                     {group.items.map((item) => {
                       const Icon = item.icon;
-                      const active = nav === item.key;
-                      return (
+                      const active = !item.href && nav === item.key;
+                      const itemClass = cn(
+                        'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors',
+                        active
+                          ? 'bg-default-100 font-medium text-foreground'
+                          : 'text-default-500 hover:bg-default-100/50 hover:text-foreground'
+                      );
+                      return item.href ? (
+                        <a
+                          key={item.key}
+                          href={item.href}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={() => setMobileOpen(false)}
+                          className={itemClass}
+                        >
+                          <Icon className="h-4 w-4 shrink-0" />
+                          <span>{t(item.label)}</span>
+                          <ExternalLink className="ml-auto h-3.5 w-3.5 shrink-0 opacity-50" />
+                        </a>
+                      ) : (
                         <button
                           key={item.key}
                           type="button"
@@ -649,12 +690,7 @@ function AppShell() {
                             setNav(item.key);
                             setMobileOpen(false);
                           }}
-                          className={cn(
-                            'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors',
-                            active
-                              ? 'bg-default-100 font-medium text-foreground'
-                              : 'text-default-500 hover:bg-default-100/50 hover:text-foreground'
-                          )}
+                          className={itemClass}
                         >
                           <Icon className="h-4 w-4 shrink-0" />
                           <span>{t(item.label)}</span>
@@ -685,7 +721,6 @@ function AppShell() {
               {nav === 'audit' && <AuditPage />}
               {nav === 'settings_basic' && <SettingsBasicPage />}
               {nav === 'settings_config' && <SettingsConfigPage />}
-              {nav === 'settings_status' && <SettingsStatusPage />}
               {nav === 'settings_appearance' && (
                 <SettingsAppearancePage
                   themeMode={themeMode}

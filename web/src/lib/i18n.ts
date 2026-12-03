@@ -25,6 +25,7 @@ const DICT: Record<string, string> = {
   '系统设置': 'Settings',
   '基本信息': 'General Info',
   '参数配置': 'Configuration',
+  '探针后台': 'Probe Admin',
   '主题外观': 'Appearance',
   '我的服务': 'My Services',
   '我的转发': 'My Forwards',

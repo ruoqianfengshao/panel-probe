@@ -504,7 +504,13 @@ pub async fn serve_agent_binary(
 const STATUS_HISTORY_SHIM: &str = r#"<script>(function(){var P='/status',H=history,oPush=H.pushState.bind(H),oRep=H.replaceState.bind(H);function toIn(u){if(typeof u!=='string')return u;return u.indexOf(P)===0?(u.slice(P.length)||'/'):u;}function toOut(u){if(typeof u!=='string'||u.charAt(0)!=='/')return u;if(u==='/')return P;return(u===P||u.indexOf(P+'/')===0)?u:P+u;}oRep(H.state,'',toIn(location.pathname)+location.search+location.hash);H.pushState=function(s,t,u){return oPush(s,t,toOut(u));};H.replaceState=function(s,t,u){return oRep(s,t,toOut(u));};window.addEventListener('DOMContentLoaded',function(){oRep(H.state,'',toOut(location.pathname+location.search+location.hash));},{once:true});window.addEventListener('popstate',function(){var p=location.pathname;if(p===P||p.indexOf(P+'/')===0){oRep(H.state,'',toIn(p)+location.search+location.hash);queueMicrotask(function(){oRep(H.state,'',toOut(location.pathname+location.search+location.hash));});}},true);})();</script>"#;
 const STATUS_RESTORE_MODULE_SHIM: &str = r#"<script type="module">(function(){var P='/status',p=location.pathname;if(p!==P&&p.indexOf(P+'/')!==0){history.replaceState(history.state,'',p+location.search+location.hash);}})();</script>"#;
 
-fn rewrite_status_text(input: &str, is_html: bool, is_js: bool, is_css: bool) -> String {
+fn rewrite_status_text(
+    input: &str,
+    is_html: bool,
+    is_js: bool,
+    is_css: bool,
+    inject_history_shim: bool,
+) -> String {
     let mut out = input
         .replace("\"/assets/", "\"/status/r2/assets/")
         .replace("'/assets/", "'/status/r2/assets/")
@@ -522,7 +528,10 @@ fn rewrite_status_text(input: &str, is_html: bool, is_js: bool, is_css: bool) ->
         .replace("'/admin'", "'/status/admin'")
         .replace("\"/admin/", "\"/status/admin/")
         .replace("'/admin/", "'/status/admin/")
-        .replace("`/admin", "`/status/admin");
+        .replace("`/admin", "`/status/admin")
+        .replace("\"/favicon.svg", "\"/status/favicon.svg")
+        .replace("'/favicon.svg", "'/status/favicon.svg")
+        .replace("`/favicon.svg", "`/status/favicon.svg");
     if is_js {
         out = out.replace("\"assets/", "\"status/r2/assets/");
     }
@@ -535,12 +544,14 @@ fn rewrite_status_text(input: &str, is_html: bool, is_js: bool, is_css: bool) ->
         out = out
             .replace("\"/manifest.json\"", "\"/status/manifest.json\"")
             .replace("\"/favicon.ico\"", "\"/status/favicon.ico\"");
-        if let Some(idx) = out.find("<head>") {
-            let insert_at = idx + "<head>".len();
-            out.insert_str(insert_at, STATUS_HISTORY_SHIM);
-        }
-        if let Some(idx) = out.find("</head>") {
-            out.insert_str(idx, STATUS_RESTORE_MODULE_SHIM);
+        if inject_history_shim {
+            if let Some(idx) = out.find("<head>") {
+                let insert_at = idx + "<head>".len();
+                out.insert_str(insert_at, STATUS_HISTORY_SHIM);
+            }
+            if let Some(idx) = out.find("</head>") {
+                out.insert_str(idx, STATUS_RESTORE_MODULE_SHIM);
+            }
         }
     }
     out
@@ -570,31 +581,41 @@ pub async fn status_rewrite_middleware(
         }
     }
     let req_path = req.uri().path().to_string();
+    let is_admin_route = req_path == "/admin" || req_path.starts_with("/admin/");
+    let is_admin_asset = req_path.starts_with("/admin/assets/")
+        || req_path == "/admin/favicon.svg"
+        || req_path == "/admin/apple-touch-icon.png";
     req.headers_mut().remove(header::ACCEPT_ENCODING);
 
+    let mut panel_authed = false;
+    if let Some(panel_tok) = crate::auth::extract_cookie(req.headers(), crate::auth::SESSION_COOKIE) {
+        let hash = crate::crypto::sha256_hex(&panel_tok);
+        panel_authed = matches!(state.db.verify_admin_session(&hash).await, Ok(Some(_)));
+    }
+    if is_admin_route && !is_admin_asset && !panel_authed {
+        return axum::response::Redirect::to("/").into_response();
+    }
+
     // Bridge authenticated Panel-Probe admin session (`panel_session`) into embedded monitor-hub
-    // so admins logged into Panel-Probe can view/manage `/status` even when `public_page` is off.
-    if let Some(hub) = &state.embedded_monitor {
-        let has_mon_cookie = crate::auth::extract_cookie(req.headers(), "monitor_session").is_some();
-        if !has_mon_cookie {
-            if let Some(panel_tok) = crate::auth::extract_cookie(req.headers(), crate::auth::SESSION_COOKIE) {
-                let hash = crate::crypto::sha256_hex(&panel_tok);
-                if matches!(state.db.verify_admin_session(&hash).await, Ok(Some(_))) {
-                    if let Ok(mon_tok) = hub.internal_admin_session_token() {
-                        let existing = req
-                            .headers()
-                            .get(header::COOKIE)
-                            .and_then(|v| v.to_str().ok())
-                            .unwrap_or("")
-                            .trim();
-                        let next_cookie = if existing.is_empty() {
-                            format!("monitor_session={mon_tok}")
-                        } else {
-                            format!("{existing}; monitor_session={mon_tok}")
-                        };
-                        if let Ok(val) = HeaderValue::from_str(&next_cookie) {
-                            req.headers_mut().insert(header::COOKIE, val);
-                        }
+    // so admins logged into Panel-Probe can view/manage `/status` & `/status/admin` seamlessly.
+    if panel_authed {
+        if let Some(hub) = &state.embedded_monitor {
+            let has_mon_cookie = crate::auth::extract_cookie(req.headers(), "monitor_session").is_some();
+            if !has_mon_cookie {
+                if let Ok(mon_tok) = hub.internal_admin_session_token() {
+                    let existing = req
+                        .headers()
+                        .get(header::COOKIE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .trim();
+                    let next_cookie = if existing.is_empty() {
+                        format!("monitor_session={mon_tok}")
+                    } else {
+                        format!("{existing}; monitor_session={mon_tok}")
+                    };
+                    if let Ok(val) = HeaderValue::from_str(&next_cookie) {
+                        req.headers_mut().insert(header::COOKIE, val);
                     }
                 }
             }
@@ -645,7 +666,7 @@ pub async fn status_rewrite_middleware(
         text.replace("\"/assets/", "\"/status/r2/assets/")
             .replace("\"/images/", "\"/status/r2/images/")
     } else {
-        rewrite_status_text(&text, is_html, is_js, is_css)
+        rewrite_status_text(&text, is_html, is_js, is_css, !is_admin_route)
     };
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(header::ETAG);
@@ -684,6 +705,7 @@ pub async fn proxy_status_page(
         .strip_prefix("/status")
         .unwrap_or(path_and_q);
     let target_path = if stripped.is_empty() { "/" } else { stripped };
+    let inject_shim = !target_path.starts_with("/admin");
     let target_url = format!("{}{}", monitor_url.trim_end_matches('/'), target_path);
 
     let req_method = reqwest::Method::from_bytes(req.method().as_str().as_bytes())
@@ -735,7 +757,7 @@ pub async fn proxy_status_page(
             let is_css = ct_str.contains("text/css");
             let body = if is_html || is_js || is_css {
                 let text = String::from_utf8_lossy(&bytes);
-                Body::from(rewrite_status_text(&text, is_html, is_js, is_css))
+                Body::from(rewrite_status_text(&text, is_html, is_js, is_css, inject_shim))
             } else {
                 Body::from(bytes)
             };
@@ -853,4 +875,30 @@ pub async fn acme_http01_challenge(
             .into_response();
     }
     (StatusCode::NOT_FOUND, "challenge token not found").into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rewrite_status_text;
+
+    #[test]
+    fn rewrite_status_html_injects_shim_only_for_public_theme() {
+        let public_html = r#"<html><head><script src="/assets/app.js"></script></head><body></body></html>"#;
+        let rewritten_pub = rewrite_status_text(public_html, true, false, false, true);
+        assert!(rewritten_pub.contains("var P='/status'"));
+        assert!(rewritten_pub.contains("STATUS_RESTORE_MODULE_SHIM") || rewritten_pub.contains("p!==P&&p.indexOf"));
+        assert!(rewritten_pub.contains("\"/status/r2/assets/app.js\""));
+
+        let admin_html = r#"<html><head><link rel="icon" href="/admin/favicon.svg" /><script src="/admin/assets/index.js"></script></head><body></body></html>"#;
+        let rewritten_admin = rewrite_status_text(admin_html, true, false, false, false);
+        assert!(!rewritten_admin.contains("var P='/status'"));
+        assert!(rewritten_admin.contains("\"/status/admin/assets/index.js\""));
+        assert!(rewritten_admin.contains("\"/status/admin/favicon.svg\""));
+
+        let admin_js = r#"fetch("/api/ping-tasks");icon="/favicon.svg?theme";p="/admin/ping""#;
+        let rewritten_js = rewrite_status_text(admin_js, false, true, false, false);
+        assert!(rewritten_js.contains("\"/status/api/ping-tasks\""));
+        assert!(rewritten_js.contains("\"/status/favicon.svg?theme\""));
+        assert!(rewritten_js.contains("\"/status/admin/ping\""));
+    }
 }
