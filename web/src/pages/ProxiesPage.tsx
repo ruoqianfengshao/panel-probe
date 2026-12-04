@@ -33,6 +33,58 @@ import {
   PageToolbar,
 } from '../components/page-kit';
 
+function defaultOutboundSettings(kind: string) {
+  if (kind === 'http') {
+    return JSON.stringify(
+      {
+        server: '',
+        port: 8080,
+        username: '',
+        password: '',
+      },
+      null,
+      2
+    );
+  }
+  if (kind === 'https') {
+    return JSON.stringify(
+      {
+        server: '',
+        port: 443,
+        username: '',
+        password: '',
+        sni: '',
+        skip_cert_verify: false,
+        pinned_peer_cert_sha256: '',
+      },
+      null,
+      2
+    );
+  }
+  if (kind === 'socks') {
+    return JSON.stringify(
+      {
+        server: '',
+        port: 1080,
+        username: '',
+        password: '',
+      },
+      null,
+      2
+    );
+  }
+  return JSON.stringify(
+    {
+      endpoint: 'engage.cloudflareclient.com',
+      port: 2408,
+      private_key: '',
+      local_address: ['172.16.0.2/32'],
+    },
+    null,
+    2
+  );
+}
+
 export function ProxiesPage() {
   const [tab, setTab] = useState<'inbounds' | 'outbounds' | 'certs'>('inbounds');
   const [search, setSearch] = useState('');
@@ -88,8 +140,7 @@ export function ProxiesPage() {
     node_id: '',
     tag: 'warp-out',
     outbound_type: 'warp',
-    settings:
-      '{\n  "endpoint": "engage.cloudflareclient.com",\n  "port": 2408,\n  "private_key": "",\n  "local_address": ["172.16.0.2/32"]\n}',
+    settings: defaultOutboundSettings('warp'),
     routing_rules:
       '[\n  {\n    "domain_suffix": ["openai.com", "chatgpt.com", "netflix.com"]\n  }\n]',
   });
@@ -498,7 +549,7 @@ export function ProxiesPage() {
           <EmptyHint
             icon={<Globe className="h-4 w-4" />}
             title="暂无出站 / WARP 分流规则"
-            description="支持为指定节点配置 Cloudflare WARP 或前置 SOCKS5 出站并按域名分流"
+            description="支持为指定节点配置 Cloudflare WARP、前置 SOCKS5、HTTP 或 HTTPS 出站并按域名分流"
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
@@ -1119,12 +1170,19 @@ export function ProxiesPage() {
           <Select
             label="出站类型"
             value={obForm.outbound_type}
-            onChange={(e) =>
-              setObForm({ ...obForm, outbound_type: e.target.value })
-            }
+            onChange={(e) => {
+              const nextType = e.target.value;
+              setObForm({
+                ...obForm,
+                outbound_type: nextType,
+                settings: defaultOutboundSettings(nextType),
+              });
+            }}
           >
             <option value="warp">Cloudflare WARP</option>
             <option value="socks">前置 SOCKS5</option>
+            <option value="http">前置 HTTP</option>
+            <option value="https">前置 HTTPS</option>
           </Select>
         </div>
         <Textarea

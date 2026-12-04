@@ -337,6 +337,50 @@ pub fn compile_singbox_config(
                     "password": s.get("password").and_then(|v| v.as_str()).unwrap_or("")
                 }));
             }
+            "http" | "https" => {
+                let default_port: u64 = if ob.outbound_type == "https" {
+                    443
+                } else {
+                    8080
+                };
+                let mut out = json!({
+                    "type": "http",
+                    "tag": ob.tag,
+                    "server": s.get("server").and_then(|v| v.as_str()).unwrap_or("127.0.0.1"),
+                    "server_port": s.get("port").and_then(|v| v.as_u64()).unwrap_or(default_port)
+                });
+
+                if let Some(username) = s
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    out["username"] = Value::String(username.to_string());
+                    out["password"] = Value::String(
+                        s.get("password")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    );
+                }
+
+                if ob.outbound_type == "https" {
+                    let mut tls = json!({ "enabled": true });
+                    if let Some(sni) = s
+                        .get("sni")
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.is_empty())
+                    {
+                        tls["server_name"] = Value::String(sni.to_string());
+                    }
+                    if let Some(insecure) = s.get("skip_cert_verify").and_then(|v| v.as_bool()) {
+                        tls["insecure"] = Value::Bool(insecure);
+                    }
+                    out["tls"] = tls;
+                }
+
+                sb_outbounds.push(out);
+            }
             _ => {}
         }
 

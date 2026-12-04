@@ -224,16 +224,77 @@ pub fn compile_xray_config(
                 }));
             }
             "socks" => {
+                let mut server = json!({
+                    "address": s.get("server").and_then(|v| v.as_str()).unwrap_or("127.0.0.1"),
+                    "port": s.get("port").and_then(|v| v.as_u64()).unwrap_or(1080)
+                });
+                if let Some(username) = s
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    server["users"] = json!([{
+                        "user": username,
+                        "pass": s.get("password").and_then(|v| v.as_str()).unwrap_or("")
+                    }]);
+                }
                 xray_outbounds.push(json!({
                     "tag": ob.tag,
                     "protocol": "socks",
-                    "settings": {
-                        "servers": [{
-                            "address": s.get("server").and_then(|v| v.as_str()).unwrap_or("127.0.0.1"),
-                            "port": s.get("port").and_then(|v| v.as_u64()).unwrap_or(1080)
-                        }]
-                    }
+                    "settings": { "servers": [server] }
                 }));
+            }
+            "http" | "https" => {
+                let default_port: u64 = if ob.outbound_type == "https" {
+                    443
+                } else {
+                    8080
+                };
+                let mut server = json!({
+                    "address": s.get("server").and_then(|v| v.as_str()).unwrap_or("127.0.0.1"),
+                    "port": s.get("port").and_then(|v| v.as_u64()).unwrap_or(default_port)
+                });
+                if let Some(username) = s
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    server["users"] = json!([{
+                        "user": username,
+                        "pass": s.get("password").and_then(|v| v.as_str()).unwrap_or("")
+                    }]);
+                }
+
+                let mut out = json!({
+                    "tag": ob.tag,
+                    "protocol": "http",
+                    "settings": { "servers": [server] }
+                });
+
+                if ob.outbound_type == "https" {
+                    let mut tls = json!({});
+                    if let Some(sni) = s
+                        .get("sni")
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.is_empty())
+                    {
+                        tls["serverName"] = Value::String(sni.to_string());
+                    }
+                    if let Some(pin) = s
+                        .get("pinned_peer_cert_sha256")
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.is_empty())
+                    {
+                        tls["pinnedPeerCertSha256"] = Value::String(pin.to_string());
+                    }
+                    out["streamSettings"] = json!({
+                        "network": "tcp",
+                        "security": "tls",
+                        "tlsSettings": tls
+                    });
+                }
+
+                xray_outbounds.push(out);
             }
             _ => {}
         }

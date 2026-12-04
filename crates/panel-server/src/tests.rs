@@ -1456,4 +1456,113 @@ mod tests {
         .unwrap();
         assert_eq!(nodes_after_json["nodes"][0]["agent_version"], "1.3.0");
     }
+
+    #[test]
+    fn http_https_and_authenticated_socks_outbound_compile() {
+        fn outbound(tag: &str, kind: &str, port: u64) -> crate::db::models::NodeOutboundRow {
+            crate::db::models::NodeOutboundRow {
+                id: format!("ob-{tag}"),
+                node_id: "node-1".into(),
+                tag: tag.into(),
+                outbound_type: kind.into(),
+                settings: serde_json::json!({
+                    "server": "proxy.example.com",
+                    "port": port,
+                    "username": "user",
+                    "password": "pass",
+                    "sni": "proxy.example.com",
+                    "skip_cert_verify": true,
+                    "pinned_peer_cert_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                }),
+                routing_rules: serde_json::json!([]),
+                enabled: true,
+                created_at: 0,
+            }
+        }
+
+        let http = outbound("home-http", "http", 8080);
+        let https = outbound("home-https", "https", 443);
+        let socks = outbound("home-socks", "socks", 1080);
+        let outbounds = [&http, &https, &socks];
+
+        let sb = crate::compiler::singbox::compile_singbox_config(
+            &[],
+            &outbounds,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            &std::collections::BTreeMap::new(),
+            10085,
+        );
+        let sb_http = sb["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "home-http")
+            .unwrap();
+        assert_eq!(sb_http["type"], "http");
+        assert_eq!(sb_http["server"], "proxy.example.com");
+        assert_eq!(sb_http["username"], "user");
+        assert_eq!(sb_http["password"], "pass");
+        assert!(sb_http.get("tls").is_none());
+
+        let sb_https = sb["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "home-https")
+            .unwrap();
+        assert_eq!(sb_https["type"], "http");
+        assert_eq!(sb_https["tls"]["enabled"], true);
+        assert_eq!(sb_https["tls"]["server_name"], "proxy.example.com");
+        assert_eq!(sb_https["tls"]["insecure"], true);
+
+        let xray = crate::compiler::xray::compile_xray_config(
+            &[],
+            &outbounds,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            10086,
+        );
+        let xray_http = xray["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "home-http")
+            .unwrap();
+        assert_eq!(xray_http["protocol"], "http");
+        assert_eq!(
+            xray_http["settings"]["servers"][0]["address"],
+            "proxy.example.com"
+        );
+        assert_eq!(xray_http["settings"]["servers"][0]["users"][0]["user"], "user");
+        assert_eq!(xray_http["settings"]["servers"][0]["users"][0]["pass"], "pass");
+        assert!(xray_http.get("streamSettings").is_none());
+
+        let xray_https = xray["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "home-https")
+            .unwrap();
+        assert_eq!(xray_https["protocol"], "http");
+        assert_eq!(xray_https["streamSettings"]["security"], "tls");
+        assert_eq!(
+            xray_https["streamSettings"]["tlsSettings"]["serverName"],
+            "proxy.example.com"
+        );
+        assert_eq!(
+            xray_https["streamSettings"]["tlsSettings"]["pinnedPeerCertSha256"],
+            "0000000000000000000000000000000000000000000000000000000000000000"
+        );
+
+        let xray_socks = xray["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "home-socks")
+            .unwrap();
+        assert_eq!(xray_socks["protocol"], "socks");
+        assert_eq!(xray_socks["settings"]["servers"][0]["users"][0]["user"], "user");
+        assert_eq!(xray_socks["settings"]["servers"][0]["users"][0]["pass"], "pass");
+    }
 }
