@@ -8,6 +8,7 @@ mod crypto;
 mod db;
 mod notify;
 mod prober;
+mod regions;
 mod routes;
 mod ssrf;
 mod subscription;

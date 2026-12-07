@@ -378,17 +378,6 @@ pub async fn fetch_monitor_nodes(
     Ok(arr)
 }
 
-fn country_to_flag(code: &str) -> String {
-    let upper = code.trim().to_ascii_uppercase();
-    if upper.len() != 2 || !upper.bytes().all(|b| b.is_ascii_uppercase()) {
-        return String::new();
-    }
-    upper
-        .bytes()
-        .filter_map(|b| char::from_u32(0x1F1E6 + u32::from(b - b'A')))
-        .collect()
-}
-
 fn parse_probe_expires_at(raw: Option<&str>) -> Option<i64> {
     let s = raw?.trim();
     if s.is_empty() {
@@ -544,8 +533,10 @@ pub async fn sync_nodes_from_probe(
         } else {
             raw_name.to_string()
         };
-        let region_code = pn["country"].as_str().unwrap_or("").trim().to_ascii_uppercase();
-        let flag = country_to_flag(&region_code);
+        let region_code = crate::regions::normalize_region_code(
+            pn["country"].as_str().unwrap_or(""),
+        );
+        let flag = crate::regions::flag_emoji(&region_code);
         let extracted_host = extract_probe_host(pn);
         let group = pn["group"].as_str().unwrap_or("").trim();
         let billing_cycle = match pn["billing_cycle"].as_str().unwrap_or("monthly") {

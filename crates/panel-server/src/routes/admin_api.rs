@@ -390,6 +390,17 @@ pub struct CreateNodeReq {
 fn default_billing() -> String { "monthly".into() }
 fn default_currency() -> String { "USD".into() }
 
+fn node_region_fields(req: &CreateNodeReq) -> (String, String) {
+    let region_code = crate::regions::normalize_region_code(&req.region_code);
+    let derived_flag = crate::regions::flag_emoji(&region_code);
+    let flag_emoji = if derived_flag.is_empty() {
+        req.flag_emoji.trim().to_string()
+    } else {
+        derived_flag
+    };
+    (region_code, flag_emoji)
+}
+
 pub async fn create_node(
     admin: AdminUser,
     State(state): State<AppState>,
@@ -412,14 +423,15 @@ pub async fn create_node(
             probe_token = Some(ptok);
         }
     }
+    let (region_code, flag_emoji) = node_region_fields(&req);
 
     match state
         .db
         .create_node(
             id.clone(),
             req.name,
-            req.region_code,
-            req.flag_emoji,
+            region_code,
+            flag_emoji,
             req.public_host,
             token_hash,
             probe_node_id,
@@ -524,13 +536,14 @@ pub async fn update_node(
     State(state): State<AppState>,
     Json(req): Json<CreateNodeReq>,
 ) -> Response {
+    let (region_code, flag_emoji) = node_region_fields(&req);
     match state
         .db
         .update_node(
             &id,
             &req.name,
-            &req.region_code,
-            &req.flag_emoji,
+            &region_code,
+            &flag_emoji,
             &req.public_host,
             req.probe_node_id,
             req.tags,

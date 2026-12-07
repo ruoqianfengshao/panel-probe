@@ -17,11 +17,13 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { copyText, formatBytes, formatTime } from '../lib/format';
+import { regionFlag, regionName } from '../lib/regions';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
 import { Drawer, Modal } from '../components/ui/dialog';
 import { Input, Select } from '../components/ui/input';
+import { RegionSelect } from '../components/region-select';
 import { toast } from '../components/ui/toast';
 import {
   EmptyHint,
@@ -110,7 +112,7 @@ export function NodesPage() {
   const [form, setForm] = useState({
     name: '',
     region_code: 'HK',
-    flag_emoji: '🇭🇰',
+    flag_emoji: regionFlag('HK'),
     public_host: '',
     probe_token: '',
     tags: 'direct',
@@ -338,6 +340,7 @@ export function NodesPage() {
         n.name?.toLowerCase().includes(q) ||
         n.public_host?.toLowerCase().includes(q) ||
         n.region_code?.toLowerCase().includes(q) ||
+        regionName(n.region_code).toLowerCase().includes(q) ||
         (n.tags || []).some((t: string) => t.toLowerCase().includes(q))
       );
     });
@@ -515,7 +518,11 @@ export function NodesPage() {
                       size="xs"
                       variant="ghost"
                       onClick={() =>
-                        setEditNode({ ...n, tagsStr: (n.tags || []).join(', ') })
+                        setEditNode({
+                          ...n,
+                          flag_emoji: regionFlag(n.region_code) || n.flag_emoji,
+                          tagsStr: (n.tags || []).join(', '),
+                        })
                       }
                       title="编辑"
                     >
@@ -704,7 +711,11 @@ export function NodesPage() {
                       size="xs"
                       variant="ghost"
                       onClick={() =>
-                        setEditNode({ ...n, tagsStr: (n.tags || []).join(', ') })
+                        setEditNode({
+                          ...n,
+                          flag_emoji: regionFlag(n.region_code) || n.flag_emoji,
+                          tagsStr: (n.tags || []).join(', '),
+                        })
                       }
                       title="编辑节点"
                     >
@@ -772,16 +783,13 @@ export function NodesPage() {
             required
           />
         </div>
-        <div className="grid grid-cols-3 gap-3">
-          <Input
-            label="地区代码"
+        <div className="grid grid-cols-2 gap-3">
+          <RegionSelect
             value={form.region_code}
-            onChange={(e) => setForm({ ...form, region_code: e.target.value })}
-          />
-          <Input
-            label="旗帜 Emoji"
-            value={form.flag_emoji}
-            onChange={(e) => setForm({ ...form, flag_emoji: e.target.value })}
+            onChange={(region_code, flag_emoji) =>
+              setForm({ ...form, region_code, flag_emoji })
+            }
+            required
           />
           <Input
             label="月费用 (分)"
@@ -845,20 +853,13 @@ export function NodesPage() {
                 required
               />
             </div>
-            <div className="grid grid-cols-3 gap-3">
-              <Input
-                label="地区代码"
+            <div className="grid grid-cols-2 gap-3">
+              <RegionSelect
                 value={editNode.region_code}
-                onChange={(e) =>
-                  setEditNode({ ...editNode, region_code: e.target.value })
+                onChange={(region_code, flag_emoji) =>
+                  setEditNode({ ...editNode, region_code, flag_emoji })
                 }
-              />
-              <Input
-                label="旗帜 Emoji"
-                value={editNode.flag_emoji}
-                onChange={(e) =>
-                  setEditNode({ ...editNode, flag_emoji: e.target.value })
-                }
+                required
               />
               <Input
                 label="月费用 (分)"
