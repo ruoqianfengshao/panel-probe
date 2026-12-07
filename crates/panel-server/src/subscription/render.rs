@@ -329,6 +329,63 @@ fn node_to_mihomo_yaml(n: &ProxyNode) -> Option<serde_yaml::Value> {
             m.insert("psk".into(), n.password.clone().into());
             m.insert("version".into(), 4.into());
         }
+        "http" | "https" => {
+            m.insert("type".into(), "http".into());
+            if !n.username.is_empty() {
+                m.insert("username".into(), n.username.clone().into());
+            }
+            if !n.password.is_empty() {
+                m.insert("password".into(), n.password.clone().into());
+            }
+            if n.protocol == "https" || n.tls {
+                m.insert("tls".into(), true.into());
+                if !n.sni.is_empty() {
+                    m.insert("sni".into(), n.sni.clone().into());
+                }
+                if n.skip_cert_verify {
+                    m.insert("skip-cert-verify".into(), true.into());
+                }
+            }
+        }
+        "socks" | "socks5" => {
+            m.insert("type".into(), "socks5".into());
+            if !n.username.is_empty() {
+                m.insert("username".into(), n.username.clone().into());
+            }
+            if !n.password.is_empty() {
+                m.insert("password".into(), n.password.clone().into());
+            }
+            if n.tls {
+                m.insert("tls".into(), true.into());
+                if !n.sni.is_empty() {
+                    m.insert("sni".into(), n.sni.clone().into());
+                }
+                if n.skip_cert_verify {
+                    m.insert("skip-cert-verify".into(), true.into());
+                }
+            }
+        }
+        "wireguard" => {
+            m.insert("type".into(), "wireguard".into());
+            if let Some(ip) = n.extra.get("ip").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                m.insert("ip".into(), ip.split('/').next().unwrap_or(ip).into());
+            }
+            if let Some(ipv6) = n.extra.get("ipv6").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                m.insert("ipv6".into(), ipv6.split('/').next().unwrap_or(ipv6).into());
+            }
+            if let Some(pk) = n.extra.get("private_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                m.insert("private-key".into(), pk.into());
+            }
+            if let Some(pubk) = n.extra.get("peer_public_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                m.insert("public-key".into(), pubk.into());
+            }
+            if let Some(psk) = n.extra.get("preshared_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                m.insert("preshared-key".into(), psk.into());
+            }
+            if let Some(mtu) = n.extra.get("mtu").and_then(|v| v.as_u64()) {
+                m.insert("mtu".into(), mtu.into());
+            }
+        }
         _ => return None,
     }
 
@@ -525,6 +582,68 @@ fn node_to_singbox_outbound(n: &ProxyNode) -> Option<Value> {
             }
             base
         }
+        "http" | "https" => {
+            let mut base = json!({
+                "type": "http",
+                "tag": n.name,
+                "server": n.server,
+                "server_port": n.port
+            });
+            if !n.username.is_empty() {
+                base["username"] = Value::String(n.username.clone());
+                base["password"] = Value::String(n.password.clone());
+            }
+            if n.protocol == "https" || n.tls {
+                let mut tls = json!({ "enabled": true, "insecure": n.skip_cert_verify });
+                if !n.sni.is_empty() {
+                    tls["server_name"] = Value::String(n.sni.clone());
+                }
+                base["tls"] = tls;
+            }
+            base
+        }
+        "socks" | "socks5" => {
+            let mut base = json!({
+                "type": "socks",
+                "tag": n.name,
+                "server": n.server,
+                "server_port": n.port,
+                "version": "5"
+            });
+            if !n.username.is_empty() {
+                base["username"] = Value::String(n.username.clone());
+                base["password"] = Value::String(n.password.clone());
+            }
+            base
+        }
+        "wireguard" => {
+            let mut local_addr = Vec::new();
+            if let Some(ip) = n.extra.get("ip").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                local_addr.push(if ip.contains('/') { ip.to_string() } else { format!("{ip}/32") });
+            }
+            if let Some(ipv6) = n.extra.get("ipv6").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                local_addr.push(if ipv6.contains('/') { ipv6.to_string() } else { format!("{ipv6}/128") });
+            }
+            if local_addr.is_empty() {
+                local_addr.push("172.16.0.2/32".into());
+            }
+            let mut base = json!({
+                "type": "wireguard",
+                "tag": n.name,
+                "server": n.server,
+                "server_port": n.port,
+                "local_address": local_addr,
+                "private_key": n.extra.get("private_key").and_then(|v| v.as_str()).unwrap_or(""),
+                "peer_public_key": n.extra.get("peer_public_key").and_then(|v| v.as_str()).unwrap_or("")
+            });
+            if let Some(psk) = n.extra.get("preshared_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                base["pre_shared_key"] = Value::String(psk.to_string());
+            }
+            if let Some(mtu) = n.extra.get("mtu").and_then(|v| v.as_u64()) {
+                base["mtu"] = json!(mtu);
+            }
+            base
+        }
         _ => return None,
     };
     if let Some(dp) = &n.dialer_proxy {
@@ -554,6 +673,40 @@ fn render_surge_ini(nodes: &[ProxyNode], groups: &[ProxyGroupSpec]) -> String {
                 "{} = snell, {}, {}, psk={}, version=4",
                 n.name, n.server, n.port, n.password
             ),
+            "http" => {
+                if n.username.is_empty() && n.password.is_empty() {
+                    format!("{} = http, {}, {}", n.name, n.server, n.port)
+                } else {
+                    format!(
+                        "{} = http, {}, {}, {}, {}",
+                        n.name, n.server, n.port, n.username, n.password
+                    )
+                }
+            }
+            "https" => {
+                if n.username.is_empty() && n.password.is_empty() {
+                    format!(
+                        "{} = https, {}, {}, sni={}, skip-cert-verify={}",
+                        n.name, n.server, n.port, n.sni, n.skip_cert_verify
+                    )
+                } else {
+                    format!(
+                        "{} = https, {}, {}, {}, {}, sni={}, skip-cert-verify={}",
+                        n.name, n.server, n.port, n.username, n.password, n.sni, n.skip_cert_verify
+                    )
+                }
+            }
+            "socks" | "socks5" => {
+                let kind = if n.tls { "socks5-tls" } else { "socks5" };
+                if n.username.is_empty() && n.password.is_empty() {
+                    format!("{} = {}, {}, {}", n.name, kind, n.server, n.port)
+                } else {
+                    format!(
+                        "{} = {}, {}, {}, {}, {}",
+                        n.name, kind, n.server, n.port, n.username, n.password
+                    )
+                }
+            }
             _ => continue,
         };
         names.push(n.name.clone());
@@ -608,6 +761,18 @@ fn render_loon_conf(nodes: &[ProxyNode], groups: &[ProxyGroupSpec]) -> String {
                 "{} = vmess, {}, {}, chacha20-poly1305, \"{}\", over-tls={}, sni={}",
                 n.name, n.server, n.port, n.uuid, n.tls, n.sni
             ),
+            "http" => format!(
+                "{} = http, {}, {}, {}, {}",
+                n.name, n.server, n.port, n.username, n.password
+            ),
+            "https" => format!(
+                "{} = https, {}, {}, {}, {}, sni={}, skip-cert-verify={}",
+                n.name, n.server, n.port, n.username, n.password, n.sni, n.skip_cert_verify
+            ),
+            "socks" | "socks5" => format!(
+                "{} = socks5, {}, {}, {}, {}, over-tls={}, sni={}, skip-cert-verify={}",
+                n.name, n.server, n.port, n.username, n.password, n.tls, n.sni, n.skip_cert_verify
+            ),
             _ => continue,
         };
         names.push(n.name.clone());
@@ -660,6 +825,28 @@ fn render_quanx_conf(nodes: &[ProxyNode]) -> String {
                 n.uuid,
                 if n.tls { "wss" } else { "ws" },
                 n.sni,
+                n.name
+            ),
+            "http" | "https" => format!(
+                "http={}:{}, username={}, password={}, over-tls={}, tls-host={}, tls-verification={}, fast-open=false, udp-relay=false, tag={}",
+                n.server,
+                n.port,
+                n.username,
+                n.password,
+                n.protocol == "https" || n.tls,
+                n.sni,
+                !n.skip_cert_verify,
+                n.name
+            ),
+            "socks" | "socks5" => format!(
+                "socks5={}:{}, username={}, password={}, over-tls={}, tls-host={}, tls-verification={}, fast-open=false, udp-relay=true, tag={}",
+                n.server,
+                n.port,
+                n.username,
+                n.password,
+                n.tls,
+                n.sni,
+                !n.skip_cert_verify,
                 n.name
             ),
             _ => continue,
@@ -742,6 +929,80 @@ pub fn node_to_share_uri(n: &ProxyNode) -> Option<String> {
         "ss" | "ss2022" | "shadowsocks" => {
             let cred = B64.encode(format!("{}:{}", n.method, n.password));
             Some(format!("ss://{}@{}:{}#{}", cred, n.server, n.port, enc_name))
+        }
+        "http" | "https" => {
+            let scheme = if n.protocol == "https" || n.tls { "https" } else { "http" };
+            let auth = if n.username.is_empty() && n.password.is_empty() {
+                String::new()
+            } else {
+                format!("{}:{}@", url_encode(&n.username), url_encode(&n.password))
+            };
+            let mut params = Vec::new();
+            if !n.sni.is_empty() {
+                params.push(format!("sni={}", url_encode(&n.sni)));
+            }
+            if n.skip_cert_verify {
+                params.push("insecure=1".into());
+            }
+            let qs = if params.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", params.join("&"))
+            };
+            Some(format!("{scheme}://{auth}{}:{}{qs}#{enc_name}", n.server, n.port))
+        }
+        "socks" | "socks5" => {
+            let auth = if n.username.is_empty() && n.password.is_empty() {
+                String::new()
+            } else {
+                format!("{}:{}@", url_encode(&n.username), url_encode(&n.password))
+            };
+            let mut params = Vec::new();
+            if n.tls {
+                params.push("tls=1".into());
+            }
+            if !n.sni.is_empty() {
+                params.push(format!("sni={}", url_encode(&n.sni)));
+            }
+            if n.skip_cert_verify {
+                params.push("insecure=1".into());
+            }
+            let qs = if params.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", params.join("&"))
+            };
+            Some(format!("socks5://{auth}{}:{}{qs}#{enc_name}", n.server, n.port))
+        }
+        "wireguard" => {
+            let priv_key = n.extra.get("private_key").and_then(|v| v.as_str()).unwrap_or("");
+            let pub_key = n.extra.get("peer_public_key").and_then(|v| v.as_str()).unwrap_or("");
+            let mut params = Vec::new();
+            if !pub_key.is_empty() {
+                params.push(format!("publickey={}", url_encode(pub_key)));
+            }
+            let mut addrs = Vec::new();
+            if let Some(ip) = n.extra.get("ip").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                addrs.push(ip.to_string());
+            }
+            if let Some(ipv6) = n.extra.get("ipv6").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                addrs.push(ipv6.to_string());
+            }
+            if !addrs.is_empty() {
+                params.push(format!("address={}", url_encode(&addrs.join(","))));
+            }
+            if let Some(psk) = n.extra.get("preshared_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                params.push(format!("presharedkey={}", url_encode(psk)));
+            }
+            if let Some(mtu) = n.extra.get("mtu").and_then(|v| v.as_u64()) {
+                params.push(format!("mtu={mtu}"));
+            }
+            let qs = if params.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", params.join("&"))
+            };
+            Some(format!("wg://{}@{}:{}{qs}#{enc_name}", url_encode(priv_key), n.server, n.port))
         }
         _ => None,
     }

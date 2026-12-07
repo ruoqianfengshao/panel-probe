@@ -73,6 +73,21 @@ function defaultOutboundSettings(kind: string) {
       2
     );
   }
+  if (kind === 'wireguard') {
+    return JSON.stringify(
+      {
+        server: '',
+        port: 51820,
+        private_key: '',
+        peer_public_key: '',
+        preshared_key: '',
+        local_address: ['10.0.0.2/32'],
+        mtu: 1280,
+      },
+      null,
+      2
+    );
+  }
   return JSON.stringify(
     {
       endpoint: 'engage.cloudflareclient.com',
@@ -131,12 +146,14 @@ export function ProxiesPage() {
   });
 
   const [showOutbound, setShowOutbound] = useState(false);
+  const [obImportText, setObImportText] = useState('');
   const [obRuleJsonMode, setObRuleJsonMode] = useState(false);
   const [ruleDraft, setRuleDraft] = useState({
     field: 'domain_suffix' as 'domain_suffix' | 'geosite' | 'geoip' | 'ip_cidr',
     value: '',
   });
   const [obForm, setObForm] = useState({
+    id: '',
     node_id: '',
     tag: 'warp-out',
     outbound_type: 'warp',
@@ -144,6 +161,143 @@ export function ProxiesPage() {
     routing_rules:
       '[\n  {\n    "domain_suffix": ["openai.com", "chatgpt.com", "netflix.com"]\n  }\n]',
   });
+
+  function importOutboundFromText(rawText: string) {
+    const raw = rawText.trim();
+    if (!raw) return;
+
+    if (raw.includes('[Interface]') && raw.includes('[Peer]')) {
+      let section = '';
+      let privateKey = '';
+      let peerPublicKey = '';
+      let presharedKey = '';
+      let endpoint = '';
+      let mtu: number | undefined;
+      let localAddress: string[] = [];
+
+      for (const line of raw.split(/\r?\n/)) {
+        const clean = line.split('#')[0].trim();
+        if (!clean) continue;
+        if (/^\[Interface\]$/i.test(clean)) {
+          section = 'interface';
+          continue;
+        }
+        if (/^\[Peer\]$/i.test(clean)) {
+          section = 'peer';
+          continue;
+        }
+        const eqIdx = clean.indexOf('=');
+        if (eqIdx === -1) continue;
+        const k = clean.slice(0, eqIdx).trim().toLowerCase();
+        const v = clean.slice(eqIdx + 1).trim();
+        if (section === 'interface' && k === 'privatekey') privateKey = v;
+        if (section === 'interface' && k === 'address') {
+          localAddress = v
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean);
+        }
+        if (section === 'interface' && k === 'mtu') {
+          const n = Number(v);
+          if (Number.isFinite(n) && n > 0) mtu = n;
+        }
+        if (section === 'peer' && k === 'publickey') peerPublicKey = v;
+        if (section === 'peer' && k === 'presharedkey') presharedKey = v;
+        if (section === 'peer' && k === 'endpoint') endpoint = v;
+      }
+
+      if (!privateKey || !peerPublicKey || !endpoint) {
+        toast.error('WireGuard 配置缺少 PrivateKey / PublicKey / Endpoint');
+        return;
+      }
+      let server = endpoint;
+      let port = 51820;
+      const ipv6Match = endpoint.match(/^\[([^\]]+)\]:(\d+)$/);
+      if (ipv6Match) {
+        server = ipv6Match[1];
+        port = Number(ipv6Match[2]);
+      } else {
+        const lastColon = endpoint.lastIndexOf(':');
+        if (lastColon > 0) {
+          server = endpoint.slice(0, lastColon);
+          port = Number(endpoint.slice(lastColon + 1)) || 51820;
+        }
+      }
+      const nextSettings: Record<string, any> = {
+        server,
+        port,
+        private_key: privateKey,
+        peer_public_key: peerPublicKey,
+        local_address: localAddress.length ? localAddress : ['10.0.0.2/32'],
+      };
+      if (presharedKey) nextSettings.preshared_key = presharedKey;
+      if (mtu) nextSettings.mtu = mtu;
+
+      setObForm((prev) => ({
+        ...prev,
+        outbound_type: 'wireguard',
+        tag:
+          !prev.tag || prev.tag === 'warp-out' ? 'wg-out' : prev.tag,
+        settings: JSON.stringify(nextSettings, null, 2),
+      }));
+      setObImportText('');
+      toast.success('已从 WireGuard 配置自动填充出站参数');
+      return;
+    }
+
+    try {
+      const schemeMatch = raw.match(/^([a-zA-Z0-9+.-]+):\/\//);
+      const scheme = schemeMatch ? schemeMatch[1].toLowerCase() : '';
+      if (!['http', 'https', 'socks', 'socks5'].includes(scheme)) {
+        toast.error('支持 http:// / https:// / socks5:// 链接或 WireGuard .conf');
+        return;
+      }
+      const u = new URL(
+        scheme.startsWith('socks')
+          ? raw.replace(/^socks5?:\/\//i, 'http://')
+          : raw
+      );
+      const kind =
+        scheme === 'https'
+          ? 'https'
+          : scheme === 'http'
+          ? 'http'
+          : 'socks';
+      const port = u.port ? Number(u.port) : scheme === 'https' ? 443 : scheme === 'http' ? 80 : 1080;
+      const sni = u.searchParams.get('sni') || '';
+      const insecure =
+        u.searchParams.get('insecure') === '1' ||
+        u.searchParams.get('allowInsecure') === '1';
+
+      const settingsObj: Record<string, any> = {
+        server: u.hostname,
+        port,
+        username: decodeURIComponent(u.username || ''),
+        password: decodeURIComponent(u.password || ''),
+      };
+      if (kind === 'https') {
+        settingsObj.sni = sni;
+        settingsObj.skip_cert_verify = insecure;
+        settingsObj.pinned_peer_cert_sha256 = '';
+      }
+
+      const fragTag = u.hash ? decodeURIComponent(u.hash.slice(1)).trim() : '';
+      setObForm((prev) => ({
+        ...prev,
+        outbound_type: kind,
+        tag:
+          fragTag ||
+          (!prev.tag || prev.tag === 'warp-out'
+            ? `urnetwork-${kind}`
+            : prev.tag),
+        settings: JSON.stringify(settingsObj, null, 2),
+      }));
+      setObImportText('');
+      toast.success(`已解析 ${kind.toUpperCase()} 代理参数并填入`);
+    } catch {
+      toast.error('无法解析代理链接，请检查格式如 https://user:pass@host:port');
+    }
+  }
 
   function parseRuleRows(): any[] {
     try {
@@ -304,6 +458,7 @@ export function ProxiesPage() {
       await apiFetch('/outbounds', {
         method: 'POST',
         body: JSON.stringify({
+          id: obForm.id || undefined,
           node_id: obForm.node_id,
           tag: obForm.tag,
           outbound_type: obForm.outbound_type,
@@ -432,7 +587,22 @@ export function ProxiesPage() {
               <span>新建入站</span>
             </Button>
           ) : tab === 'outbounds' ? (
-            <Button size="sm" onClick={() => setShowOutbound(true)}>
+            <Button
+              size="sm"
+              onClick={() => {
+                setObImportText('');
+                setObForm({
+                  id: '',
+                  node_id: nodes[0]?.node.id || '',
+                  tag: 'warp-out',
+                  outbound_type: 'warp',
+                  settings: defaultOutboundSettings('warp'),
+                  routing_rules:
+                    '[\n  {\n    "domain_suffix": ["openai.com", "chatgpt.com", "netflix.com"]\n  }\n]',
+                });
+                setShowOutbound(true);
+              }}
+            >
               <Plus className="h-3.5 w-3.5" />
               <span>新建出站</span>
             </Button>
@@ -549,7 +719,7 @@ export function ProxiesPage() {
           <EmptyHint
             icon={<Globe className="h-4 w-4" />}
             title="暂无出站 / WARP 分流规则"
-            description="支持为指定节点配置 Cloudflare WARP、前置 SOCKS5、HTTP 或 HTTPS 出站并按域名分流"
+            description="支持为指定节点配置 Cloudflare WARP、WireGuard、前置 SOCKS5、HTTP 或 HTTPS（如 URnetwork）出站并按域名分流"
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
@@ -566,19 +736,43 @@ export function ProxiesPage() {
                 }
                 subtitle={`所在节点：${nodeName(ob.node_id)}`}
                 action={
-                  <Button
-                    size="xs"
-                    variant="danger"
-                    onClick={async () => {
-                      await apiFetch(`/outbounds/${ob.id}`, {
-                        method: 'DELETE',
-                      });
-                      toast.success('出站规则已删除');
-                      loadAll();
-                    }}
-                  >
-                    删除
-                  </Button>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => {
+                        setObImportText('');
+                        setObForm({
+                          id: ob.id,
+                          node_id: ob.node_id,
+                          tag: ob.tag,
+                          outbound_type: ob.outbound_type,
+                          settings: JSON.stringify(ob.settings || {}, null, 2),
+                          routing_rules: JSON.stringify(
+                            ob.routing_rules || [],
+                            null,
+                            2
+                          ),
+                        });
+                        setShowOutbound(true);
+                      }}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="danger"
+                      onClick={async () => {
+                        await apiFetch(`/outbounds/${ob.id}`, {
+                          method: 'DELETE',
+                        });
+                        toast.success('出站规则已删除');
+                        loadAll();
+                      }}
+                    >
+                      删除
+                    </Button>
+                  </div>
                 }
               >
                 <pre className="overflow-x-auto rounded-lg border border-divider/70 bg-background p-3 font-mono text-[11px] text-default-700">
@@ -1130,7 +1324,7 @@ export function ProxiesPage() {
       <Modal
         open={showOutbound}
         onClose={() => setShowOutbound(false)}
-        title="配置出站路由 / WARP"
+        title={obForm.id ? '编辑出站路由' : '配置出站路由 / WARP'}
         maxWidth="max-w-2xl"
         onSubmit={submitOutbound}
         bodyClassName="space-y-4"
@@ -1147,10 +1341,32 @@ export function ProxiesPage() {
           </>
         }
       >
+        <div className="space-y-2 rounded-lg border border-divider/70 bg-default-50/40 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-default-700">
+              快速导入代理链接 / WireGuard 配置（如 URnetwork 代理）
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => importOutboundFromText(obImportText)}
+            >
+              解析填入
+            </Button>
+          </div>
+          <Textarea
+            rows={2}
+            placeholder="粘贴 https://user:pass@host:port、http://...、socks5://... 或 WireGuard [Interface]/[Peer] 配置"
+            value={obImportText}
+            onChange={(e) => setObImportText(e.target.value)}
+          />
+        </div>
         <div className="grid grid-cols-3 gap-3">
           <Select
             label="节点"
             value={obForm.node_id}
+            disabled={!!obForm.id}
             onChange={(e) => setObForm({ ...obForm, node_id: e.target.value })}
             required
           >
@@ -1180,6 +1396,7 @@ export function ProxiesPage() {
             }}
           >
             <option value="warp">Cloudflare WARP</option>
+            <option value="wireguard">WireGuard 通用</option>
             <option value="socks">前置 SOCKS5</option>
             <option value="http">前置 HTTP</option>
             <option value="https">前置 HTTPS</option>
@@ -1231,6 +1448,11 @@ export function ProxiesPage() {
                     label: '+ 广告拦截',
                     field: 'geosite',
                     vals: ['category-ads-all'],
+                  },
+                  {
+                    label: '+ 全部兜底流量',
+                    field: 'ip_cidr',
+                    vals: ['0.0.0.0/0', '::/0'],
                   },
                 ].map((preset) => (
                   <button

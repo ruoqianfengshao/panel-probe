@@ -633,7 +633,7 @@ export function SubscriptionsPage() {
           <EmptyHint
             icon={<Link2 className="h-4 w-4" />}
             title="暂无外部订阅或散节点"
-            description="支持定时拉取机场订阅或直接粘贴 vless:// / hy2:// / ss:// 链接进行混编"
+            description="支持定时拉取机场订阅或直接粘贴 vless:// / hy2:// / ss:// / https:// / socks5:// / WireGuard .conf 进行混编"
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
@@ -949,7 +949,7 @@ export function SubscriptionsPage() {
           />
         ) : (
           <Textarea
-            label="每行一个分享链接（vless:// / hy2:// / ss:// ...）"
+            label="每行一个分享链接（vless:// / hy2:// / https:// / socks5:// ...）或 Clash YAML / WireGuard .conf"
             rows={5}
             value={extForm.manual_content}
             onChange={(e) =>

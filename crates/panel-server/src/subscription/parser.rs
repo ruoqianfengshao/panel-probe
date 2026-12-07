@@ -8,11 +8,13 @@ use url::Url;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProxyNode {
     pub name: String,
-    pub protocol: String, // vless | vmess | trojan | ss | hysteria2 | tuic | anytls | snell
+    pub protocol: String, // vless | vmess | trojan | ss | hysteria2 | tuic | anytls | snell | http | https | socks5 | wireguard
     pub server: String,
     pub port: u16,
     #[serde(default)]
     pub uuid: String,
+    #[serde(default)]
+    pub username: String,
     #[serde(default)]
     pub password: String,
     #[serde(default)]
@@ -81,7 +83,14 @@ pub fn parse_external_content(raw: &str) -> Vec<ProxyNode> {
         return Vec::new();
     }
 
-    // 1. Try Clash/Mihomo YAML (`proxies:` list)
+    // 1. Try WireGuard .conf INI format
+    if text.contains("[Interface]") && text.contains("[Peer]") {
+        if let Some(wg_node) = parse_wireguard_conf(text) {
+            return vec![wg_node];
+        }
+    }
+
+    // 2. Try Clash/Mihomo YAML (`proxies:` list)
     if text.contains("proxies:") {
         if let Ok(yaml_val) = serde_yaml::from_str::<serde_yaml::Value>(text) {
             if let Some(seq) = yaml_val.get("proxies").and_then(|v| v.as_sequence()) {
@@ -142,17 +151,23 @@ fn parse_clash_proxy_map(v: &serde_yaml::Value) -> Option<ProxyNode> {
         .get(serde_yaml::Value::String("port".into()))
         .and_then(|x| x.as_u64())? as u16;
 
+    let tls = map
+        .get(serde_yaml::Value::String("tls".into()))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(matches!(
+            typ.as_str(),
+            "trojan" | "hysteria2" | "hy2" | "tuic" | "anytls" | "https"
+        ));
     let protocol = match typ.as_str() {
         "hy2" => "hysteria2".into(),
+        "socks" | "socks5" => "socks5".into(),
+        "http" if tls => "https".into(),
+        "wg" => "wireguard".into(),
         other => other.to_string(),
     };
     let sni = get_str("sni")
         .or_else(|| get_str("servername"))
         .unwrap_or_default();
-    let tls = map
-        .get(serde_yaml::Value::String("tls".into()))
-        .and_then(|x| x.as_bool())
-        .unwrap_or(matches!(protocol.as_str(), "trojan" | "hysteria2" | "tuic" | "anytls"));
 
     let reality_opts = map.get(serde_yaml::Value::String("reality-opts".into()));
     let reality_pk = reality_opts
@@ -166,12 +181,42 @@ fn parse_clash_proxy_map(v: &serde_yaml::Value) -> Option<ProxyNode> {
         .unwrap_or("")
         .to_string();
 
+    let mut extra = json!({});
+    if protocol == "wireguard" {
+        let mut obj = serde_json::Map::new();
+        if let Some(v) = get_str("private-key") {
+            obj.insert("private_key".into(), Value::String(v));
+        }
+        if let Some(v) = get_str("public-key") {
+            obj.insert("peer_public_key".into(), Value::String(v));
+        }
+        if let Some(v) = get_str("preshared-key") {
+            obj.insert("preshared_key".into(), Value::String(v));
+        }
+        if let Some(v) = get_str("ip") {
+            obj.insert("ip".into(), Value::String(v));
+        }
+        if let Some(v) = get_str("ipv6") {
+            obj.insert("ipv6".into(), Value::String(v));
+        }
+        if let Some(mtu) = map.get(serde_yaml::Value::String("mtu".into())).and_then(|x| x.as_u64()) {
+            obj.insert("mtu".into(), json!(mtu));
+        }
+        if let Some(res) = map.get(serde_yaml::Value::String("reserved".into())) {
+            if let Ok(val) = serde_json::to_value(res) {
+                obj.insert("reserved".into(), val);
+            }
+        }
+        extra = Value::Object(obj);
+    }
+
     Some(ProxyNode {
         name,
         protocol,
         server,
         port,
         uuid: get_str("uuid").unwrap_or_default(),
+        username: get_str("username").unwrap_or_default(),
         password: get_str("password").unwrap_or_default(),
         method: get_str("cipher").unwrap_or_default(),
         flow: get_str("flow").unwrap_or_default(),
@@ -196,7 +241,7 @@ fn parse_clash_proxy_map(v: &serde_yaml::Value) -> Option<ProxyNode> {
         obfs: get_str("obfs").unwrap_or_default(),
         obfs_password: get_str("obfs-password").unwrap_or_default(),
         dialer_proxy: get_str("dialer-proxy"),
-        extra: json!({}),
+        extra,
     })
 }
 
@@ -217,6 +262,7 @@ pub fn parse_share_uri(uri: &str) -> Option<ProxyNode> {
             server,
             port,
             uuid,
+            username: String::new(),
             password: String::new(),
             method: "auto".into(),
             flow: String::new(),
@@ -261,6 +307,7 @@ pub fn parse_share_uri(uri: &str) -> Option<ProxyNode> {
                 server,
                 port,
                 uuid,
+                username: String::new(),
                 password: String::new(),
                 method: String::new(),
                 flow: query.get("flow").cloned().unwrap_or_default(),
@@ -286,6 +333,7 @@ pub fn parse_share_uri(uri: &str) -> Option<ProxyNode> {
             server,
             port,
             uuid: String::new(),
+            username: String::new(),
             password: url_decode(url.username()),
             method: String::new(),
             flow: String::new(),
@@ -310,6 +358,7 @@ pub fn parse_share_uri(uri: &str) -> Option<ProxyNode> {
             server,
             port,
             uuid: String::new(),
+            username: String::new(),
             password: url_decode(url.username()),
             method: String::new(),
             flow: String::new(),
@@ -334,6 +383,7 @@ pub fn parse_share_uri(uri: &str) -> Option<ProxyNode> {
             server,
             port,
             uuid: url.username().to_string(),
+            username: String::new(),
             password: url.password().map(url_decode).unwrap_or_default(),
             method: String::new(),
             flow: String::new(),
@@ -368,6 +418,7 @@ pub fn parse_share_uri(uri: &str) -> Option<ProxyNode> {
                 server,
                 port,
                 uuid: String::new(),
+                username: String::new(),
                 password,
                 method,
                 flow: String::new(),
@@ -387,8 +438,269 @@ pub fn parse_share_uri(uri: &str) -> Option<ProxyNode> {
                 extra: json!({}),
             })
         }
+        "http" | "https" => {
+            let http_port = url.port_or_known_default().unwrap_or(if scheme == "https" { 443 } else { 8080 });
+            let http_name = url
+                .fragment()
+                .map(|f| url_decode(f))
+                .unwrap_or_else(|| format!("{server}:{http_port}"));
+            let is_tls = scheme == "https"
+                || query
+                    .get("tls")
+                    .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
+            let skip_cert = query
+                .get("insecure")
+                .or_else(|| query.get("allowInsecure"))
+                .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            Some(ProxyNode {
+                name: sanitize_node_name(&http_name),
+                protocol: if is_tls { "https".into() } else { "http".into() },
+                server,
+                port: http_port,
+                uuid: String::new(),
+                username: url_decode(url.username()),
+                password: url.password().map(url_decode).unwrap_or_default(),
+                method: String::new(),
+                flow: String::new(),
+                network: "tcp".into(),
+                tls: is_tls,
+                sni: query.get("sni").cloned().unwrap_or_default(),
+                skip_cert_verify: skip_cert,
+                reality_public_key: String::new(),
+                reality_short_id: String::new(),
+                ws_path: String::new(),
+                alpn: Vec::new(),
+                up_mbps: None,
+                down_mbps: None,
+                obfs: String::new(),
+                obfs_password: String::new(),
+                dialer_proxy: None,
+                extra: json!({}),
+            })
+        }
+        "socks" | "socks5" | "socks5+tls" => {
+            let socks_port = url.port().unwrap_or(1080);
+            let socks_name = url
+                .fragment()
+                .map(|f| url_decode(f))
+                .unwrap_or_else(|| format!("{server}:{socks_port}"));
+            let (username, password) = if let Some(pw) = url.password() {
+                (url_decode(url.username()), url_decode(pw))
+            } else if !url.username().is_empty() {
+                if let Some((u, p)) = decode_b64_any(url.username())
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .and_then(|s| s.split_once(':').map(|(a, b)| (a.to_string(), b.to_string())))
+                {
+                    (u, p)
+                } else {
+                    (url_decode(url.username()), String::new())
+                }
+            } else {
+                (String::new(), String::new())
+            };
+            let is_tls = scheme == "socks5+tls"
+                || query
+                    .get("tls")
+                    .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
+            let skip_cert = query
+                .get("insecure")
+                .or_else(|| query.get("allowInsecure"))
+                .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            Some(ProxyNode {
+                name: sanitize_node_name(&socks_name),
+                protocol: "socks5".into(),
+                server,
+                port: socks_port,
+                uuid: String::new(),
+                username,
+                password,
+                method: String::new(),
+                flow: String::new(),
+                network: "tcp".into(),
+                tls: is_tls,
+                sni: query.get("sni").cloned().unwrap_or_default(),
+                skip_cert_verify: skip_cert,
+                reality_public_key: String::new(),
+                reality_short_id: String::new(),
+                ws_path: String::new(),
+                alpn: Vec::new(),
+                up_mbps: None,
+                down_mbps: None,
+                obfs: String::new(),
+                obfs_password: String::new(),
+                dialer_proxy: None,
+                extra: json!({}),
+            })
+        }
+        "wg" | "wireguard" => {
+            let wg_port = url.port().unwrap_or(51820);
+            let wg_name = url
+                .fragment()
+                .map(|f| url_decode(f))
+                .unwrap_or_else(|| format!("WireGuard-{server}"));
+            let mut extra = serde_json::Map::new();
+            let priv_key = url_decode(url.username());
+            if !priv_key.is_empty() {
+                extra.insert("private_key".into(), Value::String(priv_key));
+            }
+            if let Some(pk) = query
+                .get("publickey")
+                .or_else(|| query.get("public_key"))
+                .or_else(|| query.get("pk"))
+            {
+                extra.insert("peer_public_key".into(), Value::String(pk.clone()));
+            }
+            if let Some(psk) = query.get("presharedkey").or_else(|| query.get("psk")) {
+                extra.insert("preshared_key".into(), Value::String(psk.clone()));
+            }
+            if let Some(addr) = query.get("address").or_else(|| query.get("ip")) {
+                for part in addr.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if part.contains(':') {
+                        extra.insert("ipv6".into(), Value::String(part.to_string()));
+                    } else {
+                        extra.insert("ip".into(), Value::String(part.to_string()));
+                    }
+                }
+            }
+            if let Some(mtu) = query.get("mtu").and_then(|m| m.parse::<u64>().ok()) {
+                extra.insert("mtu".into(), json!(mtu));
+            }
+            Some(ProxyNode {
+                name: sanitize_node_name(&wg_name),
+                protocol: "wireguard".into(),
+                server,
+                port: wg_port,
+                uuid: String::new(),
+                username: String::new(),
+                password: String::new(),
+                method: String::new(),
+                flow: String::new(),
+                network: "udp".into(),
+                tls: false,
+                sni: String::new(),
+                skip_cert_verify: false,
+                reality_public_key: String::new(),
+                reality_short_id: String::new(),
+                ws_path: String::new(),
+                alpn: Vec::new(),
+                up_mbps: None,
+                down_mbps: None,
+                obfs: String::new(),
+                obfs_password: String::new(),
+                dialer_proxy: None,
+                extra: Value::Object(extra),
+            })
+        }
         _ => None,
     }
+}
+
+fn parse_wireguard_conf(raw: &str) -> Option<ProxyNode> {
+    let mut section = "";
+    let mut private_key = String::new();
+    let mut peer_public_key = String::new();
+    let mut preshared_key = String::new();
+    let mut ip = String::new();
+    let mut ipv6 = String::new();
+    let mut mtu: Option<u64> = None;
+    let mut endpoint = String::new();
+
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("[Interface]") {
+            section = "interface";
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("[Peer]") {
+            section = "peer";
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        match (section, key.as_str()) {
+            ("interface", "privatekey") => private_key = val.to_string(),
+            ("interface", "address") => {
+                for addr in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if addr.contains(':') {
+                        if ipv6.is_empty() {
+                            ipv6 = addr.to_string();
+                        }
+                    } else if ip.is_empty() {
+                        ip = addr.to_string();
+                    }
+                }
+            }
+            ("interface", "mtu") => mtu = val.parse::<u64>().ok(),
+            ("peer", "publickey") => peer_public_key = val.to_string(),
+            ("peer", "presharedkey") => preshared_key = val.to_string(),
+            ("peer", "endpoint") => endpoint = val.to_string(),
+            _ => {}
+        }
+    }
+
+    if private_key.is_empty() || peer_public_key.is_empty() || endpoint.is_empty() {
+        return None;
+    }
+
+    let (server, port) = if let Some(rest) = endpoint.strip_prefix('[') {
+        let (h, p) = rest.split_once("]:")?;
+        (h.to_string(), p.parse::<u16>().ok()?)
+    } else {
+        let (h, p) = endpoint.rsplit_once(':')?;
+        (h.to_string(), p.parse::<u16>().ok()?)
+    };
+
+    let mut extra = serde_json::Map::new();
+    extra.insert("private_key".into(), Value::String(private_key));
+    extra.insert("peer_public_key".into(), Value::String(peer_public_key));
+    if !preshared_key.is_empty() {
+        extra.insert("preshared_key".into(), Value::String(preshared_key));
+    }
+    if !ip.is_empty() {
+        extra.insert("ip".into(), Value::String(ip));
+    }
+    if !ipv6.is_empty() {
+        extra.insert("ipv6".into(), Value::String(ipv6));
+    }
+    if let Some(m) = mtu {
+        extra.insert("mtu".into(), json!(m));
+    }
+
+    Some(ProxyNode {
+        name: sanitize_node_name(&format!("WireGuard-{server}")),
+        protocol: "wireguard".into(),
+        server,
+        port,
+        uuid: String::new(),
+        username: String::new(),
+        password: String::new(),
+        method: String::new(),
+        flow: String::new(),
+        network: "udp".into(),
+        tls: false,
+        sni: String::new(),
+        skip_cert_verify: false,
+        reality_public_key: String::new(),
+        reality_short_id: String::new(),
+        ws_path: String::new(),
+        alpn: Vec::new(),
+        up_mbps: None,
+        down_mbps: None,
+        obfs: String::new(),
+        obfs_password: String::new(),
+        dialer_proxy: None,
+        extra: Value::Object(extra),
+    })
 }
 
 fn url_decode(s: &str) -> String {
@@ -413,5 +725,51 @@ mod tests {
         assert_eq!(nodes[0].reality_public_key, "PUBKEY");
         assert_eq!(nodes[1].protocol, "hysteria2");
         assert_eq!(nodes[1].password, "pass123");
+    }
+
+    #[test]
+    fn parses_http_https_socks5_and_wireguard_sources() {
+        let nodes = parse_external_content(
+            "https://ur_user:ur_pass@proxy.ur.network:443?sni=proxy.ur.network#UR-HTTPS\n\
+             http://u1:p1@1.2.3.4:8080#HTTP-Node\n\
+             socks5://s_user:s_pass@socks.ur.network:1080#UR-SOCKS5",
+        );
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(nodes[0].protocol, "https");
+        assert_eq!(nodes[0].username, "ur_user");
+        assert_eq!(nodes[0].password, "ur_pass");
+        assert_eq!(nodes[0].port, 443);
+        assert!(nodes[0].tls);
+        assert_eq!(nodes[0].sni, "proxy.ur.network");
+        assert_eq!(nodes[1].protocol, "http");
+        assert_eq!(nodes[1].port, 8080);
+        assert!(!nodes[1].tls);
+        assert_eq!(nodes[2].protocol, "socks5");
+        assert_eq!(nodes[2].username, "s_user");
+        assert_eq!(nodes[2].password, "s_pass");
+        assert_eq!(nodes[2].port, 1080);
+
+        let wg_conf = "\
+[Interface]
+PrivateKey = PRIVKEY123=
+Address = 10.0.0.2/32, fd00::2/128
+MTU = 1280
+
+[Peer]
+PublicKey = PUBKEY456=
+PresharedKey = PSK789=
+Endpoint = wg.ur.network:51820
+AllowedIPs = 0.0.0.0/0, ::/0
+";
+        let wg_nodes = parse_external_content(wg_conf);
+        assert_eq!(wg_nodes.len(), 1);
+        assert_eq!(wg_nodes[0].protocol, "wireguard");
+        assert_eq!(wg_nodes[0].server, "wg.ur.network");
+        assert_eq!(wg_nodes[0].port, 51820);
+        assert_eq!(wg_nodes[0].extra["private_key"], "PRIVKEY123=");
+        assert_eq!(wg_nodes[0].extra["peer_public_key"], "PUBKEY456=");
+        assert_eq!(wg_nodes[0].extra["ip"], "10.0.0.2/32");
+        assert_eq!(wg_nodes[0].extra["ipv6"], "fd00::2/128");
+        assert_eq!(wg_nodes[0].extra["mtu"], 1280);
     }
 }

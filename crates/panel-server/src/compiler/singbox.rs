@@ -309,23 +309,57 @@ pub fn compile_singbox_config(
     for ob in outbounds {
         let s = &ob.settings;
         match ob.outbound_type.as_str() {
-            "warp" => {
-                let endpoint = s.get("endpoint").and_then(|v| v.as_str()).unwrap_or("engage.cloudflareclient.com");
-                let port = s.get("port").and_then(|v| v.as_u64()).unwrap_or(2408);
+            "warp" | "wireguard" => {
+                let is_warp = ob.outbound_type == "warp";
+                let endpoint = s
+                    .get("endpoint")
+                    .or_else(|| s.get("server"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(if is_warp { "engage.cloudflareclient.com" } else { "" });
+                let port = s
+                    .get("port")
+                    .or_else(|| s.get("server_port"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(if is_warp { 2408 } else { 51820 });
                 let priv_key = s.get("private_key").and_then(|v| v.as_str()).unwrap_or("");
-                let pub_key = s.get("peer_public_key").and_then(|v| v.as_str()).unwrap_or("bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=");
-                let local_addr = s.get("local_address").cloned().unwrap_or_else(|| json!(["172.16.0.2/32"]));
-                let reserved = s.get("reserved").cloned().unwrap_or_else(|| json!([0, 0, 0]));
-                sb_outbounds.push(json!({
+                let pub_key = s
+                    .get("peer_public_key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(if is_warp {
+                        "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
+                    } else {
+                        ""
+                    });
+                let local_addr = s
+                    .get("local_address")
+                    .cloned()
+                    .unwrap_or_else(|| json!(["172.16.0.2/32"]));
+                let mut wg = json!({
                     "type": "wireguard",
                     "tag": ob.tag,
                     "server": endpoint,
                     "server_port": port,
                     "local_address": local_addr,
                     "private_key": priv_key,
-                    "peer_public_key": pub_key,
-                    "reserved": reserved
-                }));
+                    "peer_public_key": pub_key
+                });
+                if let Some(psk) = s
+                    .get("preshared_key")
+                    .or_else(|| s.get("pre_shared_key"))
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                {
+                    wg["pre_shared_key"] = Value::String(psk.to_string());
+                }
+                if let Some(mtu) = s.get("mtu").and_then(|v| v.as_u64()) {
+                    wg["mtu"] = json!(mtu);
+                }
+                if let Some(reserved) = s.get("reserved") {
+                    wg["reserved"] = reserved.clone();
+                } else if is_warp {
+                    wg["reserved"] = json!([0, 0, 0]);
+                }
+                sb_outbounds.push(wg);
             }
             "socks" => {
                 sb_outbounds.push(json!({

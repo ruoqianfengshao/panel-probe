@@ -161,7 +161,7 @@ CREATE TABLE node_outbounds (
     id                  TEXT PRIMARY KEY,
     node_id             TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     tag                 TEXT NOT NULL,
-    outbound_type       TEXT NOT NULL,                 -- direct | warp | socks | http | https | shadowsocks
+    outbound_type       TEXT NOT NULL,                 -- direct | warp | wireguard | socks | http | https | shadowsocks
     settings_json       TEXT NOT NULL,
     routing_rules_json  TEXT NOT NULL DEFAULT '[]',
     enabled             INTEGER NOT NULL DEFAULT 1,

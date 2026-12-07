@@ -1565,4 +1565,106 @@ mod tests {
         assert_eq!(xray_socks["settings"]["servers"][0]["users"][0]["user"], "user");
         assert_eq!(xray_socks["settings"]["servers"][0]["users"][0]["pass"], "pass");
     }
+
+    #[test]
+    fn wireguard_outbound_and_xray_rule_translation_compile() {
+        let wg = crate::db::models::NodeOutboundRow {
+            id: "ob-wg".into(),
+            node_id: "node-1".into(),
+            tag: "ur-wg".into(),
+            outbound_type: "wireguard".into(),
+            settings: serde_json::json!({
+                "server": "wg.ur.network",
+                "port": 51820,
+                "private_key": "PRIVKEY=",
+                "peer_public_key": "PUBKEY=",
+                "preshared_key": "PSK=",
+                "local_address": ["10.0.0.2/32"],
+                "mtu": 1280
+            }),
+            routing_rules: serde_json::json!([
+                { "domain_suffix": ["openai.com"], "geosite": ["netflix"] },
+                { "ip_cidr": ["0.0.0.0/0"] }
+            ]),
+            enabled: true,
+            created_at: 0,
+        };
+        let outbounds = [&wg];
+
+        let sb = crate::compiler::singbox::compile_singbox_config(
+            &[],
+            &outbounds,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            &std::collections::BTreeMap::new(),
+            10085,
+        );
+        let sb_wg = sb["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "ur-wg")
+            .unwrap();
+        assert_eq!(sb_wg["type"], "wireguard");
+        assert_eq!(sb_wg["server"], "wg.ur.network");
+        assert_eq!(sb_wg["server_port"], 51820);
+        assert_eq!(sb_wg["peer_public_key"], "PUBKEY=");
+        assert_eq!(sb_wg["pre_shared_key"], "PSK=");
+        assert_eq!(sb_wg["mtu"], 1280);
+
+        let xray = crate::compiler::xray::compile_xray_config(
+            &[],
+            &outbounds,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            10086,
+        );
+        let xray_wg = xray["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "ur-wg")
+            .unwrap();
+        assert_eq!(xray_wg["protocol"], "wireguard");
+        assert_eq!(xray_wg["settings"]["secretKey"], "PRIVKEY=");
+        assert_eq!(xray_wg["settings"]["peers"][0]["publicKey"], "PUBKEY=");
+        assert_eq!(xray_wg["settings"]["peers"][0]["endpoint"], "wg.ur.network:51820");
+        assert_eq!(xray_wg["settings"]["peers"][0]["preSharedKey"], "PSK=");
+        assert_eq!(xray_wg["settings"]["mtu"], 1280);
+
+        let rules = xray["routing"]["rules"].as_array().unwrap();
+        let domain_rule = rules.iter().find(|r| r["outboundTag"] == "ur-wg" && r.get("domain").is_some()).unwrap();
+        assert_eq!(domain_rule["domain"], serde_json::json!(["domain:openai.com", "geosite:netflix"]));
+        let ip_rule = rules.iter().find(|r| r["outboundTag"] == "ur-wg" && r.get("ip").is_some()).unwrap();
+        assert_eq!(ip_rule["ip"], serde_json::json!(["0.0.0.0/0"]));
+    }
+
+    #[test]
+    fn renders_http_https_socks5_and_wireguard_subscriptions() {
+        let nodes = crate::subscription::parser::parse_external_content(
+            "https://u1:p1@proxy.ur.network:443?sni=proxy.ur.network#UR-HTTPS\n\
+             socks5://u2:p2@socks.ur.network:1080#UR-SOCKS5",
+        );
+        assert_eq!(nodes.len(), 2);
+
+        let (mihomo, _) = crate::subscription::render::render_subscription("mihomo", &nodes, None, &[], "");
+        assert!(mihomo.contains("type: http"));
+        assert!(mihomo.contains("tls: true"));
+        assert!(mihomo.contains("username: u1"));
+        assert!(mihomo.contains("type: socks5"));
+        assert!(mihomo.contains("username: u2"));
+
+        let (sb_str, _) = crate::subscription::render::render_subscription("sing-box", &nodes, None, &[], "");
+        let sb: serde_json::Value = serde_json::from_str(&sb_str).unwrap();
+        let outbounds = sb["outbounds"].as_array().unwrap();
+        assert!(outbounds.iter().any(|o| o["tag"] == "UR-HTTPS" && o["type"] == "http" && o["tls"]["enabled"] == true));
+        assert!(outbounds.iter().any(|o| o["tag"] == "UR-SOCKS5" && o["type"] == "socks" && o["username"] == "u2"));
+
+        let (surge, _) = crate::subscription::render::render_subscription("surge", &nodes, None, &[], "");
+        assert!(surge.contains("UR-HTTPS = https, proxy.ur.network, 443, u1, p1"));
+        assert!(surge.contains("UR-SOCKS5 = socks5, socks.ur.network, 1080, u2, p2"));
+
+        let (b64, _) = crate::subscription::render::render_subscription("base64", &nodes, None, &[], "");
+        assert!(!b64.trim().is_empty());
+    }
 }

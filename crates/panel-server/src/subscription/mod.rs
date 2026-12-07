@@ -276,6 +276,7 @@ fn inbound_to_proxy_node(
         server: host.to_string(),
         port,
         uuid: user.proxy_uuid.clone(),
+        username: String::new(),
         password,
         method,
         flow: s.get("flow").and_then(|v| v.as_str()).unwrap_or("").to_string(),
