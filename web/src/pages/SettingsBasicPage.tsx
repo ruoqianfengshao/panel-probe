@@ -19,6 +19,7 @@ import { Chip } from '../components/ui/badge';
 import { Input, Switch } from '../components/ui/input';
 import { toast } from '../components/ui/toast';
 import { BentoCard, PageHeader, PageShell } from '../components/page-kit';
+import { TagManagerCard } from '../components/tag-manager';
 
 const BASIC_SETTING_KEYS = [
   'app_name',
@@ -31,6 +32,7 @@ const BASIC_SETTING_KEYS = [
 ];
 
 const BACKUP_MODULES = [
+  { key: 'tags', label: '标签' },
   { key: 'plans', label: '套餐' },
   { key: 'nodes', label: '节点' },
   { key: 'inbounds', label: '入站' },
@@ -427,6 +429,7 @@ export function SettingsBasicPage() {
           </BentoCard>
         </div>
       </div>
+      <TagManagerCard />
     </PageShell>
   );
 }

@@ -23,6 +23,14 @@ pub struct NodeRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagRow {
+    pub id: String,
+    pub name: String,
+    pub usage_count: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeKernelRow {
     pub node_id: String,
     pub kernel_type: String,

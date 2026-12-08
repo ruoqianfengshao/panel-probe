@@ -100,6 +100,9 @@ pub async fn export_json_backup(db: &Db, types: &[String]) -> Result<Value> {
     if want("plans") {
         out.insert("plans".into(), json!(db.list_plans().await?));
     }
+    if want("tags") {
+        out.insert("tags".into(), json!(db.list_tags().await?));
+    }
     if want("nodes") {
         out.insert("nodes".into(), json!(db.list_nodes().await?));
     }
@@ -138,6 +141,7 @@ pub async fn export_json_backup(db: &Db, types: &[String]) -> Result<Value> {
 
 #[derive(Debug, Default, Serialize)]
 pub struct ImportSummary {
+    pub tags_imported: usize,
     pub plans_imported: usize,
     pub nodes_imported: usize,
     pub inbounds_imported: usize,
@@ -192,6 +196,23 @@ pub async fn import_json_backup(
                 )
                 .await?;
                 sum.plans_imported += 1;
+            }
+        }
+    }
+
+    if want("tags") {
+        if let Some(arr) = payload.get("tags").and_then(|v| v.as_array()) {
+            for tag in arr {
+                let name = tag["name"].as_str().unwrap_or("").trim();
+                if name.is_empty() {
+                    continue;
+                }
+                db.upsert_tag(
+                    tag["id"].as_str().map(ToOwned::to_owned),
+                    name.to_string(),
+                )
+                .await?;
+                sum.tags_imported += 1;
             }
         }
     }

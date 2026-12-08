@@ -308,6 +308,12 @@ CREATE TABLE IF NOT EXISTS probe_latency_logs (
     checked_at          INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS tags (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    created_at          INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_inbounds_node ON inbounds(node_id);
 CREATE INDEX IF NOT EXISTS idx_forwards_node ON forward_rules(node_id);
 CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan_id);

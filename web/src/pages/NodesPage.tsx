@@ -24,6 +24,7 @@ import { Chip } from '../components/ui/badge';
 import { Drawer, Modal } from '../components/ui/dialog';
 import { Input, Select } from '../components/ui/input';
 import { RegionSelect } from '../components/region-select';
+import { TagMultiSelect } from '../components/tag-select';
 import { toast } from '../components/ui/toast';
 import {
   EmptyHint,
@@ -39,6 +40,7 @@ import {
 export function NodesPage() {
   const [items, setItems] = useState<any[]>([]);
   const [probeNodes, setProbeNodes] = useState<any[]>([]);
+  const [tagOptions, setTagOptions] = useState<any[]>([]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline'>('all');
   const [viewMode, setViewMode] = useState<'cards' | 'list'>('cards');
@@ -138,16 +140,20 @@ export function NodesPage() {
     flag_emoji: regionFlag('HK'),
     public_host: '',
     probe_token: '',
-    tags: 'direct',
+    tags: [] as string[],
     billing_cycle: 'monthly',
     price_cents: 500,
     currency: 'USD',
   });
 
   async function load() {
-    const res = await apiFetch<{ items: any[]; probe_nodes?: any[] }>('/nodes');
+    const [res, tagRes] = await Promise.all([
+      apiFetch<{ items: any[]; probe_nodes?: any[] }>('/nodes'),
+      apiFetch<{ items: any[] }>('/tags').catch(() => ({ items: [] })),
+    ]);
     setItems(res.items || []);
     setProbeNodes(Array.isArray(res.probe_nodes) ? res.probe_nodes : []);
+    setTagOptions(tagRes.items || []);
     if (selected) {
       const updated = (res.items || []).find((x) => x.node.id === selected.node.id);
       if (updated) setSelected(updated);
@@ -208,10 +214,7 @@ export function NodesPage() {
         body: JSON.stringify({
           ...form,
           probe_token: form.probe_token || null,
-          tags: form.tags
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
+          tags: form.tags,
         }),
       });
       setInstallCmd(res.install_command || '');
@@ -235,10 +238,7 @@ export function NodesPage() {
           flag_emoji: editNode.flag_emoji,
           public_host: editNode.public_host,
           probe_node_id: editNode.probe_node_id || null,
-          tags: String(editNode.tagsStr || '')
-            .split(',')
-            .map((s: string) => s.trim())
-            .filter(Boolean),
+          tags: Array.isArray(editNode.tags) ? editNode.tags : [],
           billing_cycle: editNode.billing_cycle || 'monthly',
           price_cents: Number(editNode.price_cents || 0),
           currency: editNode.currency || 'USD',
@@ -544,7 +544,6 @@ export function NodesPage() {
                         setEditNode({
                           ...n,
                           flag_emoji: regionFlag(n.region_code) || n.flag_emoji,
-                          tagsStr: (n.tags || []).join(', '),
                         })
                       }
                       title="编辑"
@@ -737,7 +736,6 @@ export function NodesPage() {
                         setEditNode({
                           ...n,
                           flag_emoji: regionFlag(n.region_code) || n.flag_emoji,
-                          tagsStr: (n.tags || []).join(', '),
                         })
                       }
                       title="编辑节点"
@@ -823,10 +821,11 @@ export function NodesPage() {
             }
           />
         </div>
-        <Input
-          label="分组标签（逗号分隔，用于套餐权限过滤）"
+        <TagMultiSelect
+          label="分组标签（用于套餐权限过滤）"
+          tags={tagOptions}
           value={form.tags}
-          onChange={(e) => setForm({ ...form, tags: e.target.value })}
+          onChange={(tags) => setForm({ ...form, tags })}
         />
         <Input
           label="monitor-probe Token（可选；已在设置配好密码则自动创建）"
@@ -896,12 +895,11 @@ export function NodesPage() {
                 }
               />
             </div>
-            <Input
-              label="分组标签（逗号分隔）"
-              value={editNode.tagsStr}
-              onChange={(e) =>
-                setEditNode({ ...editNode, tagsStr: e.target.value })
-              }
+            <TagMultiSelect
+              label="分组标签"
+              tags={tagOptions}
+              value={Array.isArray(editNode.tags) ? editNode.tags : []}
+              onChange={(tags) => setEditNode({ ...editNode, tags })}
             />
           </>
         )}

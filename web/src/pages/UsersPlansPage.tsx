@@ -38,6 +38,7 @@ import {
   PageTabs,
   PageToolbar,
 } from '../components/page-kit';
+import { TagMultiSelect } from '../components/tag-select';
 
 export function UsersPlansPage() {
   const [tab, setTab] = useState<'users' | 'plans'>('users');
@@ -49,6 +50,7 @@ export function UsersPlansPage() {
   const [templates, setTemplates] = useState<any[]>([]);
   const [extSources, setExtSources] = useState<any[]>([]);
   const [inbounds, setInbounds] = useState<any[]>([]);
+  const [tagOptions, setTagOptions] = useState<any[]>([]);
 
   const [pullLogUser, setPullLogUser] = useState<any>(null);
   const [pullLogs, setPullLogs] = useState<any[]>([]);
@@ -64,7 +66,7 @@ export function UsersPlansPage() {
     hidden_inbound_ids: string[];
     sub_template_id: string;
     sub_group: string;
-    sub_tags_str: string;
+    sub_tags: string[];
     sub_pinned: boolean;
     max_pull_ips: number;
     forward_limit_gb: string;
@@ -76,7 +78,7 @@ export function UsersPlansPage() {
     hidden_inbound_ids: [],
     sub_template_id: '',
     sub_group: '',
-    sub_tags_str: '',
+    sub_tags: [],
     sub_pinned: false,
     max_pull_ips: 0,
     forward_limit_gb: '',
@@ -97,7 +99,7 @@ export function UsersPlansPage() {
     forward_limit_gb: '',
     max_forward_rules: 5,
     sub_group: '',
-    sub_tags_str: '',
+    sub_tags: [] as string[],
     sub_alias: '',
     speed_limit_mbps: 0,
     sub_enabled: true,
@@ -111,24 +113,26 @@ export function UsersPlansPage() {
     traffic_gb: 200,
     reset_day: 1,
     max_concurrent_ips: 5,
-    allowed_tags: '',
+    allowed_tags: [] as string[],
     allowed_inbound_ids: [] as string[],
     default_template_id: 'sub-tpl-mihomo-default',
   });
 
   async function load() {
-    const [uRes, pRes, tRes, eRes, iRes] = await Promise.all([
+    const [uRes, pRes, tRes, eRes, iRes, tagRes] = await Promise.all([
       apiFetch<{ items: any[] }>('/users'),
       apiFetch<{ items: any[] }>('/plans'),
       apiFetch<{ items: any[] }>('/sub-templates'),
       apiFetch<{ items: any[] }>('/external-sources'),
       apiFetch<{ items: any[] }>('/inbounds'),
+      apiFetch<{ items: any[] }>('/tags').catch(() => ({ items: [] })),
     ]);
     setUsers(uRes.items || []);
     setPlans(pRes.items || []);
     setTemplates(tRes.items || []);
     setExtSources(eRes.items || []);
     setInbounds(iRes.items || []);
+    setTagOptions(tagRes.items || []);
   }
 
   useEffect(() => {
@@ -188,7 +192,7 @@ export function UsersPlansPage() {
         hidden_inbound_ids: cfg.hidden_inbound_ids || [],
         sub_template_id: cfg.sub_template_id || '',
         sub_group: u.sub_group || '',
-        sub_tags_str: (u.sub_tags || []).join(', '),
+        sub_tags: u.sub_tags || [],
         sub_pinned: Boolean(u.sub_pinned),
         max_pull_ips: u.max_pull_ips ?? 0,
         forward_limit_gb: u.forward_limit_bytes
@@ -222,10 +226,7 @@ export function UsersPlansPage() {
           method: 'PUT',
           body: JSON.stringify({
             sub_group: subCfgForm.sub_group,
-            sub_tags: subCfgForm.sub_tags_str
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean),
+            sub_tags: subCfgForm.sub_tags,
             sub_pinned: subCfgForm.sub_pinned,
             max_pull_ips: Number(subCfgForm.max_pull_ips || 0),
             forward_limit_bytes: subCfgForm.forward_limit_gb
@@ -287,17 +288,14 @@ export function UsersPlansPage() {
             : null,
           max_forward_rules: Number(uForm.max_forward_rules || 5),
           sub_group: uForm.sub_group || undefined,
-          sub_tags: uForm.sub_tags_str
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
+          sub_tags: uForm.sub_tags,
           sub_alias: uForm.sub_alias || undefined,
           speed_limit_mbps: Number(uForm.speed_limit_mbps || 0),
           notes: uForm.notes,
         }),
       });
       setShowUser(false);
-      setUForm({ ...uForm, username: '', password: '', notes: '' });
+      setUForm({ ...uForm, username: '', password: '', sub_tags: [], notes: '' });
       toast.success('账号已创建并同步全网节点');
       await load();
     } catch (err: any) {
@@ -318,10 +316,7 @@ export function UsersPlansPage() {
           ),
           reset_day: pForm.reset_day > 0 ? Number(pForm.reset_day) : null,
           max_concurrent_ips: Number(pForm.max_concurrent_ips),
-          allowed_tags: pForm.allowed_tags
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
+          allowed_tags: pForm.allowed_tags,
           allowed_inbound_ids: pForm.allowed_inbound_ids,
           default_template_id: pForm.default_template_id || null,
         }),
@@ -486,7 +481,7 @@ export function UsersPlansPage() {
                   traffic_gb: 200,
                   reset_day: 1,
                   max_concurrent_ips: 5,
-                  allowed_tags: '',
+                  allowed_tags: [],
                   allowed_inbound_ids: [],
                   default_template_id:
                     templates[0]?.id || 'sub-tpl-mihomo-default',
@@ -855,7 +850,7 @@ export function UsersPlansPage() {
                               : 0,
                           reset_day: p.reset_day ?? 0,
                           max_concurrent_ips: p.max_concurrent_ips ?? 0,
-                          allowed_tags: (p.allowed_tags || []).join(', '),
+                          allowed_tags: p.allowed_tags || [],
                           allowed_inbound_ids: p.allowed_inbound_ids || [],
                           default_template_id:
                             p.default_template_id ||
@@ -1024,12 +1019,11 @@ export function UsersPlansPage() {
             value={uForm.sub_group}
             onChange={(e) => setUForm({ ...uForm, sub_group: e.target.value })}
           />
-          <Input
-            label="自定义标签（逗号分隔）"
-            value={uForm.sub_tags_str}
-            onChange={(e) =>
-              setUForm({ ...uForm, sub_tags_str: e.target.value })
-            }
+          <TagMultiSelect
+            label="自定义标签"
+            tags={tagOptions}
+            value={uForm.sub_tags}
+            onChange={(sub_tags) => setUForm({ ...uForm, sub_tags })}
           />
         </div>
         <div className="grid grid-cols-2 gap-3">
@@ -1122,13 +1116,11 @@ export function UsersPlansPage() {
             }
           />
         </div>
-        <Input
-          label="允许访问的节点 Tags（逗号分隔，留空表示全部）"
-          placeholder="hk, direct"
+        <TagMultiSelect
+          label="允许访问的节点标签（留空表示全部）"
+          tags={tagOptions}
           value={pForm.allowed_tags}
-          onChange={(e) =>
-            setPForm({ ...pForm, allowed_tags: e.target.value })
-          }
+          onChange={(allowed_tags) => setPForm({ ...pForm, allowed_tags })}
         />
         {inbounds.length > 0 && (
           <div className="space-y-1.5">
@@ -1279,12 +1271,11 @@ export function UsersPlansPage() {
           />
         </div>
 
-        <Input
-          label="标签 (逗号分隔)"
-          value={subCfgForm.sub_tags_str}
-          onChange={(e) =>
-            setSubCfgForm({ ...subCfgForm, sub_tags_str: e.target.value })
-          }
+        <TagMultiSelect
+          label="标签"
+          tags={tagOptions}
+          value={subCfgForm.sub_tags}
+          onChange={(sub_tags) => setSubCfgForm({ ...subCfgForm, sub_tags })}
         />
 
         <div className="space-y-1.5">

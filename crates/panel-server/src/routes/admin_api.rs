@@ -1265,6 +1265,42 @@ pub async fn list_plans(_admin: AdminUser, State(state): State<AppState>) -> Res
     }
 }
 
+pub async fn list_tags(_admin: AdminUser, State(state): State<AppState>) -> Response {
+    match state.db.list_tags().await {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpsertTagReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+}
+
+pub async fn upsert_tag(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpsertTagReq>,
+) -> Response {
+    match state.db.upsert_tag(req.id, req.name).await {
+        Ok(tag) => Json(json!({ "ok": true, "tag": tag })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+pub async fn delete_tag(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    match state.db.delete_tag(&id).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err_json(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct UpsertPlanReq {
     #[serde(default)]

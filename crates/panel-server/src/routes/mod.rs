@@ -95,6 +95,8 @@ pub fn build_admin_api_router() -> Router<AppState> {
         .route("/sni-mux/{id}", delete(ext_api::delete_sni_mux))
         .route("/plans", get(admin_api::list_plans).post(admin_api::upsert_plan))
         .route("/plans/{id}", delete(admin_api::delete_plan))
+        .route("/tags", get(admin_api::list_tags).post(admin_api::upsert_tag))
+        .route("/tags/{id}", delete(admin_api::delete_tag))
         .route("/users", get(admin_api::list_users).post(admin_api::create_user))
         .route("/users/batch", post(ext_api::batch_users_action))
         .route(

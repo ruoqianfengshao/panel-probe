@@ -4,6 +4,7 @@ pub mod nodes;
 pub mod proxies;
 pub mod stats;
 pub mod subscriptions;
+pub mod tags;
 pub mod users;
 
 use anyhow::Result;
@@ -182,6 +183,29 @@ impl Db {
             conn.execute(
                 "INSERT OR IGNORE INTO system_settings (key, value_json, updated_at) VALUES (?1, ?2, ?3)",
                 params![k, v.to_string(), now],
+            )?;
+        }
+
+        // Seed a practical starter tag catalog once. The marker prevents deleted
+        // defaults from reappearing on every restart.
+        let tags_seeded = conn
+            .query_row(
+                "SELECT 1 FROM system_settings WHERE key='tags_defaults_seeded'",
+                [],
+                |_| Ok(true),
+            )
+            .optional()?
+            .is_some();
+        if !tags_seeded {
+            for name in tags::DEFAULT_TAG_NAMES {
+                conn.execute(
+                    "INSERT OR IGNORE INTO tags (id, name, created_at) VALUES (?1, ?2, ?3)",
+                    params![uuid::Uuid::new_v4().to_string(), *name, now],
+                )?;
+            }
+            conn.execute(
+                "INSERT OR REPLACE INTO system_settings (key, value_json, updated_at) VALUES ('tags_defaults_seeded', 'true', ?1)",
+                params![now],
             )?;
         }
 
