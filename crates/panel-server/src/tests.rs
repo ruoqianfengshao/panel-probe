@@ -1667,4 +1667,82 @@ mod tests {
         let (b64, _) = crate::subscription::render::render_subscription("base64", &nodes, None, &[], "");
         assert!(!b64.trim().is_empty());
     }
+
+    #[tokio::test]
+    async fn multi_inbound_on_same_node_disambiguates_display_names() {
+        let state = test_state();
+        let node_id = "node-ppf".to_string();
+        state
+            .db
+            .create_node(
+                node_id.clone(),
+                "ppflight-lax-lift-s1".into(),
+                "US".into(),
+                "🇺🇸".into(),
+                "68.164.13.244".into(),
+                sha256_hex("tokhash"),
+                None,
+                vec![],
+                "monthly".into(),
+                0,
+                "USD".into(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        for (id, tag, port) in [
+            ("inb-1", "ppf-proxycheap", 10443),
+            ("inb-2", "ppf-urnetwork", 10444),
+            ("inb-3", "ppf-直连", 10445),
+        ] {
+            state
+                .db
+                .create_inbound(
+                    id.into(),
+                    node_id.clone(),
+                    None,
+                    tag.into(),
+                    "sing-box".into(),
+                    "vless-reality".into(),
+                    port,
+                    None,
+                    None,
+                    serde_json::json!({ "server_name": "www.microsoft.com", "private_key": "k", "public_key": "p", "short_id": "abcd" }),
+                    serde_json::json!({}),
+                    "per_user".into(),
+                    1.0,
+                    true,
+                )
+                .await
+                .unwrap();
+        }
+
+        state
+            .db
+            .create_member(
+                "u-multi".into(),
+                "u_multi".into(),
+                None,
+                uuid::Uuid::new_v4().to_string(),
+                "pw-123".into(),
+                random_token(24),
+                true,
+                None,
+                None,
+                None,
+                String::new(),
+            )
+            .await
+            .unwrap();
+
+        let user = state.db.get_user("u-multi").await.unwrap().unwrap();
+        let (nodes, _) = crate::subscription::build_user_nodes(&state.db, &user).await.unwrap();
+        assert_eq!(nodes.len(), 3);
+        let names: Vec<String> = nodes.into_iter().map(|n| n.name).collect();
+        assert!(names.iter().any(|n| n.contains("ppf-proxycheap")));
+        assert!(names.iter().any(|n| n.contains("ppf-urnetwork")));
+        assert!(names.iter().any(|n| n.contains("ppf-直连")));
+    }
 }

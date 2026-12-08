@@ -143,12 +143,22 @@ export function SubscriptionsPage() {
     nodes.forEach((n) => {
       if (n.node) nodeById.set(n.node.id, n.node);
     });
+    const inboundCounts = new Map<string, number>();
     inbounds.forEach((inb) => {
+      if (inb.enabled !== false) {
+        inboundCounts.set(inb.node_id, (inboundCounts.get(inb.node_id) || 0) + 1);
+      }
+    });
+    inbounds.forEach((inb) => {
+      if (inb.enabled === false) return;
       const hostNode = nodeById.get(inb.node_id);
       if (hostNode) {
         const prefix = hostNode.flag_emoji ? `${hostNode.flag_emoji} ` : '';
+        const multi = (inboundCounts.get(inb.node_id) || 0) > 1;
+        const label =
+          multi && inb.tag ? `${hostNode.name} · ${inb.tag}` : hostNode.name;
         list.push({
-          name: `${prefix}${hostNode.name} (${inb.protocol})`,
+          name: `${prefix}${label} | ${String(inb.protocol || '').toUpperCase()}`,
           source: '自建入站',
         });
       }

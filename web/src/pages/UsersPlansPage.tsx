@@ -5,6 +5,7 @@ import {
   Copy,
   KeyRound,
   Layers,
+  Pencil,
   Pin,
   Plus,
   RotateCcw,
@@ -105,11 +106,13 @@ export function UsersPlansPage() {
 
   const [showPlan, setShowPlan] = useState(false);
   const [pForm, setPForm] = useState({
+    id: '',
     name: '',
     traffic_gb: 200,
     reset_day: 1,
     max_concurrent_ips: 5,
     allowed_tags: '',
+    allowed_inbound_ids: [] as string[],
     default_template_id: 'sub-tpl-mihomo-default',
   });
 
@@ -302,12 +305,13 @@ export function UsersPlansPage() {
     }
   }
 
-  async function createPlan(e: React.FormEvent) {
+  async function savePlan(e: React.FormEvent) {
     e.preventDefault();
     try {
       await apiFetch('/plans', {
         method: 'POST',
         body: JSON.stringify({
+          id: pForm.id || undefined,
           name: pForm.name,
           traffic_limit_bytes: Math.round(
             Number(pForm.traffic_gb) * 1024 * 1024 * 1024
@@ -318,11 +322,12 @@ export function UsersPlansPage() {
             .split(',')
             .map((s) => s.trim())
             .filter(Boolean),
+          allowed_inbound_ids: pForm.allowed_inbound_ids,
           default_template_id: pForm.default_template_id || null,
         }),
       });
       setShowPlan(false);
-      toast.success('套餐规则已保存');
+      toast.success(pForm.id ? '套餐规则已更新' : '套餐规则已保存');
       await load();
     } catch (err: any) {
       toast.error(err.message || '保存套餐失败');
@@ -472,7 +477,23 @@ export function UsersPlansPage() {
               <span>新增车友</span>
             </Button>
           ) : (
-            <Button size="sm" onClick={() => setShowPlan(true)}>
+            <Button
+              size="sm"
+              onClick={() => {
+                setPForm({
+                  id: '',
+                  name: '',
+                  traffic_gb: 200,
+                  reset_day: 1,
+                  max_concurrent_ips: 5,
+                  allowed_tags: '',
+                  allowed_inbound_ids: [],
+                  default_template_id:
+                    templates[0]?.id || 'sub-tpl-mihomo-default',
+                });
+                setShowPlan(true);
+              }}
+            >
               <Plus className="h-3.5 w-3.5" />
               <span>新增套餐</span>
             </Button>
@@ -815,17 +836,49 @@ export function UsersPlansPage() {
                     : '不限'
                 }`}
                 action={
-                  <Button
-                    size="xs"
-                    variant="danger"
-                    onClick={async () => {
-                      await apiFetch(`/plans/${p.id}`, { method: 'DELETE' });
-                      toast.success('套餐已删除');
-                      load();
-                    }}
-                  >
-                    删除
-                  </Button>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      title="编辑套餐"
+                      onClick={() => {
+                        setPForm({
+                          id: p.id,
+                          name: p.name || '',
+                          traffic_gb:
+                            p.traffic_limit_bytes > 0
+                              ? Math.round(
+                                  (p.traffic_limit_bytes /
+                                    (1024 * 1024 * 1024)) *
+                                    100
+                                ) / 100
+                              : 0,
+                          reset_day: p.reset_day ?? 0,
+                          max_concurrent_ips: p.max_concurrent_ips ?? 0,
+                          allowed_tags: (p.allowed_tags || []).join(', '),
+                          allowed_inbound_ids: p.allowed_inbound_ids || [],
+                          default_template_id:
+                            p.default_template_id ||
+                            templates[0]?.id ||
+                            'sub-tpl-mihomo-default',
+                        });
+                        setShowPlan(true);
+                      }}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="danger"
+                      onClick={async () => {
+                        await apiFetch(`/plans/${p.id}`, { method: 'DELETE' });
+                        toast.success('套餐已删除');
+                        load();
+                      }}
+                    >
+                      删除
+                    </Button>
+                  </div>
                 }
               >
                 <div className="grid grid-cols-3 gap-2 text-xs">
@@ -842,10 +895,15 @@ export function UsersPlansPage() {
                     </div>
                   </div>
                   <div className="rounded-lg border border-divider/60 bg-default-50/40 p-2.5">
-                    <div className="text-[11px] text-default-500">允许标签</div>
+                    <div className="text-[11px] text-default-500">允许范围</div>
                     <div className="mt-0.5 truncate font-medium text-foreground">
-                      {p.allowed_tags.length
-                        ? p.allowed_tags.join(', ')
+                      {p.allowed_tags.length || (p.allowed_inbound_ids || []).length
+                        ? [
+                            ...(p.allowed_tags || []),
+                            ...((p.allowed_inbound_ids || []).length
+                              ? [`${p.allowed_inbound_ids.length} 个入站`]
+                              : []),
+                          ].join(', ')
                         : '全部节点'}
                     </div>
                   </div>
@@ -1008,12 +1066,12 @@ export function UsersPlansPage() {
         </label>
       </Modal>
 
-      {/* Create Plan Modal */}
+      {/* Create / Edit Plan Modal */}
       <Modal
         open={showPlan}
         onClose={() => setShowPlan(false)}
-        title="新增套餐模板"
-        onSubmit={createPlan}
+        title={pForm.id ? '编辑套餐规则' : '新增套餐模板'}
+        onSubmit={savePlan}
         bodyClassName="space-y-4"
         footer={
           <>
@@ -1024,7 +1082,7 @@ export function UsersPlansPage() {
             >
               取消
             </Button>
-            <Button type="submit">保存套餐</Button>
+            <Button type="submit">{pForm.id ? '保存修改' : '保存套餐'}</Button>
           </>
         }
       >
@@ -1037,7 +1095,7 @@ export function UsersPlansPage() {
         />
         <div className="grid grid-cols-3 gap-3">
           <Input
-            label="月流量上限 (GB)"
+            label="月流量上限 GB (0=不限)"
             type="number"
             value={pForm.traffic_gb}
             onChange={(e) =>
@@ -1053,7 +1111,7 @@ export function UsersPlansPage() {
             }
           />
           <Input
-            label="并发 IP 数"
+            label="并发 IP 数 (0=不限)"
             type="number"
             value={pForm.max_concurrent_ips}
             onChange={(e) =>
@@ -1072,6 +1130,35 @@ export function UsersPlansPage() {
             setPForm({ ...pForm, allowed_tags: e.target.value })
           }
         />
+        {inbounds.length > 0 && (
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-default-600">
+              允许访问的指定入站（可选，全部不选且 Tags 为空时默认全部）
+            </span>
+            <div className="max-h-32 space-y-1 overflow-y-auto rounded-lg border border-divider bg-background p-2.5">
+              {inbounds.map((inb) => (
+                <label
+                  key={inb.id}
+                  className="flex items-center gap-2 text-xs text-foreground cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={pForm.allowed_inbound_ids.includes(inb.id)}
+                    onChange={(e) => {
+                      const next = e.target.checked
+                        ? [...pForm.allowed_inbound_ids, inb.id]
+                        : pForm.allowed_inbound_ids.filter((x) => x !== inb.id);
+                      setPForm({ ...pForm, allowed_inbound_ids: next });
+                    }}
+                  />
+                  <span>
+                    {inb.tag} ({inb.protocol} · :{inb.listen_port})
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
         <Select
           label="默认订阅模板"
           value={pForm.default_template_id}
@@ -1079,6 +1166,7 @@ export function UsersPlansPage() {
             setPForm({ ...pForm, default_template_id: e.target.value })
           }
         >
+          <option value="">不指定</option>
           {templates.map((t) => (
             <option key={t.id} value={t.id}>
               {t.name} ({t.target_client})
