@@ -64,12 +64,35 @@ export function NodesPage() {
     auto_sync: false,
   });
   const [sniForm, setSniForm] = useState({
+    id: '',
     listen_port: 443,
     sni_pattern: '*.example.com',
     target_host: '127.0.0.1',
     target_port: 8443,
     is_default: false,
   });
+
+  function resetSniForm() {
+    setSniForm({
+      id: '',
+      listen_port: 443,
+      sni_pattern: '*.example.com',
+      target_host: '127.0.0.1',
+      target_port: 8443,
+      is_default: false,
+    });
+  }
+
+  function editSniRule(rule: any) {
+    setSniForm({
+      id: rule.id,
+      listen_port: Number(rule.listen_port),
+      sni_pattern: rule.sni_pattern || '',
+      target_host: rule.target_host || '127.0.0.1',
+      target_port: Number(rule.target_port),
+      is_default: Boolean(rule.is_default),
+    });
+  }
 
   async function loadSniRules(nodeId: string) {
     try {
@@ -1216,26 +1239,37 @@ export function NodesPage() {
                           </Chip>
                         )}
                       </div>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        className="text-default-400 hover:bg-danger/10 hover:text-danger"
-                        onClick={async () => {
-                          await apiFetch(`/sni-mux/${r.id}`, {
-                            method: 'DELETE',
-                          });
-                          toast.success('SNI 分流规则已删除');
-                          loadSniRules(selected.node.id);
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => editSniRule(r)}
+                          title="编辑 SNI 规则"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          className="text-default-400 hover:bg-danger/10 hover:text-danger"
+                          onClick={async () => {
+                            await apiFetch(`/sni-mux/${r.id}`, {
+                              method: 'DELETE',
+                            });
+                            toast.success('SNI 分流规则已删除');
+                            if (sniForm.id === r.id) resetSniForm();
+                            loadSniRules(selected.node.id);
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 items-end rounded-lg border border-divider/60 bg-default-50/40 p-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end rounded-lg border border-divider/60 bg-default-50/40 p-2.5">
                 <Input
                   label="复用端口"
                   type="number"
@@ -1253,6 +1287,14 @@ export function NodesPage() {
                   value={sniForm.sni_pattern}
                   onChange={(e) =>
                     setSniForm({ ...sniForm, sni_pattern: e.target.value })
+                  }
+                  className="h-8 text-xs"
+                />
+                <Input
+                  label="目标主机"
+                  value={sniForm.target_host}
+                  onChange={(e) =>
+                    setSniForm({ ...sniForm, target_host: e.target.value })
                   }
                   className="h-8 text-xs"
                 />
@@ -1278,28 +1320,50 @@ export function NodesPage() {
                   />
                   <span>默认回落</span>
                 </label>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={async () => {
-                    try {
-                      await apiFetch('/sni-mux', {
-                        method: 'POST',
-                        body: JSON.stringify({
-                          node_id: selected.node.id,
-                          ...sniForm,
-                        }),
-                      });
-                      toast.success('SNI 复用规则已保存并同步');
-                      loadSniRules(selected.node.id);
-                    } catch (err: any) {
-                      toast.error(err.message || '保存失败');
-                    }
-                  }}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>添加</span>
-                </Button>
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={async () => {
+                      try {
+                        await apiFetch('/sni-mux', {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            node_id: selected.node.id,
+                            ...sniForm,
+                            id: sniForm.id || undefined,
+                          }),
+                        });
+                        toast.success(
+                          sniForm.id
+                            ? 'SNI 复用规则已更新并同步'
+                            : 'SNI 复用规则已保存并同步'
+                        );
+                        resetSniForm();
+                        loadSniRules(selected.node.id);
+                      } catch (err: any) {
+                        toast.error(err.message || '保存失败');
+                      }
+                    }}
+                  >
+                    {sniForm.id ? (
+                      <Pencil className="h-3.5 w-3.5" />
+                    ) : (
+                      <Plus className="h-3.5 w-3.5" />
+                    )}
+                    <span>{sniForm.id ? '保存' : '添加'}</span>
+                  </Button>
+                  {sniForm.id && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={resetSniForm}
+                    >
+                      取消
+                    </Button>
+                  )}
+                </div>
               </div>
             </div>
 

@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Pencil,
   Plus,
   Rss,
   Trash2,
@@ -37,6 +38,7 @@ export function MemberPortalPage({
   const [showAdd, setShowAdd] = useState(false);
   const [copied, setCopied] = useState('');
   const [form, setForm] = useState({
+    id: '',
     name: '',
     node_id: '',
     protocol: 'tcp+udp',
@@ -96,6 +98,20 @@ export function MemberPortalPage({
     }
   }
 
+  function openForward(rule?: any) {
+    setForm({
+      id: rule?.id || '',
+      name: rule?.name || '',
+      node_id: rule?.node_id || data?.available_nodes?.[0]?.id || '',
+      protocol: rule?.protocol || 'tcp+udp',
+      listen_port: Number(rule?.listen_port ?? 22001),
+      target_host: rule?.target_host || '',
+      target_port: Number(rule?.target_port ?? 443),
+      tunnel_mode: rule?.tunnel_mode || 'direct',
+    });
+    setShowAdd(true);
+  }
+
   async function handleCopy(k: string, val: string) {
     if (await copyText(val)) {
       setCopied(k);
@@ -116,7 +132,7 @@ export function MemberPortalPage({
         }
         actions={
           activeTab === 'forwards' ? (
-            <Button size="sm" onClick={() => setShowAdd(true)}>
+            <Button size="sm" onClick={() => openForward()}>
               <Plus className="h-3.5 w-3.5" />
               <span>新建转发规则</span>
             </Button>
@@ -182,20 +198,30 @@ export function MemberPortalPage({
                     </span>
                   }
                   right={
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      className="text-default-400 hover:bg-danger/10 hover:text-danger"
-                      onClick={async () => {
-                        await apiFetch(`/portal/forwards/${r.id}`, {
-                          method: 'DELETE',
-                        });
-                        toast.success('已删除');
-                        load();
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => openForward(r)}
+                        title="编辑转发规则"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        className="text-default-400 hover:bg-danger/10 hover:text-danger"
+                        onClick={async () => {
+                          await apiFetch(`/portal/forwards/${r.id}`, {
+                            method: 'DELETE',
+                          });
+                          toast.success('已删除');
+                          load();
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   }
                 />
               );
@@ -309,7 +335,7 @@ export function MemberPortalPage({
       <Modal
         open={showAdd}
         onClose={() => setShowAdd(false)}
-        title="新建个人转发规则"
+        title={form.id ? '编辑个人转发规则' : '新建个人转发规则'}
         onSubmit={createForward}
         bodyClassName="space-y-4"
         footer={

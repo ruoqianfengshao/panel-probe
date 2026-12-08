@@ -766,7 +766,13 @@ pub async fn upsert_certificate(
     State(state): State<AppState>,
     Json(req): Json<UpsertCertReq>,
 ) -> Response {
+    let existing_id = req.id.clone();
     let id = req.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let existing_cert = if let Some(existing_id) = existing_id.as_deref() {
+        state.db.get_certificate_secret(existing_id).await.ok().flatten()
+    } else {
+        None
+    };
     let creds_enc = match req.credentials {
         Some(v) if !v.is_null() => match state.cipher.encrypt_str(&v.to_string()) {
             Ok(b) => Some(b),
@@ -776,7 +782,11 @@ pub async fn upsert_certificate(
     };
 
     let (mut cert_pem, mut key_pem, mut expires_at) = (req.cert_pem, req.key_pem, None);
-    if req.provider == "self_signed" && cert_pem.trim().is_empty() {
+    let self_signed_needs_issue = match &existing_cert {
+        Some(cert) => cert.cert_pem.trim().is_empty() || cert.domain != req.domain,
+        None => true,
+    };
+    if req.provider == "self_signed" && cert_pem.trim().is_empty() && self_signed_needs_issue {
         match generate_self_signed(&req.domain) {
             Ok((c, k, exp)) => {
                 cert_pem = c;

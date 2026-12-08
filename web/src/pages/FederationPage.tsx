@@ -4,6 +4,7 @@ import {
   Copy,
   Download,
   Globe,
+  Pencil,
   Plus,
   Share2,
   Trash2,
@@ -32,6 +33,7 @@ export function FederationPage() {
     data: any;
   } | null>(null);
   const [form, setForm] = useState({
+    id: '',
     name: '',
     direction: 'outbound',
     peer_url: '',
@@ -62,6 +64,7 @@ export function FederationPage() {
         {
           method: 'POST',
           body: JSON.stringify({
+            id: form.id || undefined,
             name: form.name,
             direction: form.direction,
             peer_url: form.peer_url,
@@ -92,6 +95,26 @@ export function FederationPage() {
     }
   }
 
+  function openShare(item?: any) {
+    setForm({
+      id: item?.id || '',
+      name: item?.name || '',
+      direction: item?.direction || 'outbound',
+      peer_url: item?.peer_url || '',
+      remote_token: '',
+      quota_gb: item?.quota_bytes
+        ? Number(item.quota_bytes) / 1024 / 1024 / 1024
+        : item
+        ? 0
+        : 500,
+      allowed_node_ids: Array.isArray(item?.allowed_node_ids)
+        ? item.allowed_node_ids
+        : [],
+      notes: item?.notes || '',
+    });
+    setShowModal(true);
+  }
+
   return (
     <PageShell>
       <PageHeader
@@ -101,18 +124,7 @@ export function FederationPage() {
         actions={
           <Button
             size="sm"
-            onClick={() => {
-              setForm({
-                name: '',
-                direction: 'outbound',
-                peer_url: '',
-                remote_token: '',
-                quota_gb: 500,
-                allowed_node_ids: [],
-                notes: '',
-              });
-              setShowModal(true);
-            }}
+            onClick={() => openShare()}
           >
             <Plus className="h-3.5 w-3.5" />
             <span>新增联邦共享</span>
@@ -194,6 +206,14 @@ export function FederationPage() {
               }
               action={
                 <div className="flex items-center gap-1">
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => openShare(item)}
+                    title="编辑联邦共享"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </Button>
                   {item.direction === 'inbound' && (
                     <Button
                       size="xs"
@@ -276,7 +296,7 @@ export function FederationPage() {
       <Modal
         open={showModal}
         onClose={() => setShowModal(false)}
-        title="配置跨面板联邦共享"
+        title={form.id ? '编辑跨面板联邦共享' : '配置跨面板联邦共享'}
         onSubmit={submit}
         bodyClassName="space-y-4"
         footer={
@@ -366,7 +386,8 @@ export function FederationPage() {
               onChange={(e) =>
                 setForm({ ...form, remote_token: e.target.value })
               }
-              required
+              required={!form.id}
+              hint={form.id ? '留空则保留现有 Token' : undefined}
             />
           </>
         )}

@@ -10,6 +10,7 @@ import {
   FlaskConical,
   GitBranch,
   Link2,
+  Pencil,
   Plus,
   RefreshCw,
   Save,
@@ -65,6 +66,7 @@ export function SubscriptionsPage() {
 
   const [showExt, setShowExt] = useState(false);
   const [extForm, setExtForm] = useState({
+    id: '',
     name: '',
     source_type: 'sub_url',
     source_url: '',
@@ -72,10 +74,13 @@ export function SubscriptionsPage() {
     name_prefix: '[外部]',
     include_regex: '',
     exclude_regex: '',
+    update_interval_min: 360,
+    enabled: true,
   });
 
   const [showRule, setShowRule] = useState(false);
   const [ruleForm, setRuleForm] = useState({
+    id: '',
     name: 'cn_domain',
     format: 'yaml',
     behavior: 'domain',
@@ -277,6 +282,36 @@ export function SubscriptionsPage() {
     }
   }
 
+  function openExtSource(s?: any) {
+    setExtForm({
+      id: s?.id || '',
+      name: s?.name || '',
+      source_type: s?.source_type || 'sub_url',
+      source_url: s?.source_url || '',
+      manual_content: s?.manual_content || '',
+      name_prefix: s?.name_prefix ?? '[外部]',
+      include_regex: s?.include_regex || '',
+      exclude_regex: s?.exclude_regex || '',
+      update_interval_min: Number(s?.update_interval_min ?? 360),
+      enabled: s?.enabled !== false,
+    });
+    setShowExt(true);
+  }
+
+  function openRuleProvider(r?: any) {
+    setRuleForm({
+      id: r?.id || '',
+      name: r?.name || 'cn_domain',
+      format: r?.format || 'yaml',
+      behavior: r?.behavior || 'domain',
+      upstream_url:
+        r?.upstream_url ||
+        'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml',
+      use_gh_proxy: r?.use_gh_proxy !== false,
+    });
+    setShowRule(true);
+  }
+
   async function saveRule(e: React.FormEvent) {
     e.preventDefault();
     try {
@@ -285,7 +320,7 @@ export function SubscriptionsPage() {
         body: JSON.stringify(ruleForm),
       });
       setShowRule(false);
-      toast.success('规则集已创建');
+      toast.success(ruleForm.id ? '规则集已更新' : '规则集已创建');
       await load();
     } catch (err: any) {
       toast.error(err.message || '保存规则集失败');
@@ -481,13 +516,13 @@ export function SubscriptionsPage() {
               </>
             )}
             {tab === 'external' && (
-              <Button size="sm" onClick={() => setShowExt(true)}>
+              <Button size="sm" onClick={() => openExtSource()}>
                 <Plus className="h-3.5 w-3.5" />
                 <span>导入外部源 / 散节点</span>
               </Button>
             )}
             {tab === 'rules' && (
-              <Button size="sm" onClick={() => setShowRule(true)}>
+              <Button size="sm" onClick={() => openRuleProvider()}>
                 <Plus className="h-3.5 w-3.5" />
                 <span>托管规则集</span>
               </Button>
@@ -679,6 +714,14 @@ export function SubscriptionsPage() {
                   <div className="flex flex-wrap items-center gap-1">
                     <Button
                       size="xs"
+                      variant="ghost"
+                      onClick={() => openExtSource(s)}
+                      title="编辑外部源"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </Button>
+                    <Button
+                      size="xs"
                       variant="outline"
                       disabled={probingExtId === s.id}
                       onClick={async () => {
@@ -820,6 +863,14 @@ export function SubscriptionsPage() {
                   <div className="flex items-center gap-1">
                     <Button
                       size="xs"
+                      variant="ghost"
+                      onClick={() => openRuleProvider(r)}
+                      title="编辑规则集"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </Button>
+                    <Button
+                      size="xs"
                       variant="outline"
                       onClick={async () => {
                         await apiFetch(`/rule-providers/${r.id}/sync`, {
@@ -914,7 +965,7 @@ export function SubscriptionsPage() {
       <Modal
         open={showExt}
         onClose={() => setShowExt(false)}
-        title="添加外部订阅源 / 手动散节点"
+        title={extForm.id ? '编辑外部订阅源 / 手动散节点' : '添加外部订阅源 / 手动散节点'}
         onSubmit={saveExt}
         bodyClassName="space-y-4"
         footer={
@@ -990,13 +1041,37 @@ export function SubscriptionsPage() {
             }
           />
         </div>
+        <div className="grid grid-cols-2 items-end gap-3">
+          <Input
+            label="更新间隔（分钟）"
+            type="number"
+            min={0}
+            value={extForm.update_interval_min}
+            onChange={(e) =>
+              setExtForm({
+                ...extForm,
+                update_interval_min: Number(e.target.value),
+              })
+            }
+          />
+          <label className="flex items-center gap-2 pb-2 text-xs text-default-600 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={extForm.enabled}
+              onChange={(e) =>
+                setExtForm({ ...extForm, enabled: e.target.checked })
+              }
+            />
+            <span>启用定时同步</span>
+          </label>
+        </div>
       </Modal>
 
       {/* Rule Provider Modal */}
       <Modal
         open={showRule}
         onClose={() => setShowRule(false)}
-        title="新增本地托管规则集"
+        title={ruleForm.id ? '编辑本地托管规则集' : '新增本地托管规则集'}
         onSubmit={saveRule}
         bodyClassName="space-y-4"
         footer={

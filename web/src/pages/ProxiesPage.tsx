@@ -135,6 +135,7 @@ export function ProxiesPage() {
 
   const [showCert, setShowCert] = useState(false);
   const [certForm, setCertForm] = useState({
+    id: '',
     domain: '',
     provider: 'cloudflare',
     api_token: '',
@@ -433,6 +434,7 @@ export function ProxiesPage() {
       await apiFetch('/certificates', {
         method: 'POST',
         body: JSON.stringify({
+          id: certForm.id || undefined,
           domain: certForm.domain,
           provider: certForm.provider,
           credentials: creds,
@@ -450,6 +452,21 @@ export function ProxiesPage() {
     } catch (err: any) {
       toast.error(err.message || '保存证书失败');
     }
+  }
+
+  function openCert(c?: any) {
+    setCertForm({
+      id: c?.id || '',
+      domain: c?.domain || '',
+      provider: c?.provider || 'cloudflare',
+      api_token: '',
+      zone_id: '',
+      access_key_id: '',
+      access_key_secret: '',
+      cert_pem: '',
+      key_pem: '',
+    });
+    setShowCert(true);
   }
 
   async function submitOutbound(e: React.FormEvent) {
@@ -607,7 +624,7 @@ export function ProxiesPage() {
               <span>新建出站</span>
             </Button>
           ) : (
-            <Button size="sm" onClick={() => setShowCert(true)}>
+            <Button size="sm" onClick={() => openCert()}>
               <Plus className="h-3.5 w-3.5" />
               <span>添加证书</span>
             </Button>
@@ -800,9 +817,19 @@ export function ProxiesPage() {
                   c.expires_at
                 )}`}
                 action={
-                  <Chip color={c.has_cert ? 'success' : 'warning'} size="sm">
-                    {c.has_cert ? '已签发' : '待签发'}
-                  </Chip>
+                  <div className="flex items-center gap-1">
+                    <Chip color={c.has_cert ? 'success' : 'warning'} size="sm">
+                      {c.has_cert ? '已签发' : '待签发'}
+                    </Chip>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => openCert(c)}
+                      title="编辑证书配置"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 }
               >
                 <div className="space-y-3">
@@ -1207,7 +1234,7 @@ export function ProxiesPage() {
       <Modal
         open={showCert}
         onClose={() => setShowCert(false)}
-        title="添加 SSL/TLS 证书"
+        title={certForm.id ? '编辑 SSL/TLS 证书' : '添加 SSL/TLS 证书'}
         onSubmit={submitCert}
         bodyClassName="space-y-4"
         footer={
@@ -1261,7 +1288,8 @@ export function ProxiesPage() {
               onChange={(e) =>
                 setCertForm({ ...certForm, api_token: e.target.value })
               }
-              required
+              required={!certForm.id}
+              hint={certForm.id ? '留空则保留现有 Token' : undefined}
             />
             <Input
               label="Zone ID (可选，自动解析)"
@@ -1280,7 +1308,8 @@ export function ProxiesPage() {
               onChange={(e) =>
                 setCertForm({ ...certForm, access_key_id: e.target.value })
               }
-              required
+              required={!certForm.id}
+              hint={certForm.id ? '留空则保留现有 Secret' : undefined}
             />
             <Input
               label="Aliyun AccessKeySecret"
@@ -1292,29 +1321,29 @@ export function ProxiesPage() {
                   access_key_secret: e.target.value,
                 })
               }
-              required
+              required={!certForm.id}
             />
           </div>
         )}
         {certForm.provider === 'custom' && (
           <>
             <Textarea
-              label="证书链 PEM (fullchain.pem)"
+              label={certForm.id ? '证书链 PEM（留空保留现有）' : '证书链 PEM (fullchain.pem)'}
               rows={4}
               value={certForm.cert_pem}
               onChange={(e) =>
                 setCertForm({ ...certForm, cert_pem: e.target.value })
               }
-              required
+              required={!certForm.id}
             />
             <Textarea
-              label="私钥 PEM (privkey.pem，AEAD 加密存储)"
+              label={certForm.id ? '私钥 PEM（留空保留现有）' : '私钥 PEM (privkey.pem，AEAD 加密存储)'}
               rows={4}
               value={certForm.key_pem}
               onChange={(e) =>
                 setCertForm({ ...certForm, key_pem: e.target.value })
               }
-              required
+              required={!certForm.id}
             />
           </>
         )}
