@@ -102,7 +102,7 @@ impl Db {
                 ],
             )?;
             // Pre-populate default desired kernel specs (disabled until an inbound references them, or user enables)
-            for (k, ver) in [("sing-box", "1.11.4"), ("xray", "25.1.30"), ("snell", "4.1.1"), ("mieru", "3.12.0")] {
+            for (k, ver) in [("sing-box", "1.11.4"), ("xray", "26.3.27"), ("snell", "4.1.1"), ("mieru", "3.12.0")] {
                 conn.execute(
                     "INSERT INTO node_kernels (node_id, kernel_type, desired_version, enabled) VALUES (?1, ?2, ?3, 0)",
                     params![id, k, ver],

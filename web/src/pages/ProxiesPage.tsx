@@ -129,7 +129,7 @@ export function ProxiesPage() {
     cert_id: '',
     traffic_multiplier: 1.0,
     settings:
-      '{\n  "server_name": "www.microsoft.com",\n  "flow": "xtls-rprx-vision"\n}',
+      '{\n  "server_name": "www.tesla.com",\n  "flow": "xtls-rprx-vision"\n}',
     override_json: '{}',
   });
 
@@ -594,7 +594,7 @@ export function ProxiesPage() {
                   cert_id: '',
                   traffic_multiplier: 1.0,
                   settings:
-                    '{\n  "server_name": "www.microsoft.com",\n  "flow": "xtls-rprx-vision"\n}',
+                    '{\n  "server_name": "www.tesla.com",\n  "flow": "xtls-rprx-vision"\n}',
                   override_json: '{}',
                 });
                 setShowInbound(true);

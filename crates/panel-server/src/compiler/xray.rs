@@ -62,8 +62,8 @@ pub fn compile_xray_config(
                     .collect();
 
                 let stream_settings = if is_reality {
-                    let sni = s.get("server_name").and_then(|v| v.as_str()).unwrap_or("www.apple.com");
-                    let dest = s.get("dest").and_then(|v| v.as_str()).unwrap_or("www.apple.com:443");
+                    let sni = s.get("server_name").and_then(|v| v.as_str()).unwrap_or("www.tesla.com");
+                    let dest = s.get("dest").and_then(|v| v.as_str()).unwrap_or("www.tesla.com:443");
                     let priv_key = s.get("private_key").and_then(|v| v.as_str()).unwrap_or("");
                     let short_id = s.get("short_id").and_then(|v| v.as_str()).unwrap_or("0123456789abcdef");
                     let xver = s.get("xver").and_then(|v| v.as_u64()).unwrap_or(0);

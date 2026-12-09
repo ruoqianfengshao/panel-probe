@@ -220,8 +220,8 @@ impl Db {
                     "vless-reality",
                     443,
                     serde_json::json!({
-                        "server_name": "www.microsoft.com",
-                        "handshake_server": "www.microsoft.com",
+                        "server_name": "www.tesla.com",
+                        "handshake_server": "www.tesla.com",
                         "handshake_port": 443,
                         "flow": "xtls-rprx-vision",
                         "auto_generate_keys": true
@@ -248,8 +248,8 @@ impl Db {
                     "vless-reality",
                     443,
                     serde_json::json!({
-                        "server_name": "www.apple.com",
-                        "dest": "www.apple.com:443",
+                        "server_name": "www.tesla.com",
+                        "dest": "www.tesla.com:443",
                         "flow": "xtls-rprx-vision",
                         "auto_generate_keys": true
                     }),

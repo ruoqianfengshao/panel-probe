@@ -79,7 +79,7 @@ pub fn compile_singbox_config(
                 });
 
                 if is_reality {
-                    let sni = s.get("server_name").and_then(|v| v.as_str()).unwrap_or("www.microsoft.com");
+                    let sni = s.get("server_name").and_then(|v| v.as_str()).unwrap_or("www.tesla.com");
                     let hs_server = s.get("handshake_server").and_then(|v| v.as_str()).unwrap_or(sni);
                     let hs_port = s.get("handshake_port").and_then(|v| v.as_u64()).unwrap_or(443);
                     let priv_key = s.get("private_key").and_then(|v| v.as_str()).unwrap_or("");
