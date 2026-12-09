@@ -62,10 +62,13 @@ interface EdgeItem {
   inCycle?: boolean;
 }
 
-const CARD_W = 248;
-const CARD_H = 128;
+const CARD_W = 264;
+const CARD_H = 164;
+const IN_PORT_Y = Math.round(CARD_H / 2);
+const EXTRA_PORT_Y = CARD_H - 40;
+const DIALER_PORT_Y = CARD_H - 16;
 const SINK_W = 148;
-const SINK_H = 54;
+const SINK_H = 56;
 const BUILTINS = ['DIRECT', 'REJECT'] as const;
 
 function autoLayoutPositions(groups: VisualGroup[]): Record<string, Pos> {
@@ -121,8 +124,8 @@ function autoLayoutPositions(groups: VisualGroup[]): Record<string, Pos> {
   });
 
   const positions: Record<string, Pos> = {};
-  const colGap = 320;
-  const rowGap = 164;
+  const colGap = 380;
+  const rowGap = 204;
   const padX = 48;
   const padY = 48;
 
@@ -148,14 +151,39 @@ function autoLayoutPositions(groups: VisualGroup[]): Record<string, Pos> {
   return positions;
 }
 
-function cubicPath(x1: number, y1: number, x2: number, y2: number) {
-  const dx = Math.max(48, Math.abs(x2 - x1) * 0.48);
-  const c1x = x1 + dx;
-  const c2x = x2 - dx;
-  const path = `M ${x1} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${x2} ${y2}`;
+function cubicPath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  spreadOffset = 0
+) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+
+  // Backward or near-vertical edge: route around cards instead of cutting through them
+  if (dx < 28) {
+    const loopOut = Math.min(110, Math.max(56, Math.abs(dx) * 0.25 + 48));
+    const detourY = Math.abs(dy) < 40 ? (dy >= 0 ? 72 : -72) : dy * 0.15;
+    const c1x = x1 + loopOut;
+    const c1y = y1 + detourY + spreadOffset;
+    const c2x = x2 - loopOut;
+    const c2y = y2 - detourY + spreadOffset;
+    const path = `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`;
+    const midX = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
+    const midY = 0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2;
+    return { path, midX, midY };
+  }
+
+  const handle = Math.max(52, Math.min(160, dx * 0.48));
+  const c1x = x1 + handle;
+  const c2x = x2 - handle;
+  const c1y = y1 + spreadOffset;
+  const c2y = y2 + spreadOffset * 0.5;
+  const path = `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`;
   // Cubic midpoint at t = 0.5
   const midX = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
-  const midY = 0.125 * y1 + 0.375 * y1 + 0.375 * y2 + 0.125 * y2;
+  const midY = 0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2;
   return { path, midX, midY };
 }
 
@@ -473,7 +501,8 @@ export function GroupFlowEditor({
     e.preventDefault();
     const pos = positions[`group:${fromIdx}`] || { x: 0, y: 0 };
     const startX = pos.x + CARD_W;
-    const startY = pos.y + (kind === 'extra' ? 46 : 86);
+    const startY =
+      pos.y + (kind === 'extra' ? EXTRA_PORT_Y : DIALER_PORT_Y);
     setSelectedIdx(fromIdx);
     setWireDrag({
       fromIdx,
@@ -735,113 +764,409 @@ export function GroupFlowEditor({
             }}
             className="absolute inset-0"
           >
-            {/* SVG Edges Layer */}
-            <svg
-              className="pointer-events-none absolute left-0 top-0 overflow-visible"
-              width="1"
-              height="1"
-            >
-              <defs>
-                <marker
-                  id="arrow-extra"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--default-400)" />
-                </marker>
-                <marker
-                  id="arrow-dialer"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--warning)" />
-                </marker>
-                <marker
-                  id="arrow-danger"
-                  viewBox="0 0 10 10"
-                  refX="8"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--danger)" />
-                </marker>
-              </defs>
+            {(() => {
+              const portBuckets = new Map<string, EdgeItem[]>();
+              edges.forEach((edge) => {
+                const key = `${edge.fromIdx}:${edge.kind}`;
+                const arr = portBuckets.get(key) || [];
+                arr.push(edge);
+                portBuckets.set(key, arr);
+              });
 
-              {edges.map((edge) => {
-                const fromPos = positions[`group:${edge.fromIdx}`];
-                const toPos = positions[edge.toKey];
-                if (!fromPos || !toPos) return null;
+              const computedEdges = edges
+                .map((edge) => {
+                  const fromPos = positions[`group:${edge.fromIdx}`];
+                  const toPos = positions[edge.toKey];
+                  if (!fromPos || !toPos) return null;
 
-                const isSink = edge.toKey.startsWith('builtin:');
-                const x1 = fromPos.x + CARD_W;
-                const y1 = fromPos.y + (edge.kind === 'extra' ? 46 : 88);
-                const x2 = toPos.x;
-                const y2 = toPos.y + (isSink ? SINK_H / 2 : 62);
+                  const siblings =
+                    portBuckets.get(`${edge.fromIdx}:${edge.kind}`) || [];
+                  const sibIdx = siblings.indexOf(edge);
+                  const spreadOffset =
+                    siblings.length > 1
+                      ? (sibIdx - (siblings.length - 1) / 2) * 18
+                      : 0;
 
-                const { path, midX, midY } = cubicPath(x1, y1, x2, y2);
-                const isRelated =
-                  edge.fromIdx === selectedIdx ||
-                  edge.toKey === `group:${selectedIdx}` ||
-                  hoveredEdge === edge.id;
+                  const isSink = edge.toKey.startsWith('builtin:');
+                  const x1 = fromPos.x + CARD_W + 5;
+                  const y1 =
+                    fromPos.y +
+                    (edge.kind === 'extra' ? EXTRA_PORT_Y : DIALER_PORT_Y);
+                  const x2 = toPos.x - 8;
+                  const y2 = toPos.y + (isSink ? SINK_H / 2 : IN_PORT_Y);
 
-                const strokeColor = edge.inCycle
-                  ? 'var(--danger)'
-                  : edge.kind === 'dialer'
-                  ? 'var(--warning)'
-                  : isRelated
-                  ? 'var(--foreground)'
-                  : 'var(--default-400)';
+                  const { path, midX, midY } = cubicPath(
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    spreadOffset
+                  );
+                  const isRelated =
+                    edge.fromIdx === selectedIdx ||
+                    edge.toKey === `group:${selectedIdx}` ||
+                    hoveredEdge === edge.id;
 
-                const markerId = edge.inCycle
-                  ? 'url(#arrow-danger)'
-                  : edge.kind === 'dialer'
-                  ? 'url(#arrow-dialer)'
-                  : 'url(#arrow-extra)';
+                  const strokeColor = edge.inCycle
+                    ? 'var(--danger)'
+                    : edge.kind === 'dialer'
+                    ? 'var(--warning)'
+                    : isRelated
+                    ? 'var(--default-700)'
+                    : 'var(--default-300)';
 
-                return (
-                  <g
-                    key={edge.id}
-                    className="pointer-events-auto"
-                    onMouseEnter={() => setHoveredEdge(edge.id)}
-                    onMouseLeave={() =>
-                      setHoveredEdge((cur) => (cur === edge.id ? null : cur))
-                    }
+                  const markerId = edge.inCycle
+                    ? 'url(#arrow-danger)'
+                    : edge.kind === 'dialer'
+                    ? 'url(#arrow-dialer)'
+                    : isRelated
+                    ? 'url(#arrow-extra-active)'
+                    : 'url(#arrow-extra)';
+
+                  return {
+                    edge,
+                    path,
+                    midX,
+                    midY,
+                    isRelated,
+                    strokeColor,
+                    markerId,
+                  };
+                })
+                .filter((x): x is NonNullable<typeof x> => x !== null);
+
+              return (
+                <>
+                  {/* SVG Edges Layer (behind nodes) */}
+                  <svg
+                    className="pointer-events-none absolute left-0 top-0 z-0 overflow-visible"
+                    width="1"
+                    height="1"
                   >
-                    {/* Wide invisible hit target for easy hover/disconnect */}
-                    <path
-                      d={path}
-                      fill="none"
-                      stroke="transparent"
-                      strokeWidth={14}
-                      className="cursor-pointer"
-                    />
-                    <path
-                      d={path}
-                      fill="none"
-                      stroke={strokeColor}
-                      strokeWidth={isRelated ? 2.2 : 1.5}
-                      strokeDasharray={edge.kind === 'dialer' ? '6 4' : undefined}
-                      markerEnd={markerId}
-                      opacity={isRelated ? 0.95 : 0.65}
-                    />
-                    {(edge.kind === 'dialer' || hoveredEdge === edge.id) && (
-                      <foreignObject
-                        x={midX - 44}
-                        y={midY - 12}
-                        width={88}
-                        height={24}
+                    <defs>
+                      <marker
+                        id="arrow-extra"
+                        viewBox="0 0 10 10"
+                        refX="8"
+                        refY="5"
+                        markerWidth="6"
+                        markerHeight="6"
+                        orient="auto-start-reverse"
                       >
-                        <div className="flex h-full items-center justify-center">
+                        <path
+                          d="M 0 1 L 10 5 L 0 9 z"
+                          fill="var(--default-300)"
+                        />
+                      </marker>
+                      <marker
+                        id="arrow-extra-active"
+                        viewBox="0 0 10 10"
+                        refX="8"
+                        refY="5"
+                        markerWidth="6"
+                        markerHeight="6"
+                        orient="auto-start-reverse"
+                      >
+                        <path
+                          d="M 0 1 L 10 5 L 0 9 z"
+                          fill="var(--default-700)"
+                        />
+                      </marker>
+                      <marker
+                        id="arrow-dialer"
+                        viewBox="0 0 10 10"
+                        refX="8"
+                        refY="5"
+                        markerWidth="6"
+                        markerHeight="6"
+                        orient="auto-start-reverse"
+                      >
+                        <path
+                          d="M 0 1 L 10 5 L 0 9 z"
+                          fill="var(--warning)"
+                        />
+                      </marker>
+                      <marker
+                        id="arrow-danger"
+                        viewBox="0 0 10 10"
+                        refX="8"
+                        refY="5"
+                        markerWidth="6"
+                        markerHeight="6"
+                        orient="auto-start-reverse"
+                      >
+                        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--danger)" />
+                      </marker>
+                    </defs>
+
+                    {computedEdges.map(
+                      ({
+                        edge,
+                        path,
+                        isRelated,
+                        strokeColor,
+                        markerId,
+                      }) => (
+                        <g
+                          key={edge.id}
+                          className="pointer-events-auto"
+                          onMouseEnter={() => setHoveredEdge(edge.id)}
+                          onMouseLeave={() =>
+                            setHoveredEdge((cur) =>
+                              cur === edge.id ? null : cur
+                            )
+                          }
+                        >
+                          {/* Wide invisible hit target for easy hover/disconnect */}
+                          <path
+                            d={path}
+                            fill="none"
+                            stroke="transparent"
+                            strokeWidth={16}
+                            className="cursor-pointer"
+                          />
+                          <path
+                            d={path}
+                            fill="none"
+                            stroke={strokeColor}
+                            strokeWidth={isRelated ? 2.2 : 1.6}
+                            strokeDasharray={
+                              edge.kind === 'dialer' ? '6 4' : undefined
+                            }
+                            markerEnd={markerId}
+                            opacity={isRelated ? 0.95 : 0.8}
+                          />
+                        </g>
+                      )
+                    )}
+
+                    {/* Active Dragged Wire Preview */}
+                    {wireDrag && (
+                      <path
+                        d={
+                          cubicPath(
+                            wireDrag.startX,
+                            wireDrag.startY,
+                            wireDrag.curX,
+                            wireDrag.curY
+                          ).path
+                        }
+                        fill="none"
+                        stroke={
+                          wireDrag.kind === 'dialer'
+                            ? 'var(--warning)'
+                            : 'var(--default-700)'
+                        }
+                        strokeWidth={2}
+                        strokeDasharray={
+                          wireDrag.kind === 'dialer' ? '5 4' : '3 3'
+                        }
+                      />
+                    )}
+                  </svg>
+
+                  {/* Built-in Targets (DIRECT / REJECT) */}
+                  {BUILTINS.map((b) => {
+                    const p = positions[`builtin:${b}`] || { x: 640, y: 80 };
+                    const isDropHover =
+                      wireDrag?.hoverTargetKey === `builtin:${b}`;
+                    return (
+                      <div
+                        key={b}
+                        onMouseDown={(e) => startNodeDrag(e, `builtin:${b}`)}
+                        style={{
+                          left: p.x,
+                          top: p.y,
+                          width: SINK_W,
+                          height: SINK_H,
+                        }}
+                        className={cn(
+                          'absolute z-10 flex items-center justify-between rounded-lg border bg-content1 px-3 shadow-xs transition-shadow cursor-move',
+                          isDropHover
+                            ? 'border-foreground ring-2 ring-ring/30'
+                            : 'border-divider/80'
+                        )}
+                      >
+                        <span
+                          aria-hidden
+                          className={cn(
+                            'pointer-events-none absolute -left-1.5 top-1/2 -translate-y-1/2 h-3 w-3 rounded-full border-2 border-content1 transition-transform',
+                            isDropHover
+                              ? 'scale-125 bg-foreground'
+                              : 'bg-default-300'
+                          )}
+                        />
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={cn(
+                              'h-2 w-2 rounded-full',
+                              b === 'DIRECT' ? 'bg-success' : 'bg-danger'
+                            )}
+                          />
+                          <div>
+                            <div className="font-mono text-xs font-semibold text-foreground">
+                              {b}
+                            </div>
+                            <div className="text-[10px] text-default-400">
+                              {b === 'DIRECT' ? '直连出口' : '阻断流量'}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Strategy Group Nodes */}
+                  {groups.map((g, idx) => {
+                    const pos = positions[`group:${idx}`] || {
+                      x: 40,
+                      y: 40 + idx * 140,
+                    };
+                    const isSelected = idx === selectedIdx;
+                    const isCyclic = cyclicNames.has(g.name);
+                    const isDropHover =
+                      wireDrag?.hoverTargetKey === `group:${idx}`;
+                    const matchCount = matchedByIdx[idx]?.length || 0;
+                    const hasDialer = Boolean(g.dialer_proxy?.trim());
+
+                    return (
+                      <div
+                        key={`${idx}`}
+                        onMouseDown={(e) => startNodeDrag(e, `group:${idx}`, idx)}
+                        style={{
+                          left: pos.x,
+                          top: pos.y,
+                          width: CARD_W,
+                          height: CARD_H,
+                        }}
+                        className={cn(
+                          'absolute flex flex-col justify-between rounded-xl border bg-content1 shadow-sm transition-shadow cursor-move',
+                          isSelected ? 'z-20' : 'z-10',
+                          isCyclic
+                            ? 'border-danger ring-2 ring-danger/25'
+                            : isDropHover
+                            ? 'border-foreground ring-2 ring-ring/35'
+                            : isSelected
+                            ? 'border-foreground ring-2 ring-ring/20 shadow-md'
+                            : 'border-divider hover:border-default-300'
+                        )}
+                      >
+                        {/* Left Incoming Port Visual Dot */}
+                        <span
+                          aria-hidden
+                          style={{ top: IN_PORT_Y - 6 }}
+                          className={cn(
+                            'pointer-events-none absolute -left-1.5 h-3 w-3 rounded-full border-2 border-content1 transition-transform',
+                            isDropHover
+                              ? 'scale-125 bg-foreground'
+                              : 'bg-default-300'
+                          )}
+                        />
+
+                        {/* Card Body (Full width, never overlapped by ports) */}
+                        <div className="flex min-h-0 flex-1 flex-col justify-between px-3 pt-2.5 pb-2">
+                          {/* Card Header */}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-xs font-semibold text-foreground">
+                              {g.name || '(未命名分组)'}
+                            </span>
+                            <Chip
+                              color={g.type === 'select' ? 'secondary' : 'default'}
+                              size="sm"
+                            >
+                              {g.type}
+                            </Chip>
+                          </div>
+
+                          {/* Match & Chain Summary */}
+                          <div className="mt-1.5 space-y-1 text-[11px] text-default-500">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="truncate font-mono">
+                                {g.filter_regex
+                                  ? `/${g.filter_regex}/`
+                                  : g.include_all
+                                  ? '匹配全部节点'
+                                  : '仅额外引用'}
+                              </span>
+                              {candidates.length > 0 && (
+                                <span className="shrink-0 rounded bg-default-100 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
+                                  {matchCount} 节点
+                                </span>
+                              )}
+                            </div>
+
+                            {hasDialer && (
+                              <div className="truncate rounded-md border border-warning/30 bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-warning-700 dark:text-warning-400">
+                                ⛓ 经由：{g.dialer_proxy}
+                              </div>
+                            )}
+
+                            {(g.extra_proxies || []).length > 0 && (
+                              <div className="truncate text-[10px] text-default-400">
+                                包含：{g.extra_proxies.join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Dedicated Output Ports Footer */}
+                        <div className="shrink-0 flex flex-col gap-1 rounded-b-xl border-t border-divider/60 bg-default-50/50 px-3 py-1.5 dark:bg-default-100/20">
+                          <div className="flex items-center justify-end">
+                            <button
+                              type="button"
+                              data-port="true"
+                              onMouseDown={(e) =>
+                                startWireDrag(e, idx, 'extra')
+                              }
+                              title="从此处拖线到目标组：加入包含成员 (extra_proxies)"
+                              className="group relative flex h-5 items-center gap-1.5 rounded-full border border-divider/80 bg-content1 pl-2 pr-1.5 text-[10px] font-medium text-default-600 shadow-2xs transition-colors hover:border-foreground hover:text-foreground cursor-crosshair"
+                            >
+                              <span>包含</span>
+                              <span className="h-2.5 w-2.5 rounded-full border-2 border-content1 bg-default-400 transition-colors group-hover:bg-foreground" />
+                            </button>
+                          </div>
+
+                          <div className="flex items-center justify-end">
+                            <button
+                              type="button"
+                              data-port="true"
+                              onMouseDown={(e) =>
+                                startWireDrag(e, idx, 'dialer')
+                              }
+                              title="从此处拖线到中转组：设为链式跳板 (dialer-proxy)"
+                              className="group relative flex h-5 items-center gap-1.5 rounded-full border border-warning/40 bg-content1 pl-2 pr-1.5 text-[10px] font-medium text-warning-700 shadow-2xs transition-colors hover:border-warning hover:bg-warning/10 dark:text-warning-400 cursor-crosshair"
+                            >
+                              <span>跳板</span>
+                              <span className="h-2.5 w-2.5 rounded-full border-2 border-content1 bg-warning" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Edge Labels & Disconnect Controls Layer (above nodes so never clipped) */}
+                  <div className="pointer-events-none absolute left-0 top-0 z-30">
+                    {computedEdges.map(({ edge, midX, midY }) => {
+                      const show =
+                        edge.kind === 'dialer' || hoveredEdge === edge.id;
+                      if (!show) return null;
+                      return (
+                        <div
+                          key={`label:${edge.id}`}
+                          onMouseEnter={() => setHoveredEdge(edge.id)}
+                          onMouseLeave={() =>
+                            setHoveredEdge((cur) =>
+                              cur === edge.id ? null : cur
+                            )
+                          }
+                          style={{
+                            left: midX,
+                            top: midY,
+                            transform: 'translate(-50%, -50%)',
+                          }}
+                          className="pointer-events-auto absolute flex items-center justify-center"
+                        >
                           {hoveredEdge === edge.id ? (
                             <button
                               type="button"
@@ -851,7 +1176,7 @@ export function GroupFlowEditor({
                                 disconnectEdge(edge);
                               }}
                               title="断开此连线"
-                              className="inline-flex h-5 items-center gap-1 rounded-full border border-danger/40 bg-content1 px-2 text-[10px] font-medium text-danger shadow-sm hover:bg-danger hover:text-white cursor-pointer"
+                              className="inline-flex h-5 items-center gap-1 rounded-full border border-danger/40 bg-content1/95 px-2 text-[10px] font-medium text-danger shadow-sm backdrop-blur-xs hover:bg-danger hover:text-white cursor-pointer"
                             >
                               <X className="h-2.5 w-2.5" />
                               <span>断开</span>
@@ -859,195 +1184,22 @@ export function GroupFlowEditor({
                           ) : (
                             <span
                               className={cn(
-                                'rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-xs',
+                                'rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-xs backdrop-blur-xs',
                                 edge.inCycle
                                   ? 'border-danger/40 bg-danger/10 text-danger'
-                                  : 'border-warning/40 bg-content1 text-warning-600 dark:text-warning-400'
+                                  : 'border-warning/40 bg-content1/95 text-warning-600 dark:text-warning-400'
                               )}
                             >
                               via 跳板
                             </span>
                           )}
                         </div>
-                      </foreignObject>
-                    )}
-                  </g>
-                );
-              })}
-
-              {/* Active Dragged Wire Preview */}
-              {wireDrag && (
-                <path
-                  d={
-                    cubicPath(
-                      wireDrag.startX,
-                      wireDrag.startY,
-                      wireDrag.curX,
-                      wireDrag.curY
-                    ).path
-                  }
-                  fill="none"
-                  stroke={
-                    wireDrag.kind === 'dialer'
-                      ? 'var(--warning)'
-                      : 'var(--foreground)'
-                  }
-                  strokeWidth={2}
-                  strokeDasharray={wireDrag.kind === 'dialer' ? '5 4' : '3 3'}
-                />
-              )}
-            </svg>
-
-            {/* Built-in Targets (DIRECT / REJECT) */}
-            {BUILTINS.map((b) => {
-              const p = positions[`builtin:${b}`] || { x: 640, y: 80 };
-              const isDropHover = wireDrag?.hoverTargetKey === `builtin:${b}`;
-              return (
-                <div
-                  key={b}
-                  onMouseDown={(e) => startNodeDrag(e, `builtin:${b}`)}
-                  style={{
-                    left: p.x,
-                    top: p.y,
-                    width: SINK_W,
-                    height: SINK_H,
-                  }}
-                  className={cn(
-                    'absolute flex items-center justify-between rounded-lg border bg-content1 px-3 shadow-xs transition-shadow cursor-move',
-                    isDropHover
-                      ? 'border-foreground ring-2 ring-ring/30'
-                      : 'border-divider/80'
-                  )}
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={cn(
-                        'h-2 w-2 rounded-full',
-                        b === 'DIRECT' ? 'bg-success' : 'bg-danger'
-                      )}
-                    />
-                    <div>
-                      <div className="font-mono text-xs font-semibold text-foreground">
-                        {b}
-                      </div>
-                      <div className="text-[10px] text-default-400">
-                        {b === 'DIRECT' ? '直连出口' : '阻断流量'}
-                      </div>
-                    </div>
+                      );
+                    })}
                   </div>
-                </div>
+                </>
               );
-            })}
-
-            {/* Strategy Group Nodes */}
-            {groups.map((g, idx) => {
-              const pos = positions[`group:${idx}`] || { x: 40, y: 40 + idx * 140 };
-              const isSelected = idx === selectedIdx;
-              const isCyclic = cyclicNames.has(g.name);
-              const isDropHover = wireDrag?.hoverTargetKey === `group:${idx}`;
-              const matchCount = matchedByIdx[idx]?.length || 0;
-              const hasDialer = Boolean(g.dialer_proxy?.trim());
-
-              return (
-                <div
-                  key={`${idx}`}
-                  onMouseDown={(e) => startNodeDrag(e, `group:${idx}`, idx)}
-                  style={{
-                    left: pos.x,
-                    top: pos.y,
-                    width: CARD_W,
-                    minHeight: CARD_H,
-                  }}
-                  className={cn(
-                    'absolute flex flex-col justify-between rounded-xl border bg-content1 p-3 shadow-sm transition-shadow cursor-move',
-                    isCyclic
-                      ? 'border-danger ring-2 ring-danger/25'
-                      : isDropHover
-                      ? 'border-foreground ring-2 ring-ring/35'
-                      : isSelected
-                      ? 'border-foreground ring-2 ring-ring/20 shadow-md'
-                      : 'border-divider hover:border-default-300'
-                  )}
-                >
-                  {/* Left Incoming Port Visual Dot */}
-                  <span
-                    aria-hidden
-                    className={cn(
-                      'pointer-events-none absolute -left-1.5 top-[58px] h-3 w-3 rounded-full border-2 border-content1 transition-transform',
-                      isDropHover
-                        ? 'scale-125 bg-foreground'
-                        : 'bg-default-300'
-                    )}
-                  />
-
-                  {/* Card Header */}
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-semibold text-foreground">
-                      {g.name || '(未命名分组)'}
-                    </span>
-                    <Chip
-                      color={g.type === 'select' ? 'secondary' : 'default'}
-                      size="sm"
-                    >
-                      {g.type}
-                    </Chip>
-                  </div>
-
-                  {/* Match & Chain Summary */}
-                  <div className="mt-2 space-y-1.5 text-[11px] text-default-500">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="truncate font-mono">
-                        {g.filter_regex
-                          ? `/${g.filter_regex}/`
-                          : g.include_all
-                          ? '匹配全部节点'
-                          : '仅额外引用'}
-                      </span>
-                      {candidates.length > 0 && (
-                        <span className="shrink-0 rounded bg-default-100 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
-                          {matchCount} 节点
-                        </span>
-                      )}
-                    </div>
-
-                    {hasDialer && (
-                      <div className="truncate rounded-md border border-warning/30 bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-warning-700 dark:text-warning-400">
-                        ⛓ 经由：{g.dialer_proxy}
-                      </div>
-                    )}
-
-                    {(g.extra_proxies || []).length > 0 && (
-                      <div className="truncate text-[10px] text-default-400">
-                        包含：{g.extra_proxies.join(', ')}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Right Interactive Output Ports */}
-                  <button
-                    type="button"
-                    data-port="true"
-                    onMouseDown={(e) => startWireDrag(e, idx, 'extra')}
-                    title="从此处拖线到目标组：加入包含成员 (extra_proxies)"
-                    className="group absolute -right-2 top-[38px] flex h-5 items-center gap-1 rounded-full border border-divider bg-content1 px-1.5 text-[9px] font-medium text-default-500 shadow-xs transition-colors hover:border-foreground hover:text-foreground cursor-crosshair"
-                  >
-                    <span>包含</span>
-                    <span className="h-2 w-2 rounded-full bg-default-400 group-hover:bg-foreground" />
-                  </button>
-
-                  <button
-                    type="button"
-                    data-port="true"
-                    onMouseDown={(e) => startWireDrag(e, idx, 'dialer')}
-                    title="从此处拖线到中转组：设为链式跳板 (dialer-proxy)"
-                    className="group absolute -right-2 top-[80px] flex h-5 items-center gap-1 rounded-full border border-warning/40 bg-content1 px-1.5 text-[9px] font-medium text-warning-700 dark:text-warning-400 shadow-xs transition-colors hover:border-warning hover:bg-warning/10 cursor-crosshair"
-                  >
-                    <span>跳板</span>
-                    <span className="h-2 w-2 rounded-full bg-warning" />
-                  </button>
-                </div>
-              );
-            })}
+            })()}
           </div>
         </div>
 
