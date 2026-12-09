@@ -100,6 +100,214 @@ function defaultOutboundSettings(kind: string) {
   );
 }
 
+const AI_PRESET_DOMAINS = [
+  // OpenAI / ChatGPT / Sora
+  'openai.com',
+  'chatgpt.com',
+  'oaistatic.com',
+  'oaiusercontent.com',
+  'ai.com',
+  'sora.com',
+  'openaiapi-site.azureedge.net',
+  // Anthropic / Claude
+  'anthropic.com',
+  'claude.ai',
+  'claudeusercontent.com',
+  'clau.de',
+  // Google Gemini / AI Studio / NotebookLM
+  'gemini.google.com',
+  'bard.google.com',
+  'aistudio.google.com',
+  'makersuite.google.com',
+  'generativelanguage.googleapis.com',
+  'alkalimakersuite-pa.clients6.google.com',
+  'proactivebackend-pa.googleapis.com',
+  'geller-pa.googleapis.com',
+  'notebooklm.google',
+  'notebooklm.google.com',
+  'labs.google',
+  'deepmind.com',
+  'deepmind.google',
+  'ai.google.dev',
+  // xAI / Grok & Perplexity
+  'x.ai',
+  'grok.com',
+  'perplexity.ai',
+  'pplx.ai',
+  // Meta / Poe / Copilot / Cursor / Midjourney / 常见 AI 工具
+  'meta.ai',
+  'poe.com',
+  'midjourney.com',
+  'cursor.com',
+  'cursor.sh',
+  'cursorapi.com',
+  'windsurf.com',
+  'codeium.com',
+  'githubcopilot.com',
+  'copilot.microsoft.com',
+  'sydney.bing.com',
+  'edgeservices.bing.com',
+  'huggingface.co',
+  'hf.co',
+  'groq.com',
+  'mistral.ai',
+  'cohere.com',
+  'character.ai',
+  'civitai.com',
+  'runwayml.com',
+  'suno.com',
+  'suno.ai',
+  'elevenlabs.io',
+  'replicate.com',
+  'dify.ai',
+  'manus.im',
+];
+
+const STREAMING_PRESET_DOMAINS = [
+  // Netflix
+  'netflix.com',
+  'netflix.net',
+  'nflxvideo.net',
+  'nflximg.com',
+  'nflximg.net',
+  'nflxext.com',
+  'nflxso.net',
+  'fast.com',
+  // Disney+ / Hulu / ESPN
+  'disney.com',
+  'disneyplus.com',
+  'disney-plus.net',
+  'dssott.com',
+  'bamgrid.com',
+  'disneystreaming.com',
+  'hulu.com',
+  'huluim.com',
+  'hulustream.com',
+  'espn.com',
+  'espncdn.com',
+  // YouTube / YouTube Premium
+  'youtube.com',
+  'youtu.be',
+  'ytimg.com',
+  'yt.be',
+  'googlevideo.com',
+  'ggpht.com',
+  'youtubei.googleapis.com',
+  'youtube-nocookie.com',
+  'withyoutube.com',
+  // Max (HBO) / Prime Video / Apple TV+ / Paramount+ / Peacock / Crunchyroll
+  'max.com',
+  'hbomax.com',
+  'hbomaxcdn.com',
+  'hbo.com',
+  'warnermediacdn.com',
+  'primevideo.com',
+  'amazonvideo.com',
+  'aiv-cdn.net',
+  'aiv-delivery.net',
+  'media-amazon.com',
+  'pv-cdn.net',
+  'tv.apple.com',
+  'uts-api.itunes.apple.com',
+  'paramountplus.com',
+  'cbsivideo.com',
+  'peacocktv.com',
+  'crunchyroll.com',
+  'vrv.co',
+  // 日港台 & 音乐流媒体
+  'abema.tv',
+  'abema.io',
+  'ameba.jp',
+  'dmm.com',
+  'dmm.co.jp',
+  'dmm-extension.com',
+  'unext.jp',
+  'nxtv.jp',
+  'nicovideo.jp',
+  'nimg.jp',
+  'tver.jp',
+  'dazn.com',
+  'dazn-api.com',
+  'spotify.com',
+  'scdn.co',
+  'spotifycdn.com',
+  'gamer.com.tw',
+  'bahamut.com.tw',
+];
+
+const TIKTOK_PRESET_DOMAINS = [
+  'tiktok.com',
+  'tiktokv.com',
+  'tiktokv.us',
+  'tiktokcdn.com',
+  'tiktokcdn-us.com',
+  'tiktokcdn-eu.com',
+  'tiktokw.us',
+  'tiktokw.eu',
+  'ttwstatic.com',
+  'byteoversea.com',
+  'ibytedtos.com',
+  'ibyteimg.com',
+  'ipstatp.com',
+  'isnssdk.com',
+  'muscdn.com',
+  'musical.ly',
+  'sgpstatp.com',
+  'sgsnssdk.com',
+  'tik-tokapi.com',
+  'tiktok-row.net',
+  'bytefcdn-oversea.com',
+  'bytefcdn-ttpeu.com',
+  'p16-tiktokcdn-com.akamaized.net',
+];
+
+const OUTBOUND_RULE_PRESETS: {
+  label: string;
+  field: string;
+  vals: string[];
+}[] = [
+  {
+    label: '+ AI 全家桶 (GPT/Claude/Gemini/Grok...)',
+    field: 'domain_suffix',
+    vals: AI_PRESET_DOMAINS,
+  },
+  {
+    label: '+ 流媒体 (Netflix/Disney+/YT/日台...)',
+    field: 'domain_suffix',
+    vals: STREAMING_PRESET_DOMAINS,
+  },
+  {
+    label: '+ TikTok 全套',
+    field: 'domain_suffix',
+    vals: TIKTOK_PRESET_DOMAINS,
+  },
+  {
+    label: '+ 国内直连 (CN)',
+    field: 'geosite',
+    vals: ['cn', 'private'],
+  },
+  {
+    label: '+ 广告拦截',
+    field: 'geosite',
+    vals: ['category-ads-all'],
+  },
+  {
+    label: '+ 全部兜底流量',
+    field: 'ip_cidr',
+    vals: ['0.0.0.0/0', '::/0'],
+  },
+];
+
+const DEFAULT_OUTBOUND_ROUTING_RULES = JSON.stringify(
+  [
+    { domain_suffix: AI_PRESET_DOMAINS },
+    { domain_suffix: STREAMING_PRESET_DOMAINS },
+    { domain_suffix: TIKTOK_PRESET_DOMAINS },
+  ],
+  null,
+  2
+);
+
 export function ProxiesPage() {
   const [tab, setTab] = useState<'inbounds' | 'outbounds' | 'certs'>('inbounds');
   const [search, setSearch] = useState('');
@@ -159,8 +367,7 @@ export function ProxiesPage() {
     tag: 'warp-out',
     outbound_type: 'warp',
     settings: defaultOutboundSettings('warp'),
-    routing_rules:
-      '[\n  {\n    "domain_suffix": ["openai.com", "chatgpt.com", "netflix.com"]\n  }\n]',
+    routing_rules: DEFAULT_OUTBOUND_ROUTING_RULES,
   });
 
   function importOutboundFromText(rawText: string) {
@@ -309,11 +516,28 @@ export function ProxiesPage() {
     }
   }
 
-  function appendVisualRule(field: string, items: string[]) {
-    if (items.length === 0) return;
+  function appendVisualRules(groups: { field: string; vals: string[] }[]) {
     const rows = parseRuleRows();
-    rows.push({ [field]: items });
+    let added = 0;
+    for (const g of groups) {
+      if (g.vals.length === 0) continue;
+      const next = { [g.field]: g.vals };
+      const nextKey = JSON.stringify(next);
+      const exists = rows.some((r) => JSON.stringify(r) === nextKey);
+      if (!exists) {
+        rows.push(next);
+        added += 1;
+      }
+    }
+    if (added === 0) {
+      toast.info('所选预设规则已存在');
+      return;
+    }
     setObForm({ ...obForm, routing_rules: JSON.stringify(rows, null, 2) });
+  }
+
+  function appendVisualRule(field: string, items: string[]) {
+    appendVisualRules([{ field, vals: items }]);
   }
 
   function removeVisualRule(idx: number) {
@@ -614,8 +838,7 @@ export function ProxiesPage() {
                   tag: 'warp-out',
                   outbound_type: 'warp',
                   settings: defaultOutboundSettings('warp'),
-                  routing_rules:
-                    '[\n  {\n    "domain_suffix": ["openai.com", "chatgpt.com", "netflix.com"]\n  }\n]',
+                  routing_rules: DEFAULT_OUTBOUND_ROUTING_RULES,
                 });
                 setShowOutbound(true);
               }}
@@ -1456,34 +1679,23 @@ export function ProxiesPage() {
           {!obRuleJsonMode ? (
             <>
               <div className="flex flex-wrap gap-1.5">
-                {[
-                  {
-                    label: '+ ChatGPT / OpenAI',
-                    field: 'domain_suffix',
-                    vals: ['openai.com', 'chatgpt.com', 'oaistatic.com', 'ai.com'],
-                  },
-                  {
-                    label: '+ 流媒体 (Netflix/Disney)',
-                    field: 'geosite',
-                    vals: ['netflix', 'disney', 'youtube'],
-                  },
-                  { label: '+ TikTok', field: 'geosite', vals: ['tiktok'] },
-                  {
-                    label: '+ 国内直连 (CN)',
-                    field: 'geosite',
-                    vals: ['cn', 'private'],
-                  },
-                  {
-                    label: '+ 广告拦截',
-                    field: 'geosite',
-                    vals: ['category-ads-all'],
-                  },
-                  {
-                    label: '+ 全部兜底流量',
-                    field: 'ip_cidr',
-                    vals: ['0.0.0.0/0', '::/0'],
-                  },
-                ].map((preset) => (
+                <button
+                  type="button"
+                  onClick={() =>
+                    appendVisualRules([
+                      { field: 'domain_suffix', vals: AI_PRESET_DOMAINS },
+                      {
+                        field: 'domain_suffix',
+                        vals: STREAMING_PRESET_DOMAINS,
+                      },
+                      { field: 'domain_suffix', vals: TIKTOK_PRESET_DOMAINS },
+                    ])
+                  }
+                  className="rounded-md border border-primary/50 bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/15 cursor-pointer"
+                >
+                  + AI + 流媒体 + TikTok（家宽全套）
+                </button>
+                {OUTBOUND_RULE_PRESETS.map((preset) => (
                   <button
                     key={preset.label}
                     type="button"
