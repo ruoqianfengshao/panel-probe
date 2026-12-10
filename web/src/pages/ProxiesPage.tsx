@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatDateShort } from '../lib/format';
+import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
 import { Modal } from '../components/ui/dialog';
@@ -298,15 +299,22 @@ const OUTBOUND_RULE_PRESETS: {
   },
 ];
 
+const HOME_LANDING_GROUPS: { field: string; vals: string[] }[] = [
+  { field: 'domain_suffix', vals: AI_PRESET_DOMAINS },
+  { field: 'domain_suffix', vals: STREAMING_PRESET_DOMAINS },
+  { field: 'domain_suffix', vals: TIKTOK_PRESET_DOMAINS },
+];
+
 const DEFAULT_OUTBOUND_ROUTING_RULES = JSON.stringify(
-  [
-    { domain_suffix: AI_PRESET_DOMAINS },
-    { domain_suffix: STREAMING_PRESET_DOMAINS },
-    { domain_suffix: TIKTOK_PRESET_DOMAINS },
-  ],
+  HOME_LANDING_GROUPS.map((g) => ({ [g.field]: g.vals })),
   null,
   2
 );
+
+function hasPresetRule(rows: any[], field: string, vals: string[]) {
+  const expected = JSON.stringify({ [field]: vals });
+  return rows.some((r) => JSON.stringify(r) === expected);
+}
 
 export function ProxiesPage() {
   const [tab, setTab] = useState<'inbounds' | 'outbounds' | 'certs'>('inbounds');
@@ -516,28 +524,36 @@ export function ProxiesPage() {
     }
   }
 
-  function appendVisualRules(groups: { field: string; vals: string[] }[]) {
-    const rows = parseRuleRows();
-    let added = 0;
-    for (const g of groups) {
-      if (g.vals.length === 0) continue;
-      const next = { [g.field]: g.vals };
-      const nextKey = JSON.stringify(next);
-      const exists = rows.some((r) => JSON.stringify(r) === nextKey);
-      if (!exists) {
-        rows.push(next);
-        added += 1;
+  function toggleVisualRules(groups: { field: string; vals: string[] }[]) {
+    let rows = parseRuleRows();
+    const allPresent = groups.every(
+      (g) => g.vals.length > 0 && hasPresetRule(rows, g.field, g.vals)
+    );
+    if (allPresent) {
+      const dropKeys = new Set(
+        groups.map((g) => JSON.stringify({ [g.field]: g.vals }))
+      );
+      rows = rows.filter((r) => !dropKeys.has(JSON.stringify(r)));
+    } else {
+      for (const g of groups) {
+        if (g.vals.length === 0) continue;
+        if (!hasPresetRule(rows, g.field, g.vals)) {
+          rows.push({ [g.field]: g.vals });
+        }
       }
-    }
-    if (added === 0) {
-      toast.info('所选预设规则已存在');
-      return;
     }
     setObForm({ ...obForm, routing_rules: JSON.stringify(rows, null, 2) });
   }
 
   function appendVisualRule(field: string, items: string[]) {
-    appendVisualRules([{ field, vals: items }]);
+    if (items.length === 0) return;
+    const rows = parseRuleRows();
+    if (hasPresetRule(rows, field, items)) {
+      toast.info('所选规则已存在');
+      return;
+    }
+    rows.push({ [field]: items });
+    setObForm({ ...obForm, routing_rules: JSON.stringify(rows, null, 2) });
   }
 
   function removeVisualRule(idx: number) {
@@ -1677,35 +1693,50 @@ export function ProxiesPage() {
           </div>
 
           {!obRuleJsonMode ? (
-            <>
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    appendVisualRules([
-                      { field: 'domain_suffix', vals: AI_PRESET_DOMAINS },
-                      {
-                        field: 'domain_suffix',
-                        vals: STREAMING_PRESET_DOMAINS,
-                      },
-                      { field: 'domain_suffix', vals: TIKTOK_PRESET_DOMAINS },
-                    ])
-                  }
-                  className="rounded-md border border-primary/50 bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/15 cursor-pointer"
-                >
-                  + AI + 流媒体 + TikTok（家宽全套）
-                </button>
-                {OUTBOUND_RULE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => appendVisualRule(preset.field, preset.vals)}
-                    className="rounded-md border border-divider bg-content1 px-2 py-1 text-[11px] font-medium text-default-600 hover:border-foreground hover:text-foreground cursor-pointer"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
+            (() => {
+              const ruleRows = parseRuleRows();
+              const homeComboActive = HOME_LANDING_GROUPS.every((g) =>
+                hasPresetRule(ruleRows, g.field, g.vals)
+              );
+              const presetBtnClass = (active: boolean) =>
+                cn(
+                  'rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
+                  active
+                    ? 'border-primary/60 bg-primary/15 text-primary hover:bg-primary/20'
+                    : 'border-divider bg-content1 text-default-600 hover:border-foreground hover:text-foreground'
+                );
+              return (
+                <>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleVisualRules(HOME_LANDING_GROUPS)}
+                      className={presetBtnClass(homeComboActive)}
+                    >
+                      + AI + 流媒体 + TikTok（家宽全套）
+                    </button>
+                    {OUTBOUND_RULE_PRESETS.map((preset) => {
+                      const active = hasPresetRule(
+                        ruleRows,
+                        preset.field,
+                        preset.vals
+                      );
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() =>
+                            toggleVisualRules([
+                              { field: preset.field, vals: preset.vals },
+                            ])
+                          }
+                          className={presetBtnClass(active)}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 items-end">
                 <Select
@@ -1752,9 +1783,9 @@ export function ProxiesPage() {
                 </Button>
               </div>
 
-              {parseRuleRows().length > 0 && (
+              {ruleRows.length > 0 && (
                 <div className="max-h-36 space-y-1.5 overflow-y-auto desktop-scrollbar">
-                  {parseRuleRows().map((r, idx) => (
+                  {ruleRows.map((r, idx) => (
                     <div
                       key={idx}
                       className="flex items-center justify-between gap-2 rounded-md border border-divider/60 bg-background px-2.5 py-1.5 text-xs"
@@ -1773,7 +1804,9 @@ export function ProxiesPage() {
                   ))}
                 </div>
               )}
-            </>
+                </>
+              );
+            })()
           ) : (
             <Textarea
               label="匹配分流规则 JSON Array"

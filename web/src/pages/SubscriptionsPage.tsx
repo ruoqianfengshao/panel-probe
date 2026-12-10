@@ -52,6 +52,7 @@ export function SubscriptionsPage() {
   // Full-width Template Flow Studio state
   const [editingTpl, setEditingTpl] = useState(false);
   const [studioMode, setStudioMode] = useState<'flow' | 'body' | 'json'>('flow');
+  const [studioSessionKey, setStudioSessionKey] = useState(0);
   const [visualGroups, setVisualGroups] = useState<VisualGroup[]>([]);
   const [tplForm, setTplForm] = useState({
     id: '',
@@ -226,6 +227,7 @@ export function SubscriptionsPage() {
       });
     }
     setStudioMode('flow');
+    setStudioSessionKey((k) => k + 1);
     setEditingTpl(true);
   }
 
@@ -426,13 +428,14 @@ export function SubscriptionsPage() {
           </div>
         </BentoCard>
 
-        {studioMode === 'flow' && (
+        <div className={studioMode === 'flow' ? '' : 'hidden'}>
           <GroupFlowEditor
+            key={studioSessionKey}
             groups={visualGroups}
             onChange={updateVisualGroups}
             candidates={nodeCandidates}
           />
-        )}
+        </div>
 
         {studioMode === 'body' && (
           <div className="grid gap-4 lg:grid-cols-2">
