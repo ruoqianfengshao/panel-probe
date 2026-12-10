@@ -219,12 +219,24 @@ export function GroupFlowEditor({
   groups,
   onChange,
   candidates = [],
+  selectedIdx: controlledSelectedIdx,
+  onSelectedIdxChange,
 }: {
   groups: VisualGroup[];
   onChange: (next: VisualGroup[]) => void;
   candidates?: NodeCandidate[];
+  selectedIdx?: number;
+  onSelectedIdxChange?: (idx: number) => void;
 }) {
-  const [selectedIdx, setSelectedIdx] = useState<number>(0);
+  const [internalSelectedIdx, setInternalSelectedIdx] = useState<number>(0);
+  const selectedIdx = controlledSelectedIdx ?? internalSelectedIdx;
+  const setSelectedIdx = useCallback(
+    (next: number) => {
+      if (onSelectedIdxChange) onSelectedIdxChange(next);
+      else setInternalSelectedIdx(next);
+    },
+    [onSelectedIdxChange]
+  );
   const [positions, setPositions] = useState<Record<string, Pos>>(() =>
     autoLayoutPositions(groups)
   );
@@ -251,7 +263,7 @@ export function GroupFlowEditor({
     } else if (selectedIdx < 0 || selectedIdx >= groups.length) {
       setSelectedIdx(0);
     }
-  }, [groups.length, selectedIdx]);
+  }, [groups.length, selectedIdx, setSelectedIdx]);
 
   // Fill in positions for newly added nodes without destroying user's custom coordinates
   useEffect(() => {

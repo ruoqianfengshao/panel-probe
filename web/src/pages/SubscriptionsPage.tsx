@@ -53,6 +53,8 @@ export function SubscriptionsPage() {
   const [editingTpl, setEditingTpl] = useState(false);
   const [studioMode, setStudioMode] = useState<'flow' | 'body' | 'json'>('flow');
   const [studioSessionKey, setStudioSessionKey] = useState(0);
+  const [selectedGroupIdx, setSelectedGroupIdx] = useState(0);
+  const [selectedGroupJsonDraft, setSelectedGroupJsonDraft] = useState('');
   const [visualGroups, setVisualGroups] = useState<VisualGroup[]>([]);
   const [tplForm, setTplForm] = useState({
     id: '',
@@ -227,6 +229,7 @@ export function SubscriptionsPage() {
       });
     }
     setStudioMode('flow');
+    setSelectedGroupIdx(0);
     setStudioSessionKey((k) => k + 1);
     setEditingTpl(true);
   }
@@ -237,6 +240,97 @@ export function SubscriptionsPage() {
       ...prev,
       proxy_groups: JSON.stringify(next, null, 2),
     }));
+  }
+
+  const selectedGroup =
+    selectedGroupIdx >= 0 && selectedGroupIdx < visualGroups.length
+      ? visualGroups[selectedGroupIdx]
+      : null;
+
+  useEffect(() => {
+    if (selectedGroup) {
+      setSelectedGroupJsonDraft(JSON.stringify(selectedGroup, null, 2));
+    } else {
+      setSelectedGroupJsonDraft('');
+    }
+  }, [selectedGroupIdx, studioMode, studioSessionKey]);
+
+  function resolveGroupMembers(group: VisualGroup): string[] {
+    const members = [...(group.extra_proxies || [])];
+    let re: RegExp | null = null;
+    if (group.filter_regex?.trim()) {
+      try {
+        re = new RegExp(group.filter_regex);
+      } catch {
+        re = null;
+      }
+    }
+    for (const c of nodeCandidates) {
+      const matched = re ? re.test(c.name) : group.include_all;
+      if (matched) members.push(c.name);
+    }
+    if (members.length === 0) members.push('DIRECT');
+    return members;
+  }
+
+  function formatSelectedGroupPreview(group: VisualGroup): string {
+    const members = resolveGroupMembers(group);
+    if (tplForm.target_client === 'sing-box') {
+      const sbType = group.type === 'url-test' ? 'urltest' : 'selector';
+      const obj: Record<string, unknown> = {
+        type: sbType,
+        tag: group.name,
+        outbounds: members,
+      };
+      const base = JSON.stringify(obj, null, 2);
+      return group.dialer_proxy?.trim()
+        ? `// 本组命中节点将自动附加 "detour": "${group.dialer_proxy}"\n${base}`
+        : base;
+    }
+    const q = (s: string) =>
+      /[:#\[\]{},&*!|>'"%@`\n]/.test(s) || /^\s|\s$/.test(s)
+        ? JSON.stringify(s)
+        : s;
+    const lines = [
+      ...(group.dialer_proxy?.trim()
+        ? [`# 本组命中节点将自动附加 dialer-proxy: ${group.dialer_proxy}`]
+        : []),
+      `- name: ${q(group.name)}`,
+      `  type: ${group.type || 'select'}`,
+      `  proxies:`,
+      ...members.map((m) => `    - ${q(m)}`),
+    ];
+    if (['url-test', 'fallback', 'load-balance'].includes(group.type)) {
+      lines.push(
+        `  url: ${group.url || 'https://www.gstatic.com/generate_204'}`
+      );
+      lines.push(`  interval: ${group.interval || 300}`);
+    }
+    return lines.join('\n');
+  }
+
+  function applySelectedGroupAsDefaultMatch(groupName: string) {
+    if (!groupName.trim()) return;
+    if (tplForm.target_client === 'sing-box') {
+      try {
+        const parsed = JSON.parse(tplForm.template_body || '{}');
+        parsed.route = { ...(parsed.route || {}), final: groupName };
+        setTplForm((prev) => ({
+          ...prev,
+          template_body: JSON.stringify(parsed, null, 2),
+        }));
+        toast.success(`已将 route.final 设为「${groupName}」`);
+      } catch {
+        toast.error('当前 sing-box 模板主体不是合法 JSON');
+      }
+      return;
+    }
+    const body = tplForm.template_body || '';
+    const nextBody = /^(\s*-\s*MATCH,).*$/m.test(body)
+      ? body.replace(/^(\s*-\s*MATCH,).*$/m, `$1${groupName}`)
+      : `${body.trimEnd()}\n  - MATCH,${groupName}\n`;
+    setTplForm((prev) => ({ ...prev, template_body: nextBody }));
+    toast.success(`已将兜底规则 MATCH 设为「${groupName}」`);
   }
 
   async function saveTpl() {
@@ -345,6 +439,26 @@ export function SubscriptionsPage() {
 
   // Full-width Flow Studio view when editing or creating a template
   if (editingTpl) {
+    const groupSwitcher =
+      visualGroups.length > 1 ? (
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          {visualGroups.map((g, idx) => (
+            <button
+              key={`${g.name}-${idx}`}
+              type="button"
+              onClick={() => setSelectedGroupIdx(idx)}
+              className={`rounded-md border px-2 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                idx === selectedGroupIdx
+                  ? 'border-foreground bg-default-200 text-foreground'
+                  : 'border-divider bg-content1 text-default-500 hover:text-foreground'
+              }`}
+            >
+              {g.name}
+            </button>
+          ))}
+        </div>
+      ) : null;
+
     return (
       <PageShell className="max-w-7xl">
         <PageHeader
@@ -434,62 +548,135 @@ export function SubscriptionsPage() {
             groups={visualGroups}
             onChange={updateVisualGroups}
             candidates={nodeCandidates}
+            selectedIdx={selectedGroupIdx}
+            onSelectedIdxChange={setSelectedGroupIdx}
           />
         </div>
 
         {studioMode === 'body' && (
-          <div className="grid gap-4 lg:grid-cols-2">
-            <BentoCard
-              title="模板主体（YAML / JSON）"
-              subtitle="定义 DNS、基础配置及 rules 分流路由规则，会自动注入策略组与节点"
-            >
-              <Textarea
-                rows={16}
-                value={tplForm.template_body}
-                onChange={(e) =>
-                  setTplForm({ ...tplForm, template_body: e.target.value })
+          <div className="space-y-4">
+            {selectedGroup && (
+              <BentoCard
+                title={`当前选中策略组「${selectedGroup.name}」的编译预览`}
+                subtitle={
+                  tplForm.target_client === 'sing-box'
+                    ? '由 Flow 画布实时生成（自动匹配节点），下方的模板主体仅配置全局 route/dns 等规则'
+                    : '由 Flow 画布实时生成（自动展开命中的节点）；下方右侧「模板主体」仅放全局 rules 与基础参数'
                 }
-              />
-            </BentoCard>
-            <BentoCard
-              title="正则重命名规则（rename_rules）"
-              subtitle='JSON 数组格式：[{"pattern": "...", "replace": "..."}]，在分组匹配前执行'
-            >
-              <Textarea
-                rows={16}
-                value={tplForm.rename_rules}
-                onChange={(e) =>
-                  setTplForm({ ...tplForm, rename_rules: e.target.value })
+                action={
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() =>
+                      applySelectedGroupAsDefaultMatch(selectedGroup.name)
+                    }
+                  >
+                    {tplForm.target_client === 'sing-box'
+                      ? `设为 route.final (${selectedGroup.name})`
+                      : `设为默认兜底 MATCH (${selectedGroup.name})`}
+                  </Button>
                 }
-              />
-            </BentoCard>
+              >
+                {groupSwitcher}
+                <pre className="max-h-56 overflow-auto rounded-lg border border-divider/70 bg-background p-3 font-mono text-xs text-foreground desktop-scrollbar">
+                  {formatSelectedGroupPreview(selectedGroup)}
+                </pre>
+              </BentoCard>
+            )}
+
+            <div className="grid gap-4 lg:grid-cols-2">
+              <BentoCard
+                title="全局模板主体（YAML / JSON）"
+                subtitle="定义 DNS、基础配置及全局 rules 分流规则（如 MATCH），渲染时会自动把上方所有策略组注入 proxy-groups"
+              >
+                <Textarea
+                  rows={16}
+                  value={tplForm.template_body}
+                  onChange={(e) =>
+                    setTplForm({ ...tplForm, template_body: e.target.value })
+                  }
+                />
+              </BentoCard>
+              <BentoCard
+                title="正则重命名规则（rename_rules）"
+                subtitle='JSON 数组格式：[{"pattern": "...", "replace": "..."}]，在分组匹配前执行'
+              >
+                <Textarea
+                  rows={16}
+                  value={tplForm.rename_rules}
+                  onChange={(e) =>
+                    setTplForm({ ...tplForm, rename_rules: e.target.value })
+                  }
+                />
+              </BentoCard>
+            </div>
           </div>
         )}
 
         {studioMode === 'json' && (
-          <BentoCard
-            title="ProxyGroups 原始 JSON"
-            subtitle="与 Flow 画布双向同步，适合批量粘贴或脚本生成结构"
-            action={
-              <span className="inline-flex items-center gap-1 text-xs text-default-400">
-                <Code2 className="h-3.5 w-3.5" /> JSON
-              </span>
-            }
-          >
-            <Textarea
-              rows={18}
-              value={tplForm.proxy_groups}
-              onChange={(e) => {
-                setTplForm({ ...tplForm, proxy_groups: e.target.value });
-                try {
-                  const parsed = JSON.parse(e.target.value);
-                  if (Array.isArray(parsed)) setVisualGroups(parsed);
-                } catch {
-                  // ignore while editing invalid json
-                }
-              }}
-            />
-          </BentoCard>
+          <div className="space-y-4">
+            {selectedGroup && (
+              <BentoCard
+                title={`当前选中策略组「${selectedGroup.name}」JSON`}
+                subtitle="仅编辑 Flow 中当前选中的节点对象，与 Flow 画布及下方完整数组实时双向同步"
+              >
+                {groupSwitcher}
+                <Textarea
+                  rows={10}
+                  value={selectedGroupJsonDraft}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setSelectedGroupJsonDraft(raw);
+                    try {
+                      const parsed = JSON.parse(raw);
+                      if (
+                        parsed &&
+                        typeof parsed === 'object' &&
+                        !Array.isArray(parsed)
+                      ) {
+                        const next = visualGroups.map((item, idx) =>
+                          idx === selectedGroupIdx ? parsed : item
+                        );
+                        updateVisualGroups(next);
+                      }
+                    } catch {
+                      // ignore while editing invalid json
+                    }
+                  }}
+                />
+              </BentoCard>
+            )}
+
+            <BentoCard
+              title="全部 ProxyGroups 原始 JSON"
+              subtitle="与 Flow 画布双向同步，适合批量粘贴或脚本生成完整策略组列表"
+              action={
+                <span className="inline-flex items-center gap-1 text-xs text-default-400">
+                  <Code2 className="h-3.5 w-3.5" /> JSON
+                </span>
+              }
+            >
+              <Textarea
+                rows={14}
+                value={tplForm.proxy_groups}
+                onChange={(e) => {
+                  setTplForm({ ...tplForm, proxy_groups: e.target.value });
+                  try {
+                    const parsed = JSON.parse(e.target.value);
+                    if (Array.isArray(parsed)) {
+                      setVisualGroups(parsed);
+                      const cur = parsed[selectedGroupIdx];
+                      if (cur) {
+                        setSelectedGroupJsonDraft(JSON.stringify(cur, null, 2));
+                      }
+                    }
+                  } catch {
+                    // ignore while editing invalid json
+                  }
+                }}
+              />
+            </BentoCard>
+          </div>
         )}
       </PageShell>
     );
