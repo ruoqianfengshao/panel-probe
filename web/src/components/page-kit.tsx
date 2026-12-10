@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { LayoutGrid, List as ListIcon, Search, X } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { useI18n } from '../lib/i18n';
 
 export function PageShell({
   children,
@@ -179,7 +180,7 @@ export function PageTabs<T extends string>({
 export function PageToolbar({
   search,
   onSearchChange,
-  searchPlaceholder = '搜索名称、地址或备注...',
+  searchPlaceholder,
   left,
   right,
   primaryAction,
@@ -193,6 +194,8 @@ export function PageToolbar({
   primaryAction?: React.ReactNode;
   className?: string;
 }) {
+  const { t } = useI18n();
+  const resolvedPlaceholder = searchPlaceholder ?? t('搜索名称、地址或备注...');
   return (
     <div
       className={cn(
@@ -207,7 +210,7 @@ export function PageToolbar({
             <input
               value={search ?? ''}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder={searchPlaceholder}
+              placeholder={resolvedPlaceholder}
               className="h-8 w-full rounded-md border border-input bg-content1 pl-8 pr-7 text-xs text-foreground placeholder:text-default-400 outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/20"
             />
             {search && (
@@ -286,12 +289,13 @@ export function ViewModeSwitch({
   mode: 'cards' | 'list';
   onChange: (m: 'cards' | 'list') => void;
 }) {
+  const { t } = useI18n();
   return (
     <div className="inline-flex h-8 items-center gap-0.5 rounded-md border border-input bg-default-100/90 p-0.5 dark:bg-default-100/50">
       <button
         type="button"
         onClick={() => onChange('cards')}
-        title="卡片视图"
+        title={t('卡片视图')}
         className={cn(
           'inline-flex h-[26px] w-7 items-center justify-center rounded-[4px] transition-all cursor-pointer',
           mode === 'cards'
@@ -304,7 +308,7 @@ export function ViewModeSwitch({
       <button
         type="button"
         onClick={() => onChange('list')}
-        title="列表视图"
+        title={t('列表视图')}
         className={cn(
           'inline-flex h-[26px] w-7 items-center justify-center rounded-[4px] transition-all cursor-pointer',
           mode === 'list'

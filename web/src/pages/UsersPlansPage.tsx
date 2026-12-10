@@ -1,13 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   Activity,
   Clock,
   Copy,
+  Download,
+  ExternalLink,
+  FileCode,
   KeyRound,
   Layers,
   Pencil,
   Pin,
   Plus,
+  QrCode,
   RotateCcw,
   ShieldBan,
   Sliders,
@@ -16,6 +21,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 import {
   copyText,
   formatBytes,
@@ -41,6 +47,7 @@ import {
 import { TagMultiSelect } from '../components/tag-select';
 
 export function UsersPlansPage() {
+  const { t } = useI18n();
   const [tab, setTab] = useState<'users' | 'plans'>('users');
   const [search, setSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState('all');
@@ -59,6 +66,20 @@ export function UsersPlansPage() {
     active_ips: any[];
     blocked_ips: string[];
   }>({ active_ips: [], blocked_ips: [] });
+
+  const [shareUser, setShareUser] = useState<any>(null);
+  const [shareClient, setShareClient] = useState<string>('sing-box');
+  const [shareQrTarget, setShareQrTarget] = useState<{ label: string; value: string }>({
+    label: t('订阅页链接'),
+    value: '',
+  });
+  const [sharePreview, setSharePreview] = useState<{
+    loading: boolean;
+    content: string;
+    nodeCount: number;
+  }>({ loading: false, content: '', nodeCount: 0 });
+  const [shareNodes, setShareNodes] = useState<any[]>([]);
+  const [shareNodesLoading, setShareNodesLoading] = useState(false);
 
   const [subCfgUser, setSubCfgUser] = useState<any>(null);
   const [subCfgForm, setSubCfgForm] = useState<{
@@ -165,10 +186,10 @@ export function UsersPlansPage() {
         }
       );
       setActiveIpData((prev) => ({ ...prev, blocked_ips: res.blocked_ips || [] }));
-      toast.success(block ? `已封禁 IP ${ip}` : `已解封 IP ${ip}`);
+      toast.success(block ? t('已封禁 IP {ip}', { ip }) : t('已解封 IP {ip}', { ip }));
       load();
     } catch (err: any) {
-      toast.error(err.message || '操作失败');
+      toast.error(err.message || t('操作失败'));
     }
   }
 
@@ -204,7 +225,7 @@ export function UsersPlansPage() {
       });
       setSubCfgUser(u);
     } catch (err: any) {
-      toast.error(err.message || '加载用户配置失败');
+      toast.error(err.message || t('加载用户配置失败'));
     }
   }
 
@@ -254,10 +275,10 @@ export function UsersPlansPage() {
         }),
       ]);
       setSubCfgUser(null);
-      toast.success('混编与配额微调已保存');
+      toast.success(t('混编与配额微调已保存'));
       load();
     } catch (err: any) {
-      toast.error(err.message || '保存失败');
+      toast.error(err.message || t('保存失败'));
     }
   }
 
@@ -296,11 +317,73 @@ export function UsersPlansPage() {
       });
       setShowUser(false);
       setUForm({ ...uForm, username: '', password: '', sub_tags: [], notes: '' });
-      toast.success('账号已创建并同步全网节点');
+      toast.success(t('账号已创建并同步全网节点'));
       await load();
     } catch (err: any) {
-      toast.error(err.message || '创建失败');
+      toast.error(err.message || t('创建失败'));
     }
+  }
+
+  async function loadSharePreview(userId: string, client: string) {
+    setSharePreview((prev) => ({ ...prev, loading: true }));
+    try {
+      const res = await apiFetch(
+        `/subscriptions/preview?user_id=${encodeURIComponent(userId)}&client=${encodeURIComponent(client)}`
+      );
+      setSharePreview({
+        loading: false,
+        content: res.content || '',
+        nodeCount: res.node_count || 0,
+      });
+    } catch (err: any) {
+      setSharePreview({ loading: false, content: '', nodeCount: 0 });
+      toast.error(err.message || t('加载离线配置失败'));
+    }
+  }
+
+  async function openShareModal(u: any) {
+    const baseSubUrl = `${window.location.origin}/s/${u.sub_token}`;
+    setShareUser(u);
+    setShareClient('sing-box');
+    setShareQrTarget({ label: t('通用订阅页'), value: baseSubUrl });
+    setShareNodes([]);
+    setShareNodesLoading(true);
+    loadSharePreview(u.id, 'sing-box');
+    try {
+      const portal = await apiFetch(
+        `/api/portal/${encodeURIComponent(u.sub_token)}`,
+        {},
+        true
+      );
+      setShareNodes(portal.nodes || []);
+    } catch {
+      setShareNodes([]);
+    } finally {
+      setShareNodesLoading(false);
+    }
+  }
+
+  function downloadShareConfig(username: string, client: string, content: string) {
+    const extMap: Record<string, string> = {
+      'sing-box': 'json',
+      mihomo: 'yaml',
+      clash: 'yaml',
+      stash: 'yaml',
+      egern: 'yaml',
+      surge: 'conf',
+      surfboard: 'conf',
+      loon: 'conf',
+      quanx: 'conf',
+      base64: 'txt',
+    };
+    const ext = extMap[client] || 'txt';
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${username}-${client}.${ext}`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   async function savePlan(e: React.FormEvent) {
@@ -322,10 +405,10 @@ export function UsersPlansPage() {
         }),
       });
       setShowPlan(false);
-      toast.success(pForm.id ? '套餐规则已更新' : '套餐规则已保存');
+      toast.success(pForm.id ? t('套餐规则已更新') : t('套餐规则已保存'));
       await load();
     } catch (err: any) {
-      toast.error(err.message || '保存套餐失败');
+      toast.error(err.message || t('保存套餐失败'));
     }
   }
 
@@ -343,7 +426,7 @@ export function UsersPlansPage() {
         notes: u.notes,
       }),
     });
-    toast.success(u.sub_enabled ? '已锁定该账号订阅拉取' : '已解锁订阅常开');
+    toast.success(u.sub_enabled ? t('已锁定该账号订阅拉取') : t('已解锁订阅常开'));
     await load();
   }
 
@@ -352,7 +435,7 @@ export function UsersPlansPage() {
       method: 'POST',
       body: JSON.stringify({ minutes: 10 }),
     });
-    toast.success('已临时开放订阅 10 分钟');
+    toast.success(t('已临时开放订阅 10 分钟'));
     await load();
   }
 
@@ -370,11 +453,11 @@ export function UsersPlansPage() {
           }),
         }
       );
-      toast.success(`批量操作已生效 (${res.affected} 个账号)`);
+      toast.success(t('批量操作已生效 ({count} 个账号)', { count: res.affected }));
       setSelectedIds([]);
       load();
     } catch (err: any) {
-      toast.error(err.message || '批量操作失败');
+      toast.error(err.message || t('批量操作失败'));
     }
   }
 
@@ -419,8 +502,8 @@ export function UsersPlansPage() {
   return (
     <PageShell>
       <PageHeader
-        title="车友与套餐"
-        subtitle="支持成员登录门户、订阅分组/置顶/克隆、24h 拉取 IP 上限审计与批量续期管理"
+        title={t('车友与套餐')}
+        subtitle={t('支持成员登录门户、订阅分组/置顶/克隆、24h 拉取 IP 上限审计与批量续期管理')}
       />
 
       <PageTabs
@@ -429,13 +512,13 @@ export function UsersPlansPage() {
         items={[
           {
             id: 'users',
-            label: '成员账号',
+            label: t('成员账号'),
             count: users.length,
             icon: <Users className="h-3.5 w-3.5" />,
           },
           {
             id: 'plans',
-            label: '套餐规则',
+            label: t('套餐规则'),
             count: plans.length,
             icon: <Layers className="h-3.5 w-3.5" />,
           },
@@ -446,7 +529,7 @@ export function UsersPlansPage() {
         search={search}
         onSearchChange={setSearch}
         searchPlaceholder={
-          tab === 'users' ? '搜索用户名、标签或备注...' : '搜索套餐名或标签...'
+          tab === 'users' ? t('搜索用户名、标签或备注...') : t('搜索套餐名或标签...')
         }
         left={
           tab === 'users' &&
@@ -455,7 +538,7 @@ export function UsersPlansPage() {
               active={groupFilter}
               onChange={setGroupFilter}
               items={[
-                { id: 'all', label: '全部分组', count: users.length },
+                { id: 'all', label: t('全部分组'), count: users.length },
                 ...groupsList.map((g) => ({
                   id: g,
                   label: g,
@@ -469,7 +552,7 @@ export function UsersPlansPage() {
           tab === 'users' ? (
             <Button size="sm" onClick={() => setShowUser(true)}>
               <Plus className="h-3.5 w-3.5" />
-              <span>新增车友</span>
+              <span>{t('新增车友')}</span>
             </Button>
           ) : (
             <Button
@@ -490,7 +573,7 @@ export function UsersPlansPage() {
               }}
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>新增套餐</span>
+              <span>{t('新增套餐')}</span>
             </Button>
           )
         }
@@ -499,45 +582,45 @@ export function UsersPlansPage() {
       {tab === 'users' && selectedIds.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-divider bg-content1 px-4 py-2.5 text-xs shadow-sm">
           <span className="font-medium text-foreground">
-            已选中 {selectedIds.length} 个成员账号
+            {t('已选中 {count} 个成员账号', { count: selectedIds.length })}
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button size="xs" variant="outline" onClick={() => runBatch('enable')}>
-              启用
+              {t('启用')}
             </Button>
             <Button size="xs" variant="outline" onClick={() => runBatch('disable')}>
-              禁用
+              {t('禁用')}
             </Button>
             <Button
               size="xs"
               variant="outline"
               onClick={() => runBatch('renew_days', 30)}
             >
-              续期 30 天
+              {t('续期 30 天')}
             </Button>
             <Button
               size="xs"
               variant="outline"
               onClick={() => runBatch('reset_traffic')}
             >
-              清零流量
+              {t('清零流量')}
             </Button>
             <Button
               size="xs"
               variant="outline"
               onClick={() => {
-                const g = prompt('输入要批量设置的分组成员名称（留空则清除分组）：');
+                const g = prompt(t('输入要批量设置的分组成员名称（留空则清除分组）：'));
                 if (g !== null) runBatch('set_group', g);
               }}
             >
-              设分组
+              {t('设分组')}
             </Button>
             <Button
               size="xs"
               variant="ghost"
               onClick={() => setSelectedIds([])}
             >
-              取消选择
+              {t('取消选择')}
             </Button>
           </div>
         </div>
@@ -547,8 +630,8 @@ export function UsersPlansPage() {
         (filteredUsers.length === 0 ? (
           <EmptyHint
             icon={<Users className="h-4 w-4" />}
-            title="暂无成员账号"
-            description="点击右上角「新增车友」生成独立身份凭证与专属自助订阅页"
+            title={t('暂无成员账号')}
+            description={t('点击右上角「新增车友」生成独立身份凭证与专属自助订阅页')}
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
@@ -626,10 +709,12 @@ export function UsersPlansPage() {
                             )}
                           </div>
                           <div className="mt-1 text-xs text-default-500">
-                            套餐：{p?.name || '自定义'} · 到期：
-                            {formatDateShort(u.expires_at)}
+                            {t('套餐：{plan} · 到期：{date}', {
+                              plan: p?.name || t('自定义'),
+                              date: formatDateShort(u.expires_at),
+                            })}
                             {u.max_pull_ips > 0
-                              ? ` · 24h拉取≤${u.max_pull_ips}IP`
+                              ? t(' · 24h拉取≤{count}IP', { count: u.max_pull_ips })
                               : ''}
                           </div>
                         </div>
@@ -640,7 +725,7 @@ export function UsersPlansPage() {
                           size="xs"
                           variant="ghost"
                           onClick={() => openActiveIps(u)}
-                          title="实时在线 IP 与封禁管理"
+                          title={t('实时在线 IP 与封禁管理')}
                         >
                           <Wifi className="h-3.5 w-3.5" />
                         </Button>
@@ -656,7 +741,7 @@ export function UsersPlansPage() {
                             });
                             load();
                           }}
-                          title={u.sub_pinned ? '取消置顶' : '置顶'}
+                          title={u.sub_pinned ? t('取消置顶') : t('置顶')}
                         >
                           <Pin
                             className={cn(
@@ -669,7 +754,7 @@ export function UsersPlansPage() {
                           size="xs"
                           variant="ghost"
                           onClick={() => openPullLogs(u)}
-                          title="24h 订阅拉取 IP 审计"
+                          title={t('24h 订阅拉取 IP 审计')}
                         >
                           <Activity className="h-3.5 w-3.5" />
                         </Button>
@@ -677,7 +762,7 @@ export function UsersPlansPage() {
                           size="xs"
                           variant="ghost"
                           onClick={() => openSubConfig(u)}
-                          title="混编、分组与配额微调"
+                          title={t('混编、分组与配额微调')}
                         >
                           <Sliders className="h-3.5 w-3.5" />
                         </Button>
@@ -686,21 +771,30 @@ export function UsersPlansPage() {
                           variant="outline"
                           onClick={async () => {
                             if (await copyText(subUrl)) {
-                              toast.success(`已复制 ${u.username} 的订阅页链接`);
+                              toast.success(t('已复制 {name} 的订阅页链接', { name: u.username }));
                             }
                           }}
                         >
                           <Copy className="h-3 w-3" />
-                          <span>订阅</span>
+                          <span>{t('订阅')}</span>
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => openShareModal(u)}
+                          title={t('二维码、JSON/YAML 导出与单节点分享')}
+                        >
+                          <QrCode className="h-3 w-3" />
+                          <span>{t('分享')}</span>
                         </Button>
                       </div>
                     </div>
 
                     <div className="space-y-1.5">
                       <div className="flex justify-between font-mono text-[11px] tabular-nums text-default-500">
-                        <span>已用 {formatBytes(used)}</span>
+                        <span>{t('已用 {used}', { used: formatBytes(used) })}</span>
                         <span>
-                          上限 {limit > 0 ? formatBytes(limit) : '不限'}
+                          {t('上限 {limit}', { limit: limit > 0 ? formatBytes(limit) : t('不限') })}
                         </span>
                       </div>
                       {limit > 0 && <ProgressBar value={used} max={limit} />}
@@ -714,10 +808,10 @@ export function UsersPlansPage() {
                         size="sm"
                       >
                         {u.sub_enabled
-                          ? '订阅常开'
+                          ? t('订阅常开')
                           : timedOpen
-                          ? `限时开至 ${formatTime(u.sub_open_until)}`
-                          : '订阅已锁'}
+                          ? t('限时开至 {time}', { time: formatTime(u.sub_open_until) })
+                          : t('订阅已锁')}
                       </Chip>
 
                       <div className="flex flex-wrap items-center gap-1">
@@ -726,7 +820,7 @@ export function UsersPlansPage() {
                           variant="ghost"
                           onClick={() => toggleSubLock(u)}
                         >
-                          {u.sub_enabled ? '锁定' : '解锁'}
+                          {u.sub_enabled ? t('锁定') : t('解锁')}
                         </Button>
                         {!u.sub_enabled && (
                           <Button
@@ -735,18 +829,18 @@ export function UsersPlansPage() {
                             onClick={() => open10Mins(u)}
                           >
                             <Clock className="h-3 w-3" />
-                            <span>开10分钟</span>
+                            <span>{t('开10分钟')}</span>
                           </Button>
                         )}
                         <Button
                           size="xs"
                           variant="ghost"
-                          title="一键克隆成员配置"
+                          title={t('一键克隆成员配置')}
                           onClick={async () => {
                             await apiFetch(`/users/${u.id}/clone`, {
                               method: 'POST',
                             });
-                            toast.success('已克隆成员账号');
+                            toast.success(t('已克隆成员账号'));
                             load();
                           }}
                         >
@@ -755,12 +849,12 @@ export function UsersPlansPage() {
                         <Button
                           size="xs"
                           variant="ghost"
-                          title="清零流量"
+                          title={t('清零流量')}
                           onClick={async () => {
                             await apiFetch(`/users/${u.id}/reset-traffic`, {
                               method: 'POST',
                             });
-                            toast.success('已清零流量统计');
+                            toast.success(t('已清零流量统计'));
                             load();
                           }}
                         >
@@ -769,18 +863,18 @@ export function UsersPlansPage() {
                         <Button
                           size="xs"
                           variant="ghost"
-                          title="全网吊销并重置凭据"
+                          title={t('全网吊销并重置凭据')}
                           onClick={async () => {
                             if (
                               !confirm(
-                                '确认重置该用户的 UUID/密码和订阅 Token？旧订阅将立即失效。'
+                                t('确认重置该用户的 UUID/密码和订阅 Token？旧订阅将立即失效。')
                               )
                             )
                               return;
                             await apiFetch(`/users/${u.id}/reset-creds`, {
                               method: 'POST',
                             });
-                            toast.success('凭证已全网重置');
+                            toast.success(t('凭证已全网重置'));
                             load();
                           }}
                         >
@@ -792,11 +886,11 @@ export function UsersPlansPage() {
                             variant="ghost"
                             className="text-default-400 hover:text-danger hover:bg-danger/10"
                             onClick={async () => {
-                              if (!confirm(`确认删除 ${u.username}？`)) return;
+                              if (!confirm(t('确认删除 {name}？', { name: u.username }))) return;
                               await apiFetch(`/users/${u.id}`, {
                                 method: 'DELETE',
                               });
-                              toast.success('账号已删除');
+                              toast.success(t('账号已删除'));
                               load();
                             }}
                           >
@@ -816,8 +910,8 @@ export function UsersPlansPage() {
         (filteredPlans.length === 0 ? (
           <EmptyHint
             icon={<Layers className="h-4 w-4" />}
-            title="暂无套餐规则"
-            description="创建套餐以统一限制月流量配额、并发 IP 数和可访问节点标签"
+            title={t('暂无套餐规则')}
+            description={t('创建套餐以统一限制月流量配额、并发 IP 数和可访问节点标签')}
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
@@ -825,17 +919,18 @@ export function UsersPlansPage() {
               <BentoCard
                 key={p.id}
                 title={p.name}
-                subtitle={`月配额：${
-                  p.traffic_limit_bytes > 0
-                    ? formatBytes(p.traffic_limit_bytes)
-                    : '不限'
-                }`}
+                subtitle={t('月配额：{quota}', {
+                  quota:
+                    p.traffic_limit_bytes > 0
+                      ? formatBytes(p.traffic_limit_bytes)
+                      : t('不限'),
+                })}
                 action={
                   <div className="flex items-center gap-1">
                     <Button
                       size="xs"
                       variant="ghost"
-                      title="编辑套餐"
+                      title={t('编辑套餐')}
                       onClick={() => {
                         setPForm({
                           id: p.id,
@@ -867,39 +962,39 @@ export function UsersPlansPage() {
                       variant="danger"
                       onClick={async () => {
                         await apiFetch(`/plans/${p.id}`, { method: 'DELETE' });
-                        toast.success('套餐已删除');
+                        toast.success(t('套餐已删除'));
                         load();
                       }}
                     >
-                      删除
+                      {t('删除')}
                     </Button>
                   </div>
                 }
               >
                 <div className="grid grid-cols-3 gap-2 text-xs">
                   <div className="rounded-lg border border-divider/60 bg-default-50/40 p-2.5">
-                    <div className="text-[11px] text-default-500">自动重置日</div>
+                    <div className="text-[11px] text-default-500">{t('自动重置日')}</div>
                     <div className="mt-0.5 font-medium text-foreground">
-                      {p.reset_day ? `每月 ${p.reset_day} 日` : '不自动重置'}
+                      {p.reset_day ? t('每月 {day} 日', { day: p.reset_day }) : t('不自动重置')}
                     </div>
                   </div>
                   <div className="rounded-lg border border-divider/60 bg-default-50/40 p-2.5">
-                    <div className="text-[11px] text-default-500">并发 IP 上限</div>
+                    <div className="text-[11px] text-default-500">{t('并发 IP 上限')}</div>
                     <div className="mt-0.5 font-mono font-medium text-foreground">
-                      {p.max_concurrent_ips || '不限'}
+                      {p.max_concurrent_ips || t('不限')}
                     </div>
                   </div>
                   <div className="rounded-lg border border-divider/60 bg-default-50/40 p-2.5">
-                    <div className="text-[11px] text-default-500">允许范围</div>
+                    <div className="text-[11px] text-default-500">{t('允许范围')}</div>
                     <div className="mt-0.5 truncate font-medium text-foreground">
                       {p.allowed_tags.length || (p.allowed_inbound_ids || []).length
                         ? [
                             ...(p.allowed_tags || []),
                             ...((p.allowed_inbound_ids || []).length
-                              ? [`${p.allowed_inbound_ids.length} 个入站`]
+                              ? [t('{count} 个入站', { count: p.allowed_inbound_ids.length })]
                               : []),
                           ].join(', ')
-                        : '全部节点'}
+                        : t('全部节点')}
                     </div>
                   </div>
                 </div>
@@ -912,7 +1007,7 @@ export function UsersPlansPage() {
       <Modal
         open={showUser}
         onClose={() => setShowUser(false)}
-        title="新增朋友账号"
+        title={t('新增朋友账号')}
         maxWidth="max-w-2xl"
         onSubmit={createUser}
         bodyClassName="space-y-4"
@@ -923,33 +1018,33 @@ export function UsersPlansPage() {
               variant="ghost"
               onClick={() => setShowUser(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">创建账号并同步全网节点</Button>
+            <Button type="submit">{t('创建账号并同步全网节点')}</Button>
           </>
         }
       >
         <div className="grid grid-cols-3 gap-3">
           <Input
-            label="昵称 / 用户名"
+            label={t('昵称 / 用户名')}
             placeholder="zhangsan"
             value={uForm.username}
             onChange={(e) => setUForm({ ...uForm, username: e.target.value })}
             required
           />
           <Input
-            label="门户登录密码（可选 ≥6位）"
+            label={t('门户登录密码（可选 ≥6位）')}
             type="password"
-            placeholder="不填则仅免登录链接访问"
+            placeholder={t('不填则仅免登录链接访问')}
             value={uForm.password}
             onChange={(e) => setUForm({ ...uForm, password: e.target.value })}
           />
           <Select
-            label="绑定套餐"
+            label={t('绑定套餐')}
             value={uForm.plan_id}
             onChange={(e) => setUForm({ ...uForm, plan_id: e.target.value })}
           >
-            <option value="">不绑套餐（全节点）</option>
+            <option value="">{t('不绑套餐（全节点）')}</option>
             {plans.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -959,7 +1054,7 @@ export function UsersPlansPage() {
         </div>
         <div className="grid grid-cols-3 gap-3">
           <Input
-            label="代理配额 GB (留空继承)"
+            label={t('代理配额 GB (留空继承)')}
             type="number"
             value={uForm.traffic_gb}
             onChange={(e) =>
@@ -967,7 +1062,7 @@ export function UsersPlansPage() {
             }
           />
           <Input
-            label="有效天数 (0=永久)"
+            label={t('有效天数 (0=永久)')}
             type="number"
             value={uForm.days}
             onChange={(e) =>
@@ -975,7 +1070,7 @@ export function UsersPlansPage() {
             }
           />
           <Input
-            label="节点并发 IP 上限"
+            label={t('节点并发 IP 上限')}
             type="number"
             value={uForm.max_concurrent_ips}
             onChange={(e) =>
@@ -985,7 +1080,7 @@ export function UsersPlansPage() {
         </div>
         <div className="grid grid-cols-3 gap-3">
           <Input
-            label="独立中转配额 GB (可选)"
+            label={t('独立中转配额 GB (可选)')}
             type="number"
             value={uForm.forward_limit_gb}
             onChange={(e) =>
@@ -993,7 +1088,7 @@ export function UsersPlansPage() {
             }
           />
           <Input
-            label="个人最大转发规则数"
+            label={t('个人最大转发规则数')}
             type="number"
             value={uForm.max_forward_rules}
             onChange={(e) =>
@@ -1004,7 +1099,7 @@ export function UsersPlansPage() {
             }
           />
           <Input
-            label="24h 拉取订阅 IP 上限 (0=不限)"
+            label={t('24h 拉取订阅 IP 上限 (0=不限)')}
             type="number"
             value={uForm.max_pull_ips}
             onChange={(e) =>
@@ -1014,13 +1109,13 @@ export function UsersPlansPage() {
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Input
-            label="订阅分组名称（可选）"
-            placeholder="家人 / 专线车队"
+            label={t('订阅分组名称（可选）')}
+            placeholder={t('家人 / 专线车队')}
             value={uForm.sub_group}
             onChange={(e) => setUForm({ ...uForm, sub_group: e.target.value })}
           />
           <TagMultiSelect
-            label="自定义标签"
+            label={t('自定义标签')}
             tags={tagOptions}
             value={uForm.sub_tags}
             onChange={(sub_tags) => setUForm({ ...uForm, sub_tags })}
@@ -1028,13 +1123,13 @@ export function UsersPlansPage() {
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Input
-            label="订阅短链别名（可选，如 /s/alice）"
+            label={t('订阅短链别名（可选，如 /s/alice）')}
             placeholder="alice"
             value={uForm.sub_alias}
             onChange={(e) => setUForm({ ...uForm, sub_alias: e.target.value })}
           />
           <Input
-            label="限速标记 Mbps (0=不限，内核单户暂预留)"
+            label={t('限速标记 Mbps (0=不限，内核单户暂预留)')}
             type="number"
             min={0}
             value={uForm.speed_limit_mbps}
@@ -1044,7 +1139,7 @@ export function UsersPlansPage() {
           />
         </div>
         <Input
-          label="备注"
+          label={t('备注')}
           value={uForm.notes}
           onChange={(e) => setUForm({ ...uForm, notes: e.target.value })}
         />
@@ -1056,7 +1151,7 @@ export function UsersPlansPage() {
               setUForm({ ...uForm, sub_enabled: e.target.checked })
             }
           />
-          <span>创建后允许直接拉取订阅</span>
+          <span>{t('创建后允许直接拉取订阅')}</span>
         </label>
       </Modal>
 
@@ -1064,7 +1159,7 @@ export function UsersPlansPage() {
       <Modal
         open={showPlan}
         onClose={() => setShowPlan(false)}
-        title={pForm.id ? '编辑套餐规则' : '新增套餐模板'}
+        title={pForm.id ? t('编辑套餐规则') : t('新增套餐模板')}
         onSubmit={savePlan}
         bodyClassName="space-y-4"
         footer={
@@ -1074,22 +1169,22 @@ export function UsersPlansPage() {
               variant="ghost"
               onClick={() => setShowPlan(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">{pForm.id ? '保存修改' : '保存套餐'}</Button>
+            <Button type="submit">{pForm.id ? t('保存修改') : t('保存套餐')}</Button>
           </>
         }
       >
         <Input
-          label="套餐名称"
-          placeholder="VIP 专线车队"
+          label={t('套餐名称')}
+          placeholder={t('VIP 专线车队')}
           value={pForm.name}
           onChange={(e) => setPForm({ ...pForm, name: e.target.value })}
           required
         />
         <div className="grid grid-cols-3 gap-3">
           <Input
-            label="月流量上限 GB (0=不限)"
+            label={t('月流量上限 GB (0=不限)')}
             type="number"
             value={pForm.traffic_gb}
             onChange={(e) =>
@@ -1097,7 +1192,7 @@ export function UsersPlansPage() {
             }
           />
           <Input
-            label="重置日 (1-28, 0=不重置)"
+            label={t('重置日 (1-28, 0=不重置)')}
             type="number"
             value={pForm.reset_day}
             onChange={(e) =>
@@ -1105,7 +1200,7 @@ export function UsersPlansPage() {
             }
           />
           <Input
-            label="并发 IP 数 (0=不限)"
+            label={t('并发 IP 数 (0=不限)')}
             type="number"
             value={pForm.max_concurrent_ips}
             onChange={(e) =>
@@ -1117,7 +1212,7 @@ export function UsersPlansPage() {
           />
         </div>
         <TagMultiSelect
-          label="允许访问的节点标签（留空表示全部）"
+          label={t('允许访问的节点标签（留空表示全部）')}
           tags={tagOptions}
           value={pForm.allowed_tags}
           onChange={(allowed_tags) => setPForm({ ...pForm, allowed_tags })}
@@ -1125,7 +1220,7 @@ export function UsersPlansPage() {
         {inbounds.length > 0 && (
           <div className="space-y-1.5">
             <span className="block text-xs font-medium text-default-600">
-              允许访问的指定入站（可选，全部不选且 Tags 为空时默认全部）
+              {t('允许访问的指定入站（可选，全部不选且 Tags 为空时默认全部）')}
             </span>
             <div className="max-h-32 space-y-1 overflow-y-auto rounded-lg border border-divider bg-background p-2.5">
               {inbounds.map((inb) => (
@@ -1152,13 +1247,13 @@ export function UsersPlansPage() {
           </div>
         )}
         <Select
-          label="默认订阅模板"
+          label={t('默认订阅模板')}
           value={pForm.default_template_id}
           onChange={(e) =>
             setPForm({ ...pForm, default_template_id: e.target.value })
           }
         >
-          <option value="">不指定</option>
+          <option value="">{t('不指定')}</option>
           {templates.map((t) => (
             <option key={t.id} value={t.id}>
               {t.name} ({t.target_client})
@@ -1171,7 +1266,7 @@ export function UsersPlansPage() {
       <Modal
         open={!!subCfgUser}
         onClose={() => setSubCfgUser(null)}
-        title={subCfgUser ? `混编与配额微调 · ${subCfgUser.username}` : ''}
+        title={subCfgUser ? t('混编与配额微调 · {name}', { name: subCfgUser.username }) : ''}
         maxWidth="max-w-2xl"
         onSubmit={saveSubConfig}
         bodyClassName="space-y-4"
@@ -1182,21 +1277,21 @@ export function UsersPlansPage() {
               variant="ghost"
               onClick={() => setSubCfgUser(null)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">保存微调</Button>
+            <Button type="submit">{t('保存微调')}</Button>
           </>
         }
       >
         <div className="grid grid-cols-2 gap-3">
           <Select
-            label="专属订阅模板（留空继承套餐）"
+            label={t('专属订阅模板（留空继承套餐）')}
             value={subCfgForm.sub_template_id}
             onChange={(e) =>
               setSubCfgForm({ ...subCfgForm, sub_template_id: e.target.value })
             }
           >
-            <option value="">继承套餐 / 默认</option>
+            <option value="">{t('继承套餐 / 默认')}</option>
             {templates.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name} ({t.target_client})
@@ -1204,7 +1299,7 @@ export function UsersPlansPage() {
             ))}
           </Select>
           <Input
-            label="分组名 (sub_group)"
+            label={t('分组名 (sub_group)')}
             value={subCfgForm.sub_group}
             onChange={(e) =>
               setSubCfgForm({ ...subCfgForm, sub_group: e.target.value })
@@ -1214,7 +1309,7 @@ export function UsersPlansPage() {
 
         <div className="grid grid-cols-3 gap-3">
           <Input
-            label="24h 拉取 IP 上限"
+            label={t('24h 拉取 IP 上限')}
             type="number"
             value={subCfgForm.max_pull_ips}
             onChange={(e) =>
@@ -1225,7 +1320,7 @@ export function UsersPlansPage() {
             }
           />
           <Input
-            label="独立中转配额 GB"
+            label={t('独立中转配额 GB')}
             type="number"
             value={subCfgForm.forward_limit_gb}
             onChange={(e) =>
@@ -1236,7 +1331,7 @@ export function UsersPlansPage() {
             }
           />
           <Input
-            label="个人最大转发规则数"
+            label={t('个人最大转发规则数')}
             type="number"
             value={subCfgForm.max_forward_rules}
             onChange={(e) =>
@@ -1250,15 +1345,15 @@ export function UsersPlansPage() {
 
         <div className="grid grid-cols-2 gap-3">
           <Input
-            label="订阅短链别名 (/s/别名)"
-            placeholder="如 alice"
+            label={t('订阅短链别名 (/s/别名)')}
+            placeholder={t('如 alice')}
             value={subCfgForm.sub_alias}
             onChange={(e) =>
               setSubCfgForm({ ...subCfgForm, sub_alias: e.target.value })
             }
           />
           <Input
-            label="限速标记 Mbps (0=不限，内核单户暂预留)"
+            label={t('限速标记 Mbps (0=不限，内核单户暂预留)')}
             type="number"
             min={0}
             value={subCfgForm.speed_limit_mbps}
@@ -1272,7 +1367,7 @@ export function UsersPlansPage() {
         </div>
 
         <TagMultiSelect
-          label="标签"
+          label={t('标签')}
           tags={tagOptions}
           value={subCfgForm.sub_tags}
           onChange={(sub_tags) => setSubCfgForm({ ...subCfgForm, sub_tags })}
@@ -1280,7 +1375,7 @@ export function UsersPlansPage() {
 
         <div className="space-y-1.5">
           <span className="block text-xs font-medium text-default-600">
-            绑定外部订阅源（不勾则默认全开放）
+            {t('绑定外部订阅源（不勾则默认全开放）')}
           </span>
           <div className="max-h-28 space-y-1.5 overflow-y-auto rounded-lg border border-divider bg-background p-2.5">
             {extSources.map((s) => (
@@ -1306,7 +1401,7 @@ export function UsersPlansPage() {
 
         <div className="space-y-1.5">
           <span className="block text-xs font-medium text-default-600">
-            隐藏特定入站节点
+            {t('隐藏特定入站节点')}
           </span>
           <div className="max-h-28 space-y-1.5 overflow-y-auto rounded-lg border border-divider bg-background p-2.5">
             {inbounds.map((i) => (
@@ -1338,14 +1433,14 @@ export function UsersPlansPage() {
         open={!!pullLogUser}
         onClose={() => setPullLogUser(null)}
         title={
-          pullLogUser ? `24 小时订阅拉取审计 · ${pullLogUser.username}` : ''
+          pullLogUser ? t('24 小时订阅拉取审计 · {name}', { name: pullLogUser.username }) : ''
         }
-        description="用于排查链接是否被多人倒卖或超出拉取 IP 上限"
+        description={t('用于排查链接是否被多人倒卖或超出拉取 IP 上限')}
       >
         {pullLogs.length === 0 ? (
           <EmptyHint
-            title="最近 24 小时暂无拉取记录"
-            description="客户端更新订阅或触发限流时会自动记录在此"
+            title={t('最近 24 小时暂无拉取记录')}
+            description={t('客户端更新订阅或触发限流时会自动记录在此')}
             className="border-0 bg-transparent py-10"
           />
         ) : (
@@ -1361,7 +1456,7 @@ export function UsersPlansPage() {
                       color={l.allowed ? 'success' : 'danger'}
                       size="sm"
                     >
-                      {l.allowed ? '放行' : '拦截'}
+                      {l.allowed ? t('放行') : t('拦截')}
                     </Chip>
                     <span className="font-mono font-medium text-foreground">
                       {l.ip}
@@ -1387,19 +1482,19 @@ export function UsersPlansPage() {
         open={!!activeIpUser}
         onClose={() => setActiveIpUser(null)}
         title={
-          activeIpUser ? `实时在线 IP 会话 · ${activeIpUser.username}` : ''
+          activeIpUser ? t('实时在线 IP 会话 · {name}', { name: activeIpUser.username }) : ''
         }
-        description="汇总当前所有在线节点上报的活跃连接来源 IP，支持一键封禁/踢出"
+        description={t('汇总当前所有在线节点上报的活跃连接来源 IP，支持一键封禁/踢出')}
       >
         <div className="space-y-4">
           <div className="space-y-2">
             <div className="text-xs font-medium text-foreground">
-              当前在线连接 ({activeIpData.active_ips.length})
+              {t('当前在线连接 ({count})', { count: activeIpData.active_ips.length })}
             </div>
             {activeIpData.active_ips.length === 0 ? (
               <EmptyHint
-                title="暂无在线客户端连接"
-                description="当用户设备通过代理节点产生连接后，节点 Agent 会实时上报客户端 IP"
+                title={t('暂无在线客户端连接')}
+                description={t('当用户设备通过代理节点产生连接后，节点 Agent 会实时上报客户端 IP')}
                 className="border-0 bg-transparent py-8"
               />
             ) : (
@@ -1425,7 +1520,7 @@ export function UsersPlansPage() {
                         onClick={() => toggleBlockIp(row.ip, !isBlocked)}
                       >
                         <ShieldBan className="h-3 w-3" />
-                        <span>{isBlocked ? '解封' : '封禁'}</span>
+                        <span>{isBlocked ? t('解封') : t('封禁')}</span>
                       </Button>
                     </div>
                   );
@@ -1437,7 +1532,7 @@ export function UsersPlansPage() {
           {activeIpData.blocked_ips.length > 0 && (
             <div className="space-y-2 border-t border-divider/60 pt-3">
               <div className="text-xs font-medium text-danger">
-                已封禁 IP 列表 ({activeIpData.blocked_ips.length})
+                {t('已封禁 IP 列表 ({count})', { count: activeIpData.blocked_ips.length })}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {activeIpData.blocked_ips.map((ip) => (
@@ -1451,7 +1546,7 @@ export function UsersPlansPage() {
                       onClick={() => toggleBlockIp(ip, false)}
                       className="underline cursor-pointer"
                     >
-                      解除
+                      {t('解除')}
                     </button>
                   </div>
                 ))}
@@ -1460,6 +1555,250 @@ export function UsersPlansPage() {
           )}
         </div>
       </Drawer>
+
+      {/* Admin Offline / QR / JSON / YAML Share Modal */}
+      <Modal
+        open={!!shareUser}
+        onClose={() => setShareUser(null)}
+        maxWidth="max-w-3xl"
+        title={t('分享订阅 · {name}', { name: shareUser?.username || '' })}
+        description={t('支持线下扫码、客户端专用链接、一键导入以及 JSON / YAML / Conf 离线配置导出')}
+        footer={
+          <Button variant="outline" onClick={() => setShareUser(null)}>
+            {t('关闭')}
+          </Button>
+        }
+      >
+        {shareUser && (() => {
+          const baseSubUrl = `${window.location.origin}/s/${shareUser.sub_token}`;
+          const clientLinks = [
+            { k: 'portal', label: t('通用订阅页'), url: baseSubUrl },
+            { k: 'mihomo', label: 'Mihomo / Clash', url: `${baseSubUrl}?client=mihomo` },
+            { k: 'sing-box', label: 'sing-box (JSON)', url: `${baseSubUrl}?client=sing-box` },
+            { k: 'surge', label: 'Surge', url: `${baseSubUrl}?client=surge` },
+            { k: 'surfboard', label: 'Surfboard', url: `${baseSubUrl}?client=surfboard` },
+            { k: 'loon', label: 'Loon', url: `${baseSubUrl}?client=loon` },
+            { k: 'quanx', label: 'Quantumult X', url: `${baseSubUrl}?client=quanx` },
+            { k: 'stash', label: 'Stash', url: `${baseSubUrl}?client=stash` },
+            { k: 'egern', label: 'Egern', url: `${baseSubUrl}?client=egern` },
+            { k: 'base64', label: 'Base64', url: `${baseSubUrl}?client=base64` },
+          ];
+          const qrValue = shareQrTarget.value || baseSubUrl;
+
+          return (
+            <div className="space-y-5">
+              {/* Top: QR Code + Links */}
+              <div className="grid gap-4 sm:grid-cols-[180px_1fr]">
+                <div className="flex flex-col items-center justify-center rounded-xl border border-divider bg-white p-3">
+                  <QRCodeSVG value={qrValue} size={144} />
+                  <span className="mt-2 text-center text-[11px] font-medium text-zinc-700">
+                    {shareQrTarget.label}
+                  </span>
+                </div>
+
+                <div className="space-y-3 min-w-0">
+                  <div>
+                    <div className="mb-1.5 text-xs font-medium text-default-600">
+                      {t('复制专用链接 / 切换二维码内容')}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {clientLinks.map((item) => (
+                        <div
+                          key={item.k}
+                          className="inline-flex items-center rounded-md border border-divider bg-content1 overflow-hidden"
+                        >
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (await copyText(item.url)) {
+                                toast.success(t('已复制 {label} 链接', { label: item.label }));
+                              }
+                            }}
+                            className="px-2 py-1 text-xs font-medium text-foreground hover:bg-default-100 cursor-pointer"
+                            title={t('复制链接')}
+                          >
+                            {item.label}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShareQrTarget({ label: item.label, value: item.url })
+                            }
+                            className={cn(
+                              'border-l border-divider px-1.5 py-1 text-default-500 hover:bg-default-100 cursor-pointer',
+                              shareQrTarget.value === item.url &&
+                                'bg-primary/10 text-primary'
+                            )}
+                            title={t('生成该链接的二维码')}
+                          >
+                            <QrCode className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 text-xs font-medium text-default-600">
+                      {t('本机一键拉起客户端')}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <a
+                        href={`clash://install-config?url=${encodeURIComponent(`${baseSubUrl}?client=mihomo`)}`}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium hover:bg-default-100"
+                      >
+                        <ExternalLink className="h-3 w-3 text-default-400" />
+                        <span>Clash / Mihomo</span>
+                      </a>
+                      <a
+                        href={`sing-box://import-remote-profile?url=${encodeURIComponent(`${baseSubUrl}?client=sing-box`)}#${encodeURIComponent(shareUser.username)}`}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium hover:bg-default-100"
+                      >
+                        <ExternalLink className="h-3 w-3 text-default-400" />
+                        <span>sing-box</span>
+                      </a>
+                      <a
+                        href={`shadowrocket://add/sub://${btoa(unescape(encodeURIComponent(`${baseSubUrl}?client=base64`)))}?remark=${encodeURIComponent(shareUser.username)}`}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium hover:bg-default-100"
+                      >
+                        <ExternalLink className="h-3 w-3 text-default-400" />
+                        <span>Shadowrocket</span>
+                      </a>
+                      <a
+                        href={`loon://import?sub=${encodeURIComponent(`${baseSubUrl}?client=loon`)}`}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium hover:bg-default-100"
+                      >
+                        <ExternalLink className="h-3 w-3 text-default-400" />
+                        <span>Loon</span>
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Middle: Offline Config Export (JSON / YAML / Conf / Base64) */}
+              <div className="space-y-2 border-t border-divider/60 pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+                    <FileCode className="h-3.5 w-3.5 text-primary" />
+                    <span>{t('离线配置导出（{count} 个节点）', { count: sharePreview.nodeCount })}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Select
+                      value={shareClient}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setShareClient(next);
+                        loadSharePreview(shareUser.id, next);
+                      }}
+                      className="h-8 w-40 text-xs"
+                    >
+                      <option value="sing-box">sing-box (JSON)</option>
+                      <option value="mihomo">Mihomo / Clash (YAML)</option>
+                      <option value="surge">Surge (Conf)</option>
+                      <option value="surfboard">Surfboard (Conf)</option>
+                      <option value="loon">Loon (Conf)</option>
+                      <option value="quanx">Quantumult X</option>
+                      <option value="base64">{t('Base64 节点列表')}</option>
+                    </Select>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={sharePreview.loading || !sharePreview.content}
+                      onClick={async () => {
+                        if (await copyText(sharePreview.content)) {
+                          toast.success(t('已复制 {client} 配置全文', { client: shareClient }));
+                        }
+                      }}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>{t('复制配置')}</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={sharePreview.loading || !sharePreview.content}
+                      onClick={() =>
+                        downloadShareConfig(
+                          shareUser.username,
+                          shareClient,
+                          sharePreview.content
+                        )
+                      }
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{t('下载文件')}</span>
+                    </Button>
+                  </div>
+                </div>
+                <pre className="max-h-48 overflow-auto rounded-lg border border-divider bg-default-50/70 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+                  {sharePreview.loading
+                    ? t('正在生成配置...')
+                    : sharePreview.content || t('暂无可用配置内容')}
+                </pre>
+              </div>
+
+              {/* Bottom: Single Node URIs & QR */}
+              <div className="space-y-2 border-t border-divider/60 pt-4">
+                <div className="text-xs font-medium text-foreground">
+                  {t('单节点分享（{count} 个）', { count: shareNodes.length })}
+                </div>
+                {shareNodesLoading ? (
+                  <div className="text-xs text-default-400">{t('正在加载节点...')}</div>
+                ) : shareNodes.length === 0 ? (
+                  <div className="text-xs text-default-400">{t('当前用户暂无分配可用节点')}</div>
+                ) : (
+                  <div className="max-h-44 divide-y divide-divider/60 overflow-y-auto rounded-lg border border-divider">
+                    {shareNodes.map((n, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Chip size="sm" color="default">
+                            {String(n.protocol || '').toUpperCase()}
+                          </Chip>
+                          <span className="truncate font-medium text-foreground">
+                            {n.name}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                              setShareQrTarget({
+                                label: t('节点: {name}', { name: n.name }),
+                                value: n.uri,
+                              })
+                            }
+                            title={t('生成单节点二维码')}
+                          >
+                            <QrCode className="h-3 w-3" />
+                            <span>{t('二维码')}</span>
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={async () => {
+                              if (await copyText(n.uri)) {
+                                toast.success(t('已复制节点 {name}', { name: n.name }));
+                              }
+                            }}
+                          >
+                            <Copy className="h-3 w-3" />
+                            <span>{t('复制 URI')}</span>
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
     </PageShell>
   );
 }

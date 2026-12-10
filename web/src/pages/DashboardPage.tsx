@@ -9,6 +9,7 @@ import {
   Server,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 import { formatBytes } from '../lib/format';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
@@ -29,6 +30,7 @@ export function DashboardPage({
 }: {
   onNavigate?: (key: NavKey) => void;
 }) {
+  const { t } = useI18n();
   const [data, setData] = useState<any>(null);
   const [nodes, setNodes] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -55,7 +57,7 @@ export function DashboardPage({
     return (
       <PageShell>
         <div className="flex h-56 items-center justify-center text-xs text-default-500">
-          正在加载仪表盘数据...
+          {t('正在加载仪表盘数据...')}
         </div>
       </PageShell>
     );
@@ -75,15 +77,15 @@ export function DashboardPage({
   return (
     <PageShell>
       <PageHeader
-        title="仪表盘"
-        subtitle="集群在线状态、节点负载与全网流量趋势"
+        title={t('仪表盘')}
+        subtitle={t('集群在线状态、节点负载与全网流量趋势')}
         badge={
           <Chip
             color={data.probe_connected ? 'success' : 'default'}
             variant="dot"
             size="sm"
           >
-            {data.probe_connected ? 'monitor-probe 已联动' : '内置探针心跳'}
+            {data.probe_connected ? t('monitor-probe 已联动') : t('内置探针心跳')}
           </Chip>
         }
         actions={
@@ -95,7 +97,7 @@ export function DashboardPage({
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-divider bg-content1 px-3 text-xs font-medium text-foreground transition-colors hover:bg-default-100"
             >
               <ExternalLink className="h-3.5 w-3.5 text-default-400" />
-              <span>公开状态页</span>
+              <span>{t('公开状态页')}</span>
             </a>
             <Button
               size="sm"
@@ -106,7 +108,7 @@ export function DashboardPage({
               <RefreshCw
                 className={cn('h-3.5 w-3.5', loading && 'animate-spin')}
               />
-              <span>刷新</span>
+              <span>{t('刷新')}</span>
             </Button>
           </>
         }
@@ -118,8 +120,11 @@ export function DashboardPage({
           <div className="flex items-center gap-2.5">
             <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
             <span className="text-xs font-medium text-foreground">
-              一切正常 · {data.nodes_online}/{data.nodes_total} 台节点在线运行，
-              {data.inbounds_count} 条入站配置就绪
+              {t('一切正常 · {online}/{total} 台节点在线运行，{inbounds} 条入站配置就绪', {
+                online: data.nodes_online,
+                total: data.nodes_total,
+                inbounds: data.inbounds_count,
+              })}
             </span>
           </div>
           {onNavigate && (
@@ -128,7 +133,7 @@ export function DashboardPage({
               onClick={() => onNavigate('nodes')}
               className="inline-flex items-center gap-1 text-xs font-medium text-default-600 hover:text-foreground cursor-pointer"
             >
-              <span>管理节点</span>
+              <span>{t('管理节点')}</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           )}
@@ -140,14 +145,14 @@ export function DashboardPage({
               <div className="flex items-center gap-2.5 text-xs">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
                 <span className="font-medium text-foreground">
-                  {offlineNodes.length} 台节点当前离线：
+                  {t('{count} 台节点当前离线：', { count: offlineNodes.length })}
                 </span>
                 <span className="text-default-600 truncate max-w-md">
                   {offlineNodes
                     .slice(0, 4)
                     .map((n) => n.node?.name)
                     .join('、')}
-                  {offlineNodes.length > 4 ? ' 等' : ''}
+                  {offlineNodes.length > 4 ? t(' 等') : ''}
                 </span>
               </div>
               {onNavigate && (
@@ -156,7 +161,7 @@ export function DashboardPage({
                   onClick={() => onNavigate('nodes')}
                   className="shrink-0 inline-flex items-center gap-1 text-xs font-medium text-warning-700 dark:text-warning-400 hover:underline cursor-pointer"
                 >
-                  <span>排查</span>
+                  <span>{t('排查')}</span>
                   <ArrowRight className="h-3 w-3" />
                 </button>
               )}
@@ -167,7 +172,7 @@ export function DashboardPage({
               <div className="flex items-center gap-2.5 text-xs">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-danger" />
                 <span className="font-medium text-foreground">
-                  {errorNodes.length} 台节点存在同步或内核告警
+                  {t('{count} 台节点存在同步或内核告警', { count: errorNodes.length })}
                 </span>
               </div>
               {onNavigate && (
@@ -176,7 +181,7 @@ export function DashboardPage({
                   onClick={() => onNavigate('nodes')}
                   className="shrink-0 inline-flex items-center gap-1 text-xs font-medium text-danger-600 dark:text-danger-400 hover:underline cursor-pointer"
                 >
-                  <span>查看详情</span>
+                  <span>{t('查看详情')}</span>
                   <ArrowRight className="h-3 w-3" />
                 </button>
               )}
@@ -188,7 +193,7 @@ export function DashboardPage({
       {/* Unified 4-Cell Metric Bar */}
       <MetricBar cols={4}>
         <MetricCell
-          label="节点在线"
+          label={t('节点在线')}
           value={
             <>
               {data.nodes_online}
@@ -200,16 +205,16 @@ export function DashboardPage({
           tone={data.nodes_online > 0 ? 'success' : 'default'}
           sub={
             data.probe_connected
-              ? `联动 ${
-                  Array.isArray(data.probe_nodes)
+              ? t('联动 {count} 个探针', {
+                  count: Array.isArray(data.probe_nodes)
                     ? data.probe_nodes.length
-                    : data.probe_nodes ?? 0
-                } 个探针`
-              : '直连 Agent 心跳'
+                    : data.probe_nodes ?? 0,
+                })
+              : t('直连 Agent 心跳')
           }
         />
         <MetricCell
-          label="活跃车友"
+          label={t('活跃车友')}
           value={
             <>
               {data.members_active}
@@ -218,17 +223,17 @@ export function DashboardPage({
               </span>
             </>
           }
-          sub="统一凭证跨内核下发"
+          sub={t('统一凭证跨内核下发')}
         />
         <MetricCell
-          label="累计已用流量"
+          label={t('累计已用流量')}
           value={formatBytes(totalTraffic)}
           sub={`↑ ${formatBytes(data.total_used_up)} · ↓ ${formatBytes(
             data.total_used_down
           )}`}
         />
         <MetricCell
-          label="入站与转发"
+          label={t('入站与转发')}
           value={
             <>
               {data.inbounds_count}
@@ -245,19 +250,19 @@ export function DashboardPage({
         {/* Left: Traffic Chart + Quick Node Grid */}
         <div className="space-y-4 lg:col-span-7">
           <BentoCard
-            title="30 天全网流量趋势"
-            subtitle="每日上行 + 下行总流量"
+            title={t('30 天全网流量趋势')}
+            subtitle={t('每日上行 + 下行总流量')}
             action={
               <span className="font-mono text-[11px] tabular-nums text-default-500">
-                峰值 {formatBytes(maxDay)}
+                {t('峰值 {val}', { val: formatBytes(maxDay) })}
               </span>
             }
           >
             {chart.length === 0 ? (
               <EmptyHint
                 icon={<Activity className="h-4 w-4" />}
-                title="暂无流量统计"
-                description="节点接入并产生代理或转发流量后，此处将自动绘制最近 30 天趋势图"
+                title={t('暂无流量统计')}
+                description={t('节点接入并产生代理或转发流量后，此处将自动绘制最近 30 天趋势图')}
                 className="border-0 bg-transparent py-8"
               />
             ) : (
@@ -290,8 +295,8 @@ export function DashboardPage({
           </BentoCard>
 
           <BentoCard
-            title="节点实时快照"
-            subtitle={`共 ${nodes.length} 台受管服务器`}
+            title={t('节点实时快照')}
+            subtitle={t('共 {count} 台受管服务器', { count: nodes.length })}
             action={
               onNavigate && (
                 <Button
@@ -299,7 +304,7 @@ export function DashboardPage({
                   variant="ghost"
                   onClick={() => onNavigate('nodes')}
                 >
-                  <span>查看全部</span>
+                  <span>{t('查看全部')}</span>
                   <ArrowRight className="h-3 w-3" />
                 </Button>
               )
@@ -309,8 +314,8 @@ export function DashboardPage({
             {nodes.length === 0 ? (
               <EmptyHint
                 icon={<Server className="h-4 w-4" />}
-                title="尚未添加任何节点"
-                description="前往节点与探针页面生成一键非 root 安装命令"
+                title={t('尚未添加任何节点')}
+                description={t('前往节点与探针页面生成一键非 root 安装命令')}
                 className="border-0 bg-transparent py-8"
               />
             ) : (
@@ -356,7 +361,7 @@ export function DashboardPage({
                           </>
                         ) : (
                           <span className="text-[10px] text-default-400">
-                            {online ? '在线' : '离线'}
+                            {online ? t('在线') : t('离线')}
                           </span>
                         )}
                       </div>
@@ -370,7 +375,7 @@ export function DashboardPage({
 
         {/* Right: Quick Nav & Kernel Summary */}
         <div className="space-y-4 lg:col-span-5">
-          <BentoCard title="常用操作" subtitle="快速直达核心管理模块">
+          <BentoCard title={t('常用操作')} subtitle={t('快速直达核心管理模块')}>
             <div className="grid grid-cols-2 gap-2">
               {[
                 { key: 'nodes' as NavKey, title: '新增受管节点', desc: '获取非 root 安装命令' },
@@ -387,10 +392,10 @@ export function DashboardPage({
                   className="flex flex-col items-start rounded-lg border border-divider/70 bg-default-50/40 p-3 text-left transition-colors hover:border-default-300 hover:bg-default-100/60 cursor-pointer"
                 >
                   <span className="text-xs font-medium text-foreground">
-                    {item.title}
+                    {t(item.title)}
                   </span>
                   <span className="mt-0.5 text-[11px] text-default-500">
-                    {item.desc}
+                    {t(item.desc)}
                   </span>
                 </button>
               ))}
@@ -398,13 +403,13 @@ export function DashboardPage({
           </BentoCard>
 
           <BentoCard
-            title="异常与内核状态"
-            subtitle="实时检查配置同步与内核进程"
+            title={t('异常与内核状态')}
+            subtitle={t('实时检查配置同步与内核进程')}
             contentClassName="p-0"
           >
             {nodes.length === 0 ? (
               <div className="px-4 py-8 text-center text-xs text-default-400">
-                暂无节点数据
+                {t('暂无节点数据')}
               </div>
             ) : (
               <div className="divide-y divide-divider/60">
@@ -440,7 +445,7 @@ export function DashboardPage({
                               ? enabledKernels
                                   .map((k) => `${k.kernel_type}(${k.running_status})`)
                                   .join(', ')
-                              : '未启用内核'}
+                              : t('未启用内核')}
                           </span>
                         )
                       }
@@ -449,7 +454,7 @@ export function DashboardPage({
                           color={n.status === 'online' ? 'success' : 'default'}
                           size="sm"
                         >
-                          {n.status === 'online' ? '在线' : '离线'}
+                          {n.status === 'online' ? t('在线') : t('离线')}
                         </Chip>
                       }
                       onClick={() => onNavigate?.('nodes')}

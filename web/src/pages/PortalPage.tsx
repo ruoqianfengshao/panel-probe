@@ -16,6 +16,7 @@ import {
   formatDateShort,
   formatTime,
 } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
 import { ProgressBar } from '../components/ui/primitives';
@@ -37,6 +38,7 @@ interface PortalData {
 }
 
 export function PortalPage({ token }: { token: string }) {
+  const { t } = useI18n();
   const [data, setData] = useState<PortalData | null>(null);
   const [err, setErr] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
@@ -44,7 +46,7 @@ export function PortalPage({ token }: { token: string }) {
   useEffect(() => {
     apiFetch<PortalData>(`/api/portal/${token}`, {}, true)
       .then(setData)
-      .catch((e) => setErr(e.message || '订阅不存在或已失效'));
+      .catch((e) => setErr(e.message || t('订阅不存在或已失效')));
   }, [token]);
 
   async function handleCopy(key: string, value: string) {
@@ -61,7 +63,7 @@ export function PortalPage({ token }: { token: string }) {
           <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-danger/10 text-danger">
             <Lock className="h-5 w-5" />
           </div>
-          <h2 className="text-base font-semibold text-foreground">无法访问订阅页</h2>
+          <h2 className="text-base font-semibold text-foreground">{t('无法访问订阅页')}</h2>
           <p className="mt-1.5 text-xs text-default-500">{err}</p>
         </div>
       </div>
@@ -71,7 +73,7 @@ export function PortalPage({ token }: { token: string }) {
   if (!data) {
     return (
       <div className="admin-canvas flex min-h-screen items-center justify-center text-xs text-default-500">
-        正在加载专属订阅信息...
+        {t('正在加载专属订阅信息...')}
       </div>
     );
   }
@@ -93,17 +95,17 @@ export function PortalPage({ token }: { token: string }) {
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-lg font-semibold tracking-tight text-foreground">
-                  {data.username} 的订阅通行证
+                  {t('{username} 的订阅通行证', { username: data.username })}
                 </h1>
                 <Chip
                   color={data.status === 'active' ? 'success' : 'danger'}
                   variant="dot"
                 >
-                  {data.status === 'active' ? '正常可用' : data.status}
+                  {data.status === 'active' ? t('正常可用') : data.status}
                 </Chip>
               </div>
               <p className="mt-0.5 text-xs text-default-500">
-                当前套餐：{data.plan_name}
+                {t('当前套餐：{plan}', { plan: data.plan_name })}
               </p>
             </div>
           </div>
@@ -115,7 +117,7 @@ export function PortalPage({ token }: { token: string }) {
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-divider bg-content1 px-3 text-xs font-medium text-default-600 transition-colors hover:text-foreground"
           >
             <Activity className="h-3.5 w-3.5" />
-            <span>节点实时状态</span>
+            <span>{t('节点实时状态')}</span>
           </a>
         </div>
 
@@ -124,21 +126,21 @@ export function PortalPage({ token }: { token: string }) {
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <div className="text-[11px] font-medium text-default-500">
-                本月已用流量
+                {t('本月已用流量')}
               </div>
               <div className="mt-1 flex items-baseline gap-2">
                 <span className="font-mono text-2xl font-semibold tabular-nums text-foreground">
                   {formatBytes(totalUsed)}
                 </span>
                 <span className="font-mono text-xs text-default-400">
-                  / {data.traffic_limit_bytes > 0 ? formatBytes(data.traffic_limit_bytes) : '不限量'}
+                  / {data.traffic_limit_bytes > 0 ? formatBytes(data.traffic_limit_bytes) : t('不限量')}
                 </span>
               </div>
             </div>
 
             <div className="space-y-0.5 text-right text-xs text-default-500">
-              <div>有效期：{formatDateShort(data.expires_at)}</div>
-              {data.reset_day && <div>每月 {data.reset_day} 日重置周期</div>}
+              <div>{t('有效期：{expires}', { expires: formatDateShort(data.expires_at) })}</div>
+              {data.reset_day && <div>{t('每月 {day} 日重置周期', { day: data.reset_day })}</div>}
             </div>
           </div>
 
@@ -161,17 +163,17 @@ export function PortalPage({ token }: { token: string }) {
               />
               {data.pull_allowed
                 ? data.sub_open_until
-                  ? `订阅限时开放至 ${formatTime(data.sub_open_until)}`
-                  : '订阅拉取已开放'
-                : '订阅更新已锁定（联系管理员临时开放）'}
+                  ? t('订阅限时开放至 {time}', { time: formatTime(data.sub_open_until) })
+                  : t('订阅拉取已开放')
+                : t('订阅更新已锁定（联系管理员临时开放）')}
             </span>
           </div>
         </BentoCard>
 
         {/* Subscription Link & QR */}
         <BentoCard
-          title="自适应订阅地址"
-          subtitle="自动识别 Clash Verge / Mihomo / sing-box / Shadowrocket / Surge 客户端格式"
+          title={t('自适应订阅地址')}
+          subtitle={t('自动识别 Clash Verge / Mihomo / sing-box / Shadowrocket / Surge 客户端格式')}
         >
           <div className="grid items-center gap-6 md:grid-cols-[1fr_168px]">
             <div className="space-y-3.5 min-w-0">
@@ -189,13 +191,13 @@ export function PortalPage({ token }: { token: string }) {
                   ) : (
                     <Copy className="h-3.5 w-3.5" />
                   )}
-                  <span>{copiedKey === 'main' ? '已复制' : '复制'}</span>
+                  <span>{copiedKey === 'main' ? t('已复制') : t('复制')}</span>
                 </Button>
               </div>
 
               <div className="space-y-2">
                 <div className="text-[11px] font-medium text-default-500">
-                  一键唤起客户端导入 (Deep Links)
+                  {t('一键唤起客户端导入 (Deep Links)')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <a
@@ -245,7 +247,7 @@ export function PortalPage({ token }: { token: string }) {
 
               <div className="space-y-1.5">
                 <div className="text-[11px] font-medium text-default-500">
-                  按客户端复制专用订阅链接
+                  {t('按客户端复制专用订阅链接')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {[
@@ -264,7 +266,7 @@ export function PortalPage({ token }: { token: string }) {
                       variant="outline"
                       onClick={() => handleCopy(item.k, item.url)}
                     >
-                      {copiedKey === item.k ? '已复制' : item.label}
+                      {copiedKey === item.k ? t('已复制') : item.label}
                     </Button>
                   ))}
                 </div>
@@ -274,18 +276,18 @@ export function PortalPage({ token }: { token: string }) {
             <div className="flex flex-col items-center justify-center rounded-xl border border-divider bg-white p-3">
               <QRCodeSVG value={data.sub_url} size={136} />
               <span className="mt-2 text-[11px] font-medium text-zinc-600">
-                扫码导入订阅
+                {t('扫码导入订阅')}
               </span>
             </div>
           </div>
         </BentoCard>
 
         {/* Nodes List */}
-        <ListGroup title="可用节点" count={data.nodes.length}>
+        <ListGroup title={t('可用节点')} count={data.nodes.length}>
           {data.nodes.length === 0 ? (
             <EmptyHint
-              title="暂无分配节点"
-              description="当前套餐暂未关联可用入站节点"
+              title={t('暂无分配节点')}
+              description={t('当前套餐暂未关联可用入站节点')}
               className="border-0 bg-transparent py-8"
             />
           ) : (
@@ -305,7 +307,7 @@ export function PortalPage({ token }: { token: string }) {
                     variant="ghost"
                     onClick={() => handleCopy(`n-${i}`, n.uri)}
                   >
-                    {copiedKey === `n-${i}` ? '已复制' : '复制链接'}
+                    {copiedKey === `n-${i}` ? t('已复制') : t('复制链接')}
                   </Button>
                 }
               />

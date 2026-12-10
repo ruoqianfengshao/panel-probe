@@ -136,7 +136,7 @@ export function LoginPage({
         if (res?.totp_required) {
           setTotpRequired(true);
         }
-        throw new Error(res?.error || '账号或密码错误');
+        throw new Error(res?.error || t('账号或密码错误'));
       }
       onSuccess({
         user_id: res.user_id,
@@ -148,7 +148,7 @@ export function LoginPage({
         window.turnstile.reset(widgetIdRef.current);
         setTurnstileToken('');
       }
-      setError(err.message || '账号或密码错误');
+      setError(err.message || t('账号或密码错误'));
     } finally {
       setLoading(false);
     }
@@ -156,7 +156,7 @@ export function LoginPage({
 
   async function loginWithPasskey() {
     if (!window.PublicKeyCredential || !navigator.credentials) {
-      setError('当前浏览器不支持 Passkey / WebAuthn');
+      setError(t('当前浏览器不支持 Passkey / WebAuthn'));
       return;
     }
     setError('');
@@ -174,7 +174,7 @@ export function LoginPage({
         },
       })) as PublicKeyCredential | null;
 
-      if (!assertion) throw new Error('已取消 Passkey 验证');
+      if (!assertion) throw new Error(t('已取消 Passkey 验证'));
       const resp = assertion.response as AuthenticatorAssertionResponse;
       const res = await apiFetch<{
         ok: boolean;
@@ -197,7 +197,7 @@ export function LoginPage({
         role: res.role || 'admin',
       });
     } catch (err: any) {
-      setError(err.message || 'Passkey 验证失败');
+      setError(err.message || t('Passkey 验证失败'));
     } finally {
       setPkLoading(false);
     }
@@ -235,19 +235,19 @@ export function LoginPage({
             {siteInfo?.app_name || 'Panel-Probe'}
           </h1>
           <p className="mt-1 text-xs text-default-500">
-            登录管理节点、转发链路与个人订阅门户
+            {t('登录管理节点、转发链路与个人订阅门户')}
           </p>
         </div>
 
         {disablePassword ? (
           <div className="mb-4 rounded-lg border border-divider/80 bg-default-50/60 px-3.5 py-3 text-center text-xs text-default-500">
-            已开启禁止账号密码登录策略，请通过下方 Passkey 或 GitHub 验证身份。
+            {t('已开启禁止账号密码登录策略，请通过下方 Passkey 或 GitHub 验证身份。')}
           </div>
         ) : (
           <form onSubmit={submit} className="space-y-4">
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-default-600">
-                账号
+                {t('账号')}
               </label>
               <input
                 type="text"
@@ -256,14 +256,14 @@ export function LoginPage({
                 autoFocus
                 required
                 autoComplete="username"
-                placeholder="admin 或成员用户名"
+                placeholder={t('admin 或成员用户名')}
                 className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground placeholder:text-default-400 outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/25"
               />
             </div>
 
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-default-600">
-                登录密码
+                {t('登录密码')}
               </label>
               <div className="relative">
                 <input
@@ -272,14 +272,14 @@ export function LoginPage({
                   onChange={(e) => setPassword(e.target.value)}
                   required
                   autoComplete="current-password"
-                  placeholder="请输入面板登录密码"
+                  placeholder={t('请输入面板登录密码')}
                   className="h-10 w-full rounded-lg border border-input bg-background pl-3 pr-10 text-sm text-foreground placeholder:text-default-400 outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/25"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPwd((v) => !v)}
                   tabIndex={-1}
-                  aria-label={showPwd ? '隐藏密码' : '显示密码'}
+                  aria-label={showPwd ? t('隐藏密码') : t('显示密码')}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-default-400 hover:text-foreground cursor-pointer"
                 >
                   {showPwd ? (
@@ -294,7 +294,7 @@ export function LoginPage({
             {totpRequired && (
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-default-600">
-                  TOTP 两步验证码 (6 位)
+                  {t('TOTP 两步验证码 (6 位)')}
                 </label>
                 <input
                   type="text"
@@ -303,7 +303,7 @@ export function LoginPage({
                   autoFocus
                   value={totpCode}
                   onChange={(e) => setTotpCode(e.target.value)}
-                  placeholder="请输入验证器中的 6 位数字"
+                  placeholder={t('请输入验证器中的 6 位数字')}
                   className="h-10 w-full rounded-lg border border-input bg-background px-3 font-mono text-sm tracking-widest text-foreground placeholder:font-sans placeholder:tracking-normal placeholder:text-default-400 outline-none transition-colors focus:border-ring focus:ring-2 focus:ring-ring/25"
                 />
               </div>
@@ -326,7 +326,7 @@ export function LoginPage({
               disabled={loading || (captchaActive && !turnstileToken)}
               className="h-10 w-full rounded-lg text-sm font-medium"
             >
-              {loading ? '正在验证...' : t('登录')}
+              {loading ? t('正在验证...') : t('登录')}
             </Button>
           </form>
         )}
@@ -372,7 +372,7 @@ export function LoginPage({
             className="inline-flex items-center gap-1.5 text-xs text-default-500 transition-colors hover:text-foreground"
           >
             <Activity className="h-3.5 w-3.5" />
-            <span>公开探针状态页</span>
+            <span>{t('公开探针状态页')}</span>
           </a>
         </div>
       </div>

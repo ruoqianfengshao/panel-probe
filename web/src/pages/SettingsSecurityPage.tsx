@@ -18,7 +18,7 @@ import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
 import { Input, Switch } from '../components/ui/input';
 import { toast } from '../components/ui/toast';
-import { BentoCard, PageHeader, PageShell } from '../components/page-kit';
+import { BentoCard, PageHeader, PageShell, PageTabs } from '../components/page-kit';
 
 function b64urlToBuf(s: string): ArrayBuffer {
   const norm = s.replace(/-/g, '+').replace(/_/g, '/');
@@ -81,15 +81,15 @@ export function SettingsSecurityPage() {
         body: JSON.stringify({ new_password: newPass }),
       });
       setNewPass('');
-      toast.success('管理员密码已更新');
+      toast.success(t('管理员密码已更新'));
     } catch (err: any) {
-      toast.error(err.message || '更新密码失败');
+      toast.error(err.message || t('更新密码失败'));
     }
   }
 
   async function registerPasskey() {
     if (!window.PublicKeyCredential || !navigator.credentials) {
-      toast.error('当前浏览器不支持 Passkey');
+      toast.error(t('当前浏览器不支持 Passkey'));
       return;
     }
     try {
@@ -127,10 +127,10 @@ export function SettingsSecurityPage() {
           label: pkLabel || 'Passkey',
         }),
       });
-      toast.success('Passkey 注册成功');
+      toast.success(t('Passkey 注册成功'));
       load();
     } catch (err: any) {
-      toast.error(err.message || 'Passkey 注册失败');
+      toast.error(err.message || t('Passkey 注册失败'));
     }
   }
 
@@ -143,7 +143,7 @@ export function SettingsSecurityPage() {
       setTotpDraft(res);
       setTotpCode('');
     } catch (err: any) {
-      toast.error(err.message || '生成 TOTP 密钥失败');
+      toast.error(err.message || t('生成 TOTP 密钥失败'));
     }
   }
 
@@ -157,10 +157,10 @@ export function SettingsSecurityPage() {
       });
       setTotpDraft(null);
       setTotpCode('');
-      toast.success('TOTP 两步验证已启用');
+      toast.success(t('TOTP 两步验证已启用'));
       load();
     } catch (err: any) {
-      toast.error(err.message || '验证码错误');
+      toast.error(err.message || t('验证码错误'));
     }
   }
 
@@ -172,37 +172,66 @@ export function SettingsSecurityPage() {
         body: JSON.stringify({ code: totpCode }),
       });
       setTotpCode('');
-      toast.success('TOTP 两步验证已关闭');
+      toast.success(t('TOTP 两步验证已关闭'));
       load();
     } catch (err: any) {
-      toast.error(err.message || '关闭失败');
+      toast.error(err.message || t('关闭失败'));
     }
   }
 
+  const [tab, setTab] = useState<'credentials' | 'passkey' | 'totp' | 'policy'>('credentials');
   const hasAltLogin = passkeys.length > 0 || Boolean(me?.github_id);
 
   return (
     <PageShell>
       <PageHeader
         title={t('账户安全')}
-        subtitle="管理个人密码、TOTP 两步验证、Passkey / GitHub 绑定，以及无密码策略与 Turnstile 验证"
+        subtitle={t('管理个人密码、TOTP 两步验证、Passkey / GitHub 绑定，以及无密码策略与 Turnstile 验证')}
       />
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <PageTabs
+        active={tab}
+        onChange={setTab}
+        items={[
+          {
+            id: 'credentials',
+            label: t('密码与登录'),
+            icon: <Key className="h-3.5 w-3.5" />,
+          },
+          {
+            id: 'passkey',
+            label: t('Passkey 通行密钥'),
+            count: passkeys.length,
+            icon: <Fingerprint className="h-3.5 w-3.5" />,
+          },
+          {
+            id: 'totp',
+            label: t('TOTP 两步验证'),
+            icon: <QrCode className="h-3.5 w-3.5" />,
+          },
+          {
+            id: 'policy',
+            label: t('OAuth 与安全策略'),
+            icon: <ShieldCheck className="h-3.5 w-3.5" />,
+          },
+        ]}
+      />
+
+      {tab === 'credentials' && (
         <BentoCard
           title={
             <span className="inline-flex items-center gap-1.5">
               <Key className="h-3.5 w-3.5 text-default-500" />
-              <span>当前账号密码与 GitHub 绑定</span>
+              <span>{t('当前账号密码与 GitHub 绑定')}</span>
             </span>
           }
-          subtitle="修改当前账号密码或绑定个人 GitHub 用于一键登录"
+          subtitle={t('修改当前账号密码或绑定个人 GitHub 用于一键登录')}
         >
           <div className="space-y-4">
             <form onSubmit={changePass} className="flex flex-wrap items-end gap-3">
               <div className="min-w-[200px] flex-1">
                 <Input
-                  label="新密码（至少 8 位）"
+                  label={t('新密码（至少 8 位）')}
                   type="password"
                   value={newPass}
                   onChange={(e) => setNewPass(e.target.value)}
@@ -211,7 +240,7 @@ export function SettingsSecurityPage() {
                 />
               </div>
               <Button type="submit" size="md" variant="outline">
-                更新密码
+                {t('更新密码')}
               </Button>
             </form>
 
@@ -220,8 +249,8 @@ export function SettingsSecurityPage() {
                 <Github className="h-4 w-4 text-default-500" />
                 <span>
                   {me?.github_id
-                    ? `已绑定 GitHub ID #${me.github_id}`
-                    : '尚未绑定 GitHub 账号'}
+                    ? t('已绑定 GitHub ID #{id}', { id: me.github_id })
+                    : t('尚未绑定 GitHub 账号')}
                 </span>
               </div>
               {me?.github_id ? (
@@ -230,51 +259,53 @@ export function SettingsSecurityPage() {
                   variant="danger"
                   onClick={async () => {
                     await apiFetch('/auth/github/unbind', { method: 'POST' });
-                    toast.success('已解绑 GitHub');
+                    toast.success(t('已解绑 GitHub'));
                     load();
                   }}
                 >
-                  解绑
+                  {t('解绑')}
                 </Button>
               ) : (
                 <a
                   href={`${getAdminApiBase()}/auth/github/start`}
                   className="inline-flex h-7 items-center gap-1.5 rounded-md border border-divider bg-background px-2.5 text-xs font-medium hover:bg-default-100"
                 >
-                  立即绑定 GitHub
+                  {t('立即绑定 GitHub')}
                 </a>
               )}
             </div>
           </div>
         </BentoCard>
+      )}
 
+      {tab === 'passkey' && (
         <BentoCard
           title={
             <span className="inline-flex items-center gap-1.5">
               <Fingerprint className="h-3.5 w-3.5 text-default-500" />
-              <span>Passkey 通行证密钥</span>
+              <span>{t('Passkey 通行证密钥')}</span>
             </span>
           }
-          subtitle="支持指纹 / 面容 ID / 硬件密钥无密码登录（ES256 WebAuthn）"
+          subtitle={t('支持指纹 / 面容 ID / 硬件密钥无密码登录（ES256 WebAuthn）')}
         >
           <div className="space-y-3">
             <div className="flex items-end gap-2">
               <div className="flex-1">
                 <Input
-                  label="设备备注名称"
+                  label={t('设备备注名称')}
                   value={pkLabel}
                   onChange={(e) => setPkLabel(e.target.value)}
                 />
               </div>
               <Button size="md" variant="default" onClick={registerPasskey}>
                 <Plus className="h-3.5 w-3.5" />
-                <span>注册新 Passkey</span>
+                <span>{t('注册新 Passkey')}</span>
               </Button>
             </div>
 
             {passkeys.length === 0 ? (
               <div className="rounded-lg border border-dashed border-divider px-3 py-4 text-center text-xs text-default-400">
-                尚未绑定任何 Passkey 设备
+                {t('尚未绑定任何 Passkey 设备')}
               </div>
             ) : (
               <div className="divide-y divide-divider/60 rounded-lg border border-divider/70 text-xs">
@@ -299,7 +330,7 @@ export function SettingsSecurityPage() {
                         await apiFetch(`/auth/passkeys/${pk.id}`, {
                           method: 'DELETE',
                         });
-                        toast.success('Passkey 已删除');
+                        toast.success(t('Passkey 已删除'));
                         load();
                       }}
                     >
@@ -311,26 +342,26 @@ export function SettingsSecurityPage() {
             )}
           </div>
         </BentoCard>
-      </div>
+      )}
 
-      {/* TOTP 2FA */}
+      {tab === 'totp' && (
       <BentoCard
         title={
           <span className="inline-flex items-center gap-2">
             <QrCode className="h-3.5 w-3.5 text-default-500" />
-            <span>TOTP 动态口令两步验证 (2FA)</span>
+            <span>{t('TOTP 动态口令两步验证 (2FA)')}</span>
             <Chip color={me?.totp_enabled ? 'success' : 'default'} size="sm">
-              {me?.totp_enabled ? '已开启' : '未开启'}
+              {me?.totp_enabled ? t('已开启') : t('未开启')}
             </Chip>
           </span>
         }
-        subtitle="参考 3x-ui / miaomiaowux：使用 Google Authenticator、1Password 或 Bitwarden 扫码绑定 6 位动态密码"
+        subtitle={t('参考 3x-ui / miaomiaowux：使用 Google Authenticator、1Password 或 Bitwarden 扫码绑定 6 位动态密码')}
       >
         {me?.totp_enabled ? (
           <form onSubmit={disableTotp} className="flex flex-wrap items-end gap-3">
             <div className="w-60">
               <Input
-                label="输入当前 6 位动态码以关闭 2FA"
+                label={t('输入当前 6 位动态码以关闭 2FA')}
                 placeholder="000000"
                 maxLength={6}
                 value={totpCode}
@@ -339,17 +370,17 @@ export function SettingsSecurityPage() {
               />
             </div>
             <Button type="submit" size="md" variant="danger">
-              关闭 TOTP 验证
+              {t('关闭 TOTP 验证')}
             </Button>
           </form>
         ) : !totpDraft ? (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-default-500">
-              开启后使用账号密码登录时将要求输入 30 秒滚动一次的 6 位动态码。
+              {t('开启后使用账号密码登录时将要求输入 30 秒滚动一次的 6 位动态码。')}
             </p>
             <Button size="sm" variant="default" onClick={startTotpSetup}>
               <QrCode className="h-3.5 w-3.5" />
-              <span>生成 TOTP 绑定二维码</span>
+              <span>{t('生成 TOTP 绑定二维码')}</span>
             </Button>
           </div>
         ) : (
@@ -359,7 +390,7 @@ export function SettingsSecurityPage() {
             </div>
             <form onSubmit={enableTotp} className="space-y-3">
               <div className="text-xs text-default-500">
-                请使用身份验证器扫描左侧二维码，或手动输入密钥：
+                {t('请使用身份验证器扫描左侧二维码，或手动输入密钥：')}
                 <code className="ml-1.5 rounded bg-default-100 px-1.5 py-0.5 font-mono text-foreground">
                   {totpDraft.secret}
                 </code>
@@ -367,8 +398,8 @@ export function SettingsSecurityPage() {
               <div className="flex flex-wrap items-end gap-3">
                 <div className="w-56">
                   <Input
-                    label="验证 6 位动态码"
-                    placeholder="请输入 App 中显示的 6 位数字"
+                    label={t('验证 6 位动态码')}
+                    placeholder={t('请输入 App 中显示的 6 位数字')}
                     maxLength={6}
                     value={totpCode}
                     onChange={(e) => setTotpCode(e.target.value)}
@@ -376,7 +407,7 @@ export function SettingsSecurityPage() {
                   />
                 </div>
                 <Button type="submit" size="md">
-                  确认并启用 2FA
+                  {t('确认并启用 2FA')}
                 </Button>
                 <Button
                   type="button"
@@ -384,18 +415,20 @@ export function SettingsSecurityPage() {
                   variant="outline"
                   onClick={() => setTotpDraft(null)}
                 >
-                  取消
+                  {t('取消')}
                 </Button>
               </div>
             </form>
           </div>
         )}
       </BentoCard>
+      )}
 
+      {tab === 'policy' && (
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          savePartial(SECURITY_POLICY_KEYS, '全局安全与登录策略已保存');
+          savePartial(SECURITY_POLICY_KEYS, t('全局安全与登录策略已保存'));
         }}
         className="grid gap-4 lg:grid-cols-2"
       >
@@ -403,19 +436,21 @@ export function SettingsSecurityPage() {
           title={
             <span className="inline-flex items-center gap-1.5">
               <Github className="h-3.5 w-3.5 text-default-500" />
-              <span>GitHub OAuth 应用与登录方式</span>
+              <span>{t('GitHub OAuth 应用与登录方式')}</span>
             </span>
           }
-          subtitle={`回调 URL: {panel_public_url}${getAdminApiBase()}/auth/github/callback`}
+          subtitle={t('回调 URL: {url}', {
+            url: `{panel_public_url}${getAdminApiBase()}/auth/github/callback`,
+          })}
         >
           <div className="space-y-3.5">
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-xs font-medium text-foreground">
-                  启用 GitHub 一键登录
+                  {t('启用 GitHub 一键登录')}
                 </div>
                 <div className="text-[11px] text-default-400">
-                  在登录页展示 GitHub 登录入口（未绑定过的 GitHub 账号无法登录）
+                  {t('在登录页展示 GitHub 登录入口（未绑定过的 GitHub 账号无法登录）')}
                 </div>
               </div>
               <Switch
@@ -450,10 +485,10 @@ export function SettingsSecurityPage() {
             <div className="flex items-center justify-between border-t border-divider/60 pt-3">
               <div>
                 <div className="text-xs font-medium text-foreground">
-                  禁止管理员账号密码登录
+                  {t('禁止管理员账号密码登录')}
                 </div>
                 <div className="text-[11px] text-default-400">
-                  仅限 Passkey 或已绑定的 GitHub 登录；须先至少绑定一种方式才允许生效
+                  {t('仅限 Passkey 或已绑定的 GitHub 登录；须先至少绑定一种方式才允许生效')}
                 </div>
               </div>
               <Switch
@@ -468,7 +503,7 @@ export function SettingsSecurityPage() {
             <div className="pt-1">
               <Button type="submit" size="sm" disabled={saving}>
                 <Save className="h-3.5 w-3.5" />
-                <span>保存登录策略</span>
+                <span>{t('保存登录策略')}</span>
               </Button>
             </div>
           </div>
@@ -478,19 +513,19 @@ export function SettingsSecurityPage() {
           title={
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="h-3.5 w-3.5 text-default-500" />
-              <span>Turnstile 人机验证与内网策略</span>
+              <span>{t('Turnstile 人机验证与内网策略')}</span>
             </span>
           }
-          subtitle="防止密码爆破，并按需放行内网订阅拉取"
+          subtitle={t('防止密码爆破，并按需放行内网订阅拉取')}
         >
           <div className="space-y-3.5">
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-xs font-medium text-foreground">
-                  启用 Cloudflare Turnstile 验证
+                  {t('启用 Cloudflare Turnstile 验证')}
                 </div>
                 <div className="text-[11px] text-default-400">
-                  开启后密码登录必须先通过 Turnstile 验证
+                  {t('开启后密码登录必须先通过 Turnstile 验证')}
                 </div>
               </div>
               <Switch
@@ -529,10 +564,10 @@ export function SettingsSecurityPage() {
             <div className="flex items-center justify-between border-t border-divider/60 pt-3">
               <div>
                 <div className="text-xs font-medium text-foreground">
-                  允许拉取外部订阅/联邦访问内网地址
+                  {t('允许拉取外部订阅/联邦访问内网地址')}
                 </div>
                 <div className="text-[11px] text-default-400">
-                  默认拦截 127.0.0.1 / 192.168.x 防 SSRF；同机部署 Sub-Store 等可开启
+                  {t('默认拦截 127.0.0.1 / 192.168.x 防 SSRF；同机部署 Sub-Store 等可开启')}
                 </div>
               </div>
               <Switch
@@ -546,12 +581,13 @@ export function SettingsSecurityPage() {
             <div className="pt-1">
               <Button type="submit" size="sm" disabled={saving}>
                 <Save className="h-3.5 w-3.5" />
-                <span>保存安全策略</span>
+                <span>{t('保存安全策略')}</span>
               </Button>
             </div>
           </div>
         </BentoCard>
       </form>
+      )}
     </PageShell>
   );
 }

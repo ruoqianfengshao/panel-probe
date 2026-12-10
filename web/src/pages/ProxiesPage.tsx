@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatDateShort } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
@@ -317,6 +318,7 @@ function hasPresetRule(rows: any[], field: string, vals: string[]) {
 }
 
 export function ProxiesPage() {
+  const { t } = useI18n();
   const [tab, setTab] = useState<'inbounds' | 'outbounds' | 'certs'>('inbounds');
   const [search, setSearch] = useState('');
   const [nodes, setNodes] = useState<any[]>([]);
@@ -423,7 +425,7 @@ export function ProxiesPage() {
       }
 
       if (!privateKey || !peerPublicKey || !endpoint) {
-        toast.error('WireGuard 配置缺少 PrivateKey / PublicKey / Endpoint');
+        toast.error(t('WireGuard 配置缺少 PrivateKey / PublicKey / Endpoint'));
         return;
       }
       let server = endpoint;
@@ -457,7 +459,7 @@ export function ProxiesPage() {
         settings: JSON.stringify(nextSettings, null, 2),
       }));
       setObImportText('');
-      toast.success('已从 WireGuard 配置自动填充出站参数');
+      toast.success(t('已从 WireGuard 配置自动填充出站参数'));
       return;
     }
 
@@ -465,7 +467,7 @@ export function ProxiesPage() {
       const schemeMatch = raw.match(/^([a-zA-Z0-9+.-]+):\/\//);
       const scheme = schemeMatch ? schemeMatch[1].toLowerCase() : '';
       if (!['http', 'https', 'socks', 'socks5'].includes(scheme)) {
-        toast.error('支持 http:// / https:// / socks5:// 链接或 WireGuard .conf');
+        toast.error(t('支持 http:// / https:// / socks5:// 链接或 WireGuard .conf'));
         return;
       }
       const u = new URL(
@@ -509,9 +511,11 @@ export function ProxiesPage() {
         settings: JSON.stringify(settingsObj, null, 2),
       }));
       setObImportText('');
-      toast.success(`已解析 ${kind.toUpperCase()} 代理参数并填入`);
+      toast.success(
+        t('已解析 {kind} 代理参数并填入', { kind: kind.toUpperCase() })
+      );
     } catch {
-      toast.error('无法解析代理链接，请检查格式如 https://user:pass@host:port');
+      toast.error(t('无法解析代理链接，请检查格式如 https://user:pass@host:port'));
     }
   }
 
@@ -549,7 +553,7 @@ export function ProxiesPage() {
     if (items.length === 0) return;
     const rows = parseRuleRows();
     if (hasPresetRule(rows, field, items)) {
-      toast.info('所选规则已存在');
+      toast.info(t('所选规则已存在'));
       return;
     }
     rows.push({ [field]: items });
@@ -594,10 +598,10 @@ export function ProxiesPage() {
         }),
       });
       setShowBatch(false);
-      toast.success('蓝图已批量下发至选中节点');
+      toast.success(t('蓝图已批量下发至选中节点'));
       await loadAll();
     } catch (err: any) {
-      toast.error(err.message || '批量部署失败');
+      toast.error(err.message || t('批量部署失败'));
     }
   }
 
@@ -630,10 +634,10 @@ export function ProxiesPage() {
         });
       }
       setShowInbound(false);
-      toast.success('入站配置已保存并触发下发');
+      toast.success(t('入站配置已保存并触发下发'));
       await loadAll();
     } catch (err: any) {
-      toast.error(err.message || '保存失败（请检查 JSON 格式）');
+      toast.error(err.message || t('保存失败（请检查 JSON 格式）'));
     }
   }
 
@@ -653,9 +657,9 @@ export function ProxiesPage() {
       } catch {
         setInbForm({ ...inbForm, settings: JSON.stringify(kp, null, 2) });
       }
-      toast.success('已生成 Reality X25519 密钥对');
+      toast.success(t('已生成 Reality X25519 密钥对'));
     } catch (err: any) {
-      toast.error(err.message || '生成密钥失败');
+      toast.error(err.message || t('生成密钥失败'));
     }
   }
 
@@ -687,10 +691,10 @@ export function ProxiesPage() {
         }),
       });
       setShowCert(false);
-      toast.success('证书配置已保存');
+      toast.success(t('证书配置已保存'));
       await loadAll();
     } catch (err: any) {
-      toast.error(err.message || '保存证书失败');
+      toast.error(err.message || t('保存证书失败'));
     }
   }
 
@@ -724,10 +728,10 @@ export function ProxiesPage() {
         }),
       });
       setShowOutbound(false);
-      toast.success('出站规则已保存并下发');
+      toast.success(t('出站规则已保存并下发'));
       await loadAll();
     } catch (err: any) {
-      toast.error(err.message || '保存失败');
+      toast.error(err.message || t('保存失败'));
     }
   }
 
@@ -773,12 +777,12 @@ export function ProxiesPage() {
   return (
     <PageShell>
       <PageHeader
-        title="入站与证书"
-        subtitle="统一编排 sing-box · Xray · Snell 入站、WARP 分流出口与 ACME 自动证书"
+        title={t('出入证与证书')}
+        subtitle={t('统一编排 sing-box · Xray · Snell 入站、WARP 分流出口与 ACME 自动证书')}
         actions={
           <Button size="sm" variant="outline" onClick={() => setShowBatch(true)}>
             <Wand2 className="h-3.5 w-3.5" />
-            <span>蓝图批量部署</span>
+            <span>{t('蓝图批量部署')}</span>
           </Button>
         }
       />
@@ -789,19 +793,19 @@ export function ProxiesPage() {
         items={[
           {
             id: 'inbounds',
-            label: '代理入站',
+            label: t('代理入站'),
             count: inbounds.length,
             icon: <Layers className="h-3.5 w-3.5" />,
           },
           {
             id: 'outbounds',
-            label: '出站与 WARP',
+            label: t('出站与 WARP'),
             count: outbounds.length,
             icon: <Globe className="h-3.5 w-3.5" />,
           },
           {
             id: 'certs',
-            label: 'SSL/TLS 证书',
+            label: t('SSL/TLS 证书'),
             count: certs.length,
             icon: <ShieldCheck className="h-3.5 w-3.5" />,
           },
@@ -813,10 +817,10 @@ export function ProxiesPage() {
         onSearchChange={setSearch}
         searchPlaceholder={
           tab === 'inbounds'
-            ? '搜索节点、Tag 或协议...'
+            ? t('搜索节点、Tag 或协议...')
             : tab === 'outbounds'
-            ? '搜索节点或出站 Tag...'
-            : '搜索证书域名或 DNS 提供方...'
+            ? t('搜索节点或出站 Tag...')
+            : t('搜索证书域名或 DNS 提供方...')
         }
         primaryAction={
           tab === 'inbounds' ? (
@@ -841,7 +845,7 @@ export function ProxiesPage() {
               }}
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>新建入站</span>
+              <span>{t('新建入站')}</span>
             </Button>
           ) : tab === 'outbounds' ? (
             <Button
@@ -860,12 +864,12 @@ export function ProxiesPage() {
               }}
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>新建出站</span>
+              <span>{t('新建出站')}</span>
             </Button>
           ) : (
             <Button size="sm" onClick={() => openCert()}>
               <Plus className="h-3.5 w-3.5" />
-              <span>添加证书</span>
+              <span>{t('添加证书')}</span>
             </Button>
           )
         }
@@ -875,20 +879,20 @@ export function ProxiesPage() {
         (filteredInbounds.length === 0 ? (
           <EmptyHint
             icon={<Layers className="h-4 w-4" />}
-            title="暂无入站规则"
-            description="点击「蓝图批量部署」或右上角「新建入站」快速下发 Reality / Hysteria2"
+            title={t('暂无入站规则')}
+            description={t('点击「蓝图批量部署」或右上角「新建入站」快速下发 Reality / Hysteria2')}
           />
         ) : (
           <BentoCard contentClassName="p-0">
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>节点</TableHead>
+                  <TableHead>{t('节点')}</TableHead>
                   <TableHead>Tag</TableHead>
-                  <TableHead>内核 / 协议</TableHead>
-                  <TableHead>监听 / 公网端口</TableHead>
-                  <TableHead>计费 / 倍率</TableHead>
-                  <TableHead className="text-right">操作</TableHead>
+                  <TableHead>{t('内核 / 协议')}</TableHead>
+                  <TableHead>{t('监听 / 公网端口')}</TableHead>
+                  <TableHead>{t('计费 / 倍率')}</TableHead>
+                  <TableHead className="text-right">{t('操作')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -955,7 +959,7 @@ export function ProxiesPage() {
                             await apiFetch(`/inbounds/${inb.id}`, {
                               method: 'DELETE',
                             });
-                            toast.success('入站已删除');
+                            toast.success(t('入站已删除'));
                             loadAll();
                           }}
                         >
@@ -974,8 +978,8 @@ export function ProxiesPage() {
         (filteredOutbounds.length === 0 ? (
           <EmptyHint
             icon={<Globe className="h-4 w-4" />}
-            title="暂无出站 / WARP 分流规则"
-            description="支持为指定节点配置 Cloudflare WARP、WireGuard、前置 SOCKS5、HTTP 或 HTTPS（如 URnetwork）出站并按域名分流"
+            title={t('暂无出站 / WARP 分流规则')}
+            description={t('支持为指定节点配置 Cloudflare WARP、WireGuard、前置 SOCKS5、HTTP 或 HTTPS（如 URnetwork）出站并按域名分流')}
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
@@ -990,7 +994,7 @@ export function ProxiesPage() {
                     <span>{ob.tag}</span>
                   </span>
                 }
-                subtitle={`所在节点：${nodeName(ob.node_id)}`}
+                subtitle={t('所在节点：{name}', { name: nodeName(ob.node_id) })}
                 action={
                   <div className="flex items-center gap-1">
                     <Button
@@ -1022,11 +1026,11 @@ export function ProxiesPage() {
                         await apiFetch(`/outbounds/${ob.id}`, {
                           method: 'DELETE',
                         });
-                        toast.success('出站规则已删除');
+                        toast.success(t('出站规则已删除'));
                         loadAll();
                       }}
                     >
-                      删除
+                      {t('删除')}
                     </Button>
                   </div>
                 }
@@ -1043,8 +1047,8 @@ export function ProxiesPage() {
         (filteredCerts.length === 0 ? (
           <EmptyHint
             icon={<ShieldCheck className="h-4 w-4" />}
-            title="暂无 SSL/TLS 证书"
-            description="支持 Cloudflare / AliDNS DNS-01 自动签发与续期、自签或上传 PEM 证书"
+            title={t('暂无 SSL/TLS 证书')}
+            description={t('支持 Cloudflare / AliDNS DNS-01 自动签发与续期、自签或上传 PEM 证书')}
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
@@ -1052,19 +1056,20 @@ export function ProxiesPage() {
               <BentoCard
                 key={c.id}
                 title={c.domain}
-                subtitle={`提供方：${c.provider} · 到期：${formatDateShort(
-                  c.expires_at
-                )}`}
+                subtitle={t('提供方：{provider} · 到期：{date}', {
+                  provider: c.provider,
+                  date: formatDateShort(c.expires_at),
+                })}
                 action={
                   <div className="flex items-center gap-1">
                     <Chip color={c.has_cert ? 'success' : 'warning'} size="sm">
-                      {c.has_cert ? '已签发' : '待签发'}
+                      {c.has_cert ? t('已签发') : t('待签发')}
                     </Chip>
                     <Button
                       size="xs"
                       variant="ghost"
                       onClick={() => openCert(c)}
-                      title="编辑证书配置"
+                      title={t('编辑证书配置')}
                     >
                       <Pencil className="h-3.5 w-3.5" />
                     </Button>
@@ -1087,14 +1092,14 @@ export function ProxiesPage() {
                             await apiFetch(`/certificates/${c.id}/issue`, {
                               method: 'POST',
                             });
-                            toast.success('签发/续期任务已触发');
+                            toast.success(t('签发/续期任务已触发'));
                             loadAll();
                           } catch (err: any) {
-                            toast.error(err.message || '签发失败');
+                            toast.error(err.message || t('签发失败'));
                           }
                         }}
                       >
-                        立即签发 / 续期
+                        {t('立即签发 / 续期')}
                       </Button>
                     )}
                     <Button
@@ -1104,11 +1109,11 @@ export function ProxiesPage() {
                         await apiFetch(`/certificates/${c.id}`, {
                           method: 'DELETE',
                         });
-                        toast.success('证书已删除');
+                        toast.success(t('证书已删除'));
                         loadAll();
                       }}
                     >
-                      删除
+                      {t('删除')}
                     </Button>
                   </div>
                 </div>
@@ -1121,7 +1126,7 @@ export function ProxiesPage() {
       <Modal
         open={showBatch}
         onClose={() => setShowBatch(false)}
-        title="蓝图一键批量部署"
+        title={t('蓝图一键批量部署')}
         onSubmit={submitBatch}
         bodyClassName="space-y-4"
         footer={
@@ -1131,30 +1136,30 @@ export function ProxiesPage() {
               variant="ghost"
               onClick={() => setShowBatch(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">立即批量下发</Button>
+            <Button type="submit">{t('立即批量下发')}</Button>
           </>
         }
       >
         <Select
-          label="选择入站蓝图"
+          label={t('选择入站蓝图')}
           value={batchForm.template_id}
           onChange={(e) =>
             setBatchForm({ ...batchForm, template_id: e.target.value })
           }
           required
         >
-          <option value="">-- 请选择 --</option>
-          {templates.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name} (默认 {t.default_port})
+          <option value="">{t('-- 请选择 --')}</option>
+          {templates.map((tpl) => (
+            <option key={tpl.id} value={tpl.id}>
+              {tpl.name} ({t('默认 {port}', { port: tpl.default_port })})
             </option>
           ))}
         </Select>
         <div className="grid grid-cols-2 gap-3">
           <Input
-            label="监听端口"
+            label={t('监听端口')}
             type="number"
             value={batchForm.port_override}
             onChange={(e) =>
@@ -1165,13 +1170,13 @@ export function ProxiesPage() {
             }
           />
           <Select
-            label="绑定证书（Reality 可留空）"
+            label={t('绑定证书（Reality 可留空）')}
             value={batchForm.cert_id}
             onChange={(e) =>
               setBatchForm({ ...batchForm, cert_id: e.target.value })
             }
           >
-            <option value="">无证书</option>
+            <option value="">{t('无证书')}</option>
             {certs.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.domain}
@@ -1181,7 +1186,7 @@ export function ProxiesPage() {
         </div>
         <div className="space-y-1.5">
           <span className="block text-xs font-medium text-default-600">
-            选择目标节点
+            {t('选择目标节点')}
           </span>
           <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-lg border border-divider bg-background p-3">
             {nodes.map((item) => (
@@ -1212,7 +1217,7 @@ export function ProxiesPage() {
       <Modal
         open={showInbound}
         onClose={() => setShowInbound(false)}
-        title={inbForm.id ? '编辑代理入站' : '新建代理入站'}
+        title={inbForm.id ? t('编辑代理入站') : t('新建代理入站')}
         maxWidth="max-w-2xl"
         onSubmit={submitInbound}
         bodyClassName="space-y-4"
@@ -1223,15 +1228,15 @@ export function ProxiesPage() {
               variant="ghost"
               onClick={() => setShowInbound(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">保存并下发</Button>
+            <Button type="submit">{t('保存并下发')}</Button>
           </>
         }
       >
         <div className="grid grid-cols-2 gap-3">
           <Select
-            label="目标节点"
+            label={t('目标节点')}
             value={inbForm.node_id}
             disabled={!!inbForm.id}
             onChange={(e) =>
@@ -1239,7 +1244,7 @@ export function ProxiesPage() {
             }
             required
           >
-            <option value="">-- 选择节点 --</option>
+            <option value="">{t('-- 选择节点 --')}</option>
             {nodes.map((n) => (
               <option key={n.node.id} value={n.node.id}>
                 {n.node.name}
@@ -1247,7 +1252,7 @@ export function ProxiesPage() {
             ))}
           </Select>
           <Input
-            label="入站 Tag"
+            label={t('入站 Tag')}
             value={inbForm.tag}
             onChange={(e) => setInbForm({ ...inbForm, tag: e.target.value })}
             required
@@ -1255,7 +1260,7 @@ export function ProxiesPage() {
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <Select
-            label="内核"
+            label={t('内核')}
             value={inbForm.kernel_type}
             disabled={!!inbForm.id}
             onChange={(e) =>
@@ -1268,7 +1273,7 @@ export function ProxiesPage() {
             <option value="mieru">mieru (mita)</option>
           </Select>
           <Select
-            label="协议"
+            label={t('协议')}
             value={inbForm.protocol}
             disabled={!!inbForm.id}
             onChange={(e) =>
@@ -1291,7 +1296,7 @@ export function ProxiesPage() {
             <option value="mieru">Mieru</option>
           </Select>
           <Input
-            label="监听端口"
+            label={t('监听端口')}
             type="number"
             value={inbForm.listen_port}
             onChange={(e) =>
@@ -1299,7 +1304,7 @@ export function ProxiesPage() {
             }
           />
           <Input
-            label="公网端口 (NAT可选)"
+            label={t('公网端口 (NAT可选)')}
             type="number"
             value={inbForm.public_port}
             onChange={(e) =>
@@ -1309,13 +1314,13 @@ export function ProxiesPage() {
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Select
-            label="关联证书"
+            label={t('关联证书')}
             value={inbForm.cert_id}
             onChange={(e) =>
               setInbForm({ ...inbForm, cert_id: e.target.value })
             }
           >
-            <option value="">无需证书 (Reality / SS2022 / Mieru)</option>
+            <option value="">{t('无需证书 (Reality / SS2022 / Mieru)')}</option>
             {certs.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.domain}
@@ -1323,7 +1328,7 @@ export function ProxiesPage() {
             ))}
           </Select>
           <Input
-            label="流量倍率"
+            label={t('流量倍率')}
             type="number"
             step="0.1"
             value={inbForm.traffic_multiplier}
@@ -1352,13 +1357,13 @@ export function ProxiesPage() {
             return (
               <div className="grid grid-cols-2 gap-3 rounded-lg border border-divider/70 bg-default-50/40 p-3">
                 <Input
-                  label="端口跳跃范围 (如 20000-25000)"
+                  label={t('端口跳跃范围 (如 20000-25000)')}
                   placeholder="20000-25000"
                   value={parsed.port_range || ''}
                   onChange={(e) => patchSetting('port_range', e.target.value)}
                 />
                 <Input
-                  label="Salamander 混淆密码 (留空不混淆)"
+                  label={t('Salamander 混淆密码 (留空不混淆)')}
                   value={parsed.obfs_password || ''}
                   onChange={(e) => patchSetting('obfs_password', e.target.value)}
                 />
@@ -1373,7 +1378,7 @@ export function ProxiesPage() {
             return (
               <div className="grid grid-cols-3 gap-3 rounded-lg border border-divider/70 bg-default-50/40 p-3">
                 <Input
-                  label="伪装域名 SNI"
+                  label={t('伪装域名 SNI')}
                   value={parsed.server_name || ''}
                   onChange={(e) => patchSetting('server_name', e.target.value)}
                 />
@@ -1396,13 +1401,13 @@ export function ProxiesPage() {
             return (
               <div className="grid grid-cols-2 gap-3 rounded-lg border border-divider/70 bg-default-50/40 p-3">
                 <Input
-                  label="握手伪装站点 (handshake_server)"
+                  label={t('握手伪装站点 (handshake_server)')}
                   placeholder="www.icloud.com"
                   value={parsed.handshake_server || ''}
                   onChange={(e) => patchSetting('handshake_server', e.target.value)}
                 />
                 <Input
-                  label="Detour 内联落地入站 Tag"
+                  label={t('Detour 内联落地入站 Tag')}
                   placeholder="ss2022-in"
                   value={parsed.detour || ''}
                   onChange={(e) => patchSetting('detour', e.target.value)}
@@ -1414,7 +1419,7 @@ export function ProxiesPage() {
             return (
               <div className="grid grid-cols-2 gap-3 rounded-lg border border-divider/70 bg-default-50/40 p-3">
                 <Select
-                  label="传输协议"
+                  label={t('传输协议')}
                   value={parsed.transport || 'TCP'}
                   onValueChange={(val) => patchSetting('transport', val)}
                   options={[
@@ -1437,7 +1442,7 @@ export function ProxiesPage() {
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-default-600">
-              协议参数 JSON
+              {t('协议参数 JSON')}
             </span>
             {inbForm.protocol === 'vless-reality' && (
               <Button
@@ -1447,7 +1452,7 @@ export function ProxiesPage() {
                 onClick={genRealityKeys}
               >
                 <KeyRound className="h-3.5 w-3.5" />
-                <span>生成 Reality X25519 密钥对</span>
+                <span>{t('生成 Reality X25519 密钥对')}</span>
               </Button>
             )}
           </div>
@@ -1460,7 +1465,7 @@ export function ProxiesPage() {
           />
         </div>
         <Textarea
-          label="高级覆盖逃生舱 override_json"
+          label={t('高级覆盖逃生舱 override_json')}
           rows={3}
           value={inbForm.override_json}
           onChange={(e) =>
@@ -1473,7 +1478,7 @@ export function ProxiesPage() {
       <Modal
         open={showCert}
         onClose={() => setShowCert(false)}
-        title={certForm.id ? '编辑 SSL/TLS 证书' : '添加 SSL/TLS 证书'}
+        title={certForm.id ? t('编辑 SSL/TLS 证书') : t('添加 SSL/TLS 证书')}
         onSubmit={submitCert}
         bodyClassName="space-y-4"
         footer={
@@ -1483,15 +1488,15 @@ export function ProxiesPage() {
               variant="ghost"
               onClick={() => setShowCert(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">保存证书配置</Button>
+            <Button type="submit">{t('保存证书配置')}</Button>
           </>
         }
       >
         <div className="grid grid-cols-2 gap-3">
           <Input
-            label="域名（支持 *.example.com）"
+            label={t('域名（支持 *.example.com）')}
             value={certForm.domain}
             onChange={(e) =>
               setCertForm({ ...certForm, domain: e.target.value })
@@ -1499,7 +1504,7 @@ export function ProxiesPage() {
             required
           />
           <Select
-            label="签发方式"
+            label={t('签发方式')}
             value={certForm.provider}
             onChange={(e) =>
               setCertForm({ ...certForm, provider: e.target.value })
@@ -1507,16 +1512,16 @@ export function ProxiesPage() {
           >
             <option value="cloudflare">Cloudflare DNS-01 (ACME)</option>
             <option value="alidns">AliDNS DNS-01 (ACME)</option>
-            <option value="http01">HTTP-01 自动签发 (Let's Encrypt 免 DNS API)</option>
-            <option value="self_signed">一键自签证书 (Hy2/测试)</option>
-            <option value="custom">自定义上传 PEM 证书</option>
+            <option value="http01">{t("HTTP-01 自动签发 (Let's Encrypt 免 DNS API)")}</option>
+            <option value="self_signed">{t('一键自签证书 (Hy2/测试)')}</option>
+            <option value="custom">{t('自定义上传 PEM 证书')}</option>
           </Select>
         </div>
         {certForm.provider === 'http01' && (
           <div className="rounded-lg border border-primary/30 bg-primary/8 px-3 py-2.5 text-xs text-default-600 dark:text-default-300">
-            HTTP-01 模式无需 DNS API 密钥（不支持通配符域名）。签发前请确保域名 A/AAAA 记录指向主控面板，且 80 端口反代将
+            {t('HTTP-01 模式无需 DNS API 密钥（不支持通配符域名）。签发前请确保域名 A/AAAA 记录指向主控面板，且 80 端口反代将')}
             <code className="mx-1 rounded bg-background px-1 font-mono">/.well-known/acme-challenge/</code>
-            转发至本面板。
+            {t('转发至本面板。')}
           </div>
         )}
         {certForm.provider === 'cloudflare' && (
@@ -1528,10 +1533,10 @@ export function ProxiesPage() {
                 setCertForm({ ...certForm, api_token: e.target.value })
               }
               required={!certForm.id}
-              hint={certForm.id ? '留空则保留现有 Token' : undefined}
+              hint={certForm.id ? t('留空则保留现有 Token') : undefined}
             />
             <Input
-              label="Zone ID (可选，自动解析)"
+              label={t('Zone ID (可选，自动解析)')}
               value={certForm.zone_id}
               onChange={(e) =>
                 setCertForm({ ...certForm, zone_id: e.target.value })
@@ -1548,7 +1553,7 @@ export function ProxiesPage() {
                 setCertForm({ ...certForm, access_key_id: e.target.value })
               }
               required={!certForm.id}
-              hint={certForm.id ? '留空则保留现有 Secret' : undefined}
+              hint={certForm.id ? t('留空则保留现有 Secret') : undefined}
             />
             <Input
               label="Aliyun AccessKeySecret"
@@ -1567,7 +1572,7 @@ export function ProxiesPage() {
         {certForm.provider === 'custom' && (
           <>
             <Textarea
-              label={certForm.id ? '证书链 PEM（留空保留现有）' : '证书链 PEM (fullchain.pem)'}
+              label={certForm.id ? t('证书链 PEM（留空保留现有）') : t('证书链 PEM (fullchain.pem)')}
               rows={4}
               value={certForm.cert_pem}
               onChange={(e) =>
@@ -1576,7 +1581,7 @@ export function ProxiesPage() {
               required={!certForm.id}
             />
             <Textarea
-              label={certForm.id ? '私钥 PEM（留空保留现有）' : '私钥 PEM (privkey.pem，AEAD 加密存储)'}
+              label={certForm.id ? t('私钥 PEM（留空保留现有）') : t('私钥 PEM (privkey.pem，AEAD 加密存储)')}
               rows={4}
               value={certForm.key_pem}
               onChange={(e) =>
@@ -1592,7 +1597,7 @@ export function ProxiesPage() {
       <Modal
         open={showOutbound}
         onClose={() => setShowOutbound(false)}
-        title={obForm.id ? '编辑出站路由' : '配置出站路由 / WARP'}
+        title={obForm.id ? t('编辑出站路由') : t('配置出站路由 / WARP')}
         maxWidth="max-w-2xl"
         onSubmit={submitOutbound}
         bodyClassName="space-y-4"
@@ -1603,16 +1608,16 @@ export function ProxiesPage() {
               variant="ghost"
               onClick={() => setShowOutbound(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">保存并下发</Button>
+            <Button type="submit">{t('保存并下发')}</Button>
           </>
         }
       >
         <div className="space-y-2 rounded-lg border border-divider/70 bg-default-50/40 p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-default-700">
-              快速导入代理链接 / WireGuard 配置（如 URnetwork 代理）
+              {t('快速导入代理链接 / WireGuard 配置（如 URnetwork 代理）')}
             </span>
             <Button
               type="button"
@@ -1620,25 +1625,25 @@ export function ProxiesPage() {
               variant="outline"
               onClick={() => importOutboundFromText(obImportText)}
             >
-              解析填入
+              {t('解析填入')}
             </Button>
           </div>
           <Textarea
             rows={2}
-            placeholder="粘贴 https://user:pass@host:port、http://...、socks5://... 或 WireGuard [Interface]/[Peer] 配置"
+            placeholder={t('粘贴 https://user:pass@host:port、http://...、socks5://... 或 WireGuard [Interface]/[Peer] 配置')}
             value={obImportText}
             onChange={(e) => setObImportText(e.target.value)}
           />
         </div>
         <div className="grid grid-cols-3 gap-3">
           <Select
-            label="节点"
+            label={t('节点')}
             value={obForm.node_id}
             disabled={!!obForm.id}
             onChange={(e) => setObForm({ ...obForm, node_id: e.target.value })}
             required
           >
-            <option value="">-- 选择 --</option>
+            <option value="">{t('-- 选择 --')}</option>
             {nodes.map((n) => (
               <option key={n.node.id} value={n.node.id}>
                 {n.node.name}
@@ -1652,7 +1657,7 @@ export function ProxiesPage() {
             required
           />
           <Select
-            label="出站类型"
+            label={t('出站类型')}
             value={obForm.outbound_type}
             onChange={(e) => {
               const nextType = e.target.value;
@@ -1664,14 +1669,14 @@ export function ProxiesPage() {
             }}
           >
             <option value="warp">Cloudflare WARP</option>
-            <option value="wireguard">WireGuard 通用</option>
-            <option value="socks">前置 SOCKS5</option>
-            <option value="http">前置 HTTP</option>
-            <option value="https">前置 HTTPS</option>
+            <option value="wireguard">{t('WireGuard 通用')}</option>
+            <option value="socks">{t('前置 SOCKS5')}</option>
+            <option value="http">{t('前置 HTTP')}</option>
+            <option value="https">{t('前置 HTTPS')}</option>
           </Select>
         </div>
         <Textarea
-          label="出站配置 JSON"
+          label={t('出站配置 JSON')}
           rows={4}
           value={obForm.settings}
           onChange={(e) => setObForm({ ...obForm, settings: e.target.value })}
@@ -1680,7 +1685,7 @@ export function ProxiesPage() {
         <div className="space-y-2.5 rounded-lg border border-divider/70 bg-default-50/40 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-foreground">
-              可视化分流路由规则 ({parseRuleRows().length} 条)
+              {t('可视化分流路由规则 ({count} 条)', { count: parseRuleRows().length })}
             </span>
             <Button
               type="button"
@@ -1688,7 +1693,7 @@ export function ProxiesPage() {
               variant="ghost"
               onClick={() => setObRuleJsonMode((v) => !v)}
             >
-              {obRuleJsonMode ? '切回可视化构造器' : '查看 / 微调原始 JSON'}
+              {obRuleJsonMode ? t('切回可视化构造器') : t('查看 / 微调原始 JSON')}
             </Button>
           </div>
 
@@ -1713,7 +1718,7 @@ export function ProxiesPage() {
                       onClick={() => toggleVisualRules(HOME_LANDING_GROUPS)}
                       className={presetBtnClass(homeComboActive)}
                     >
-                      + AI + 流媒体 + TikTok（家宽全套）
+                      {t('+ AI + 流媒体 + TikTok（家宽全套）')}
                     </button>
                     {OUTBOUND_RULE_PRESETS.map((preset) => {
                       const active = hasPresetRule(
@@ -1732,7 +1737,7 @@ export function ProxiesPage() {
                           }
                           className={presetBtnClass(active)}
                         >
-                          {preset.label}
+                          {t(preset.label)}
                         </button>
                       );
                     })}
@@ -1740,7 +1745,7 @@ export function ProxiesPage() {
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 items-end">
                 <Select
-                  label="匹配维度"
+                  label={t('匹配维度')}
                   value={ruleDraft.field}
                   onChange={(e) =>
                     setRuleDraft({
@@ -1749,14 +1754,14 @@ export function ProxiesPage() {
                     })
                   }
                 >
-                  <option value="domain_suffix">域名后缀 (domain_suffix)</option>
-                  <option value="geosite">GeoSite 集合</option>
-                  <option value="geoip">GeoIP 国家码</option>
-                  <option value="ip_cidr">IP CIDR 网段</option>
+                  <option value="domain_suffix">{t('域名后缀 (domain_suffix)')}</option>
+                  <option value="geosite">{t('GeoSite 集合')}</option>
+                  <option value="geoip">{t('GeoIP 国家码')}</option>
+                  <option value="ip_cidr">{t('IP CIDR 网段')}</option>
                 </Select>
                 <div className="sm:col-span-2">
                   <Input
-                    label="匹配值（逗号分隔多个）"
+                    label={t('匹配值（逗号分隔多个）')}
                     placeholder="openai.com, claude.ai"
                     value={ruleDraft.value}
                     onChange={(e) =>
@@ -1779,7 +1784,7 @@ export function ProxiesPage() {
                   }}
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  <span>添加规则</span>
+                  <span>{t('添加规则')}</span>
                 </Button>
               </div>
 
@@ -1809,7 +1814,7 @@ export function ProxiesPage() {
             })()
           ) : (
             <Textarea
-              label="匹配分流规则 JSON Array"
+              label={t('匹配分流规则 JSON Array')}
               rows={5}
               value={obForm.routing_rules}
               onChange={(e) =>

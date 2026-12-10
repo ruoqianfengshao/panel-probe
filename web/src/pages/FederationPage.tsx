@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { copyText, formatBytes } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
 import { Modal } from '../components/ui/dialog';
@@ -24,6 +25,7 @@ import {
 } from '../components/page-kit';
 
 export function FederationPage() {
+  const { t } = useI18n();
   const [items, setItems] = useState<any[]>([]);
   const [nodes, setNodes] = useState<any[]>([]);
   const [showModal, setShowModal] = useState(false);
@@ -79,10 +81,10 @@ export function FederationPage() {
         setIssuedToken(res.share_token);
       }
       setShowModal(false);
-      toast.success('联邦共享配置已保存');
+      toast.success(t('联邦共享配置已保存'));
       load();
     } catch (err: any) {
-      toast.error(err.message || '保存失败');
+      toast.error(err.message || t('保存失败'));
     }
   }
 
@@ -91,7 +93,7 @@ export function FederationPage() {
       const res = await apiFetch(`/federation/${item.id}/fetch`);
       setRemotePreview({ title: item.name, data: res });
     } catch (err: any) {
-      toast.error(err.message || '拉取远端面板节点失败');
+      toast.error(err.message || t('拉取远端面板节点失败'));
     }
   }
 
@@ -118,8 +120,8 @@ export function FederationPage() {
   return (
     <PageShell>
       <PageHeader
-        title="跨面板联邦共享"
-        subtitle="将本面板节点端口与配额共享给好友面板，或挂载远端面板共享过来的节点资源"
+        title={t('跨面板联邦共享')}
+        subtitle={t('将本面板节点端口与配额共享给好友面板，或挂载远端面板共享过来的节点资源')}
         count={items.length}
         actions={
           <Button
@@ -127,40 +129,40 @@ export function FederationPage() {
             onClick={() => openShare()}
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>新增联邦共享</span>
+            <span>{t('新增联邦共享')}</span>
           </Button>
         }
       />
 
       {issuedToken && (
         <BentoCard
-          title="对外共享密钥已生成（仅显示一次）"
+          title={t('对外共享密钥已生成（仅显示一次）')}
           action={
             <div className="flex gap-1.5">
               <Button
                 size="xs"
                 onClick={async () => {
                   if (await copyText(issuedToken)) {
-                    toast.success('已复制 Token');
+                    toast.success(t('已复制 Token'));
                   }
                 }}
               >
                 <Copy className="h-3.5 w-3.5" />
-                <span>复制 Token</span>
+                <span>{t('复制 Token')}</span>
               </Button>
               <Button
                 size="xs"
                 variant="ghost"
                 onClick={() => setIssuedToken('')}
               >
-                关闭
+                {t('关闭')}
               </Button>
             </div>
           }
         >
           <div className="space-y-1.5 text-xs">
             <div className="text-default-500">
-              对方在「联邦共享 → 导入远端面板」填入本面板地址与以下 Bearer Token 即可接入：
+              {t('对方在「联邦共享 → 导入远端面板」填入本面板地址与以下 Bearer Token 即可接入：')}
             </div>
             <pre className="rounded-lg border border-divider bg-background p-2.5 font-mono text-success-600 dark:text-success-400">
               {issuedToken}
@@ -172,8 +174,8 @@ export function FederationPage() {
       {items.length === 0 ? (
         <EmptyHint
           icon={<Share2 className="h-4 w-4" />}
-          title="暂无联邦共享条目"
-          description="可创建「对外输出凭证」共享自己的节点，或导入好友面板地址"
+          title={t('暂无联邦共享条目')}
+          description={t('可创建「对外输出凭证」共享自己的节点，或导入好友面板地址')}
         />
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
@@ -189,19 +191,19 @@ export function FederationPage() {
                     }
                     size="sm"
                   >
-                    {item.direction === 'outbound' ? '对外共享' : '导入远端'}
+                    {item.direction === 'outbound' ? t('对外共享') : t('导入远端')}
                   </Chip>
                 </span>
               }
               subtitle={
                 item.direction === 'outbound'
-                  ? `配额：${
-                      item.quota_bytes > 0
-                        ? formatBytes(item.quota_bytes)
-                        : '不限'
-                    } · 允许节点：${
-                      item.allowed_node_ids?.length || '全部'
-                    }`
+                  ? t('配额：{quota} · 允许节点：{nodes}', {
+                      quota:
+                        item.quota_bytes > 0
+                          ? formatBytes(item.quota_bytes)
+                          : t('不限'),
+                      nodes: item.allowed_node_ids?.length || t('全部'),
+                    })
                   : item.peer_url
               }
               action={
@@ -210,7 +212,7 @@ export function FederationPage() {
                     size="xs"
                     variant="ghost"
                     onClick={() => openShare(item)}
-                    title="编辑联邦共享"
+                    title={t('编辑联邦共享')}
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </Button>
@@ -221,7 +223,7 @@ export function FederationPage() {
                       onClick={() => fetchRemote(item)}
                     >
                       <Download className="h-3.5 w-3.5" />
-                      <span>拉取节点</span>
+                      <span>{t('拉取节点')}</span>
                     </Button>
                   )}
                   <Button
@@ -232,7 +234,7 @@ export function FederationPage() {
                       await apiFetch(`/federation/${item.id}`, {
                         method: 'DELETE',
                       });
-                      toast.success('已删除');
+                      toast.success(t('已删除'));
                       load();
                     }}
                   >
@@ -244,8 +246,8 @@ export function FederationPage() {
               <div className="text-xs text-default-500">
                 {item.notes ||
                   (item.direction === 'outbound'
-                    ? '接口端点：GET /api/federation/v1/nodes'
-                    : '点击右上角实时探测远端暴露的节点端口')}
+                    ? t('接口端点：GET /api/federation/v1/nodes')
+                    : t('点击右上角实时探测远端暴露的节点端口'))}
               </div>
             </BentoCard>
           ))}
@@ -254,14 +256,14 @@ export function FederationPage() {
 
       {remotePreview && (
         <BentoCard
-          title={`远端共享节点预览 · ${remotePreview.title}`}
+          title={t('远端共享节点预览 · {title}', { title: remotePreview.title })}
           action={
             <Button
               size="xs"
               variant="ghost"
               onClick={() => setRemotePreview(null)}
             >
-              关闭
+              {t('关闭')}
             </Button>
           }
         >
@@ -296,7 +298,7 @@ export function FederationPage() {
       <Modal
         open={showModal}
         onClose={() => setShowModal(false)}
-        title={form.id ? '编辑跨面板联邦共享' : '配置跨面板联邦共享'}
+        title={form.id ? t('编辑跨面板联邦共享') : t('配置跨面板联邦共享')}
         onSubmit={submit}
         bodyClassName="space-y-4"
         footer={
@@ -306,33 +308,33 @@ export function FederationPage() {
               variant="ghost"
               onClick={() => setShowModal(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">保存</Button>
+            <Button type="submit">{t('保存')}</Button>
           </>
         }
       >
         <div className="grid grid-cols-2 gap-3">
           <Input
-            label="共享名称"
+            label={t('共享名称')}
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
             required
           />
           <Select
-            label="方向"
+            label={t('方向')}
             value={form.direction}
             onChange={(e) => setForm({ ...form, direction: e.target.value })}
           >
-            <option value="outbound">对外输出（给好友面板使用）</option>
-            <option value="inbound">导入远端面板共享资源</option>
+            <option value="outbound">{t('对外输出（给好友面板使用）')}</option>
+            <option value="inbound">{t('导入远端面板共享资源')}</option>
           </Select>
         </div>
 
         {form.direction === 'outbound' ? (
           <>
             <Input
-              label="限制共享流量配额 (GB, 0=不限)"
+              label={t('限制共享流量配额 (GB, 0=不限)')}
               type="number"
               value={form.quota_gb}
               onChange={(e) =>
@@ -341,7 +343,7 @@ export function FederationPage() {
             />
             <div className="space-y-1.5">
               <span className="block text-xs font-medium text-default-600">
-                允许访问的本方节点（不勾选表示全部开放）
+                {t('允许访问的本方节点（不勾选表示全部开放）')}
               </span>
               <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-lg border border-divider bg-background p-2.5">
                 {nodes.map((item) => (
@@ -373,27 +375,27 @@ export function FederationPage() {
         ) : (
           <>
             <Input
-              label="远端面板地址"
+              label={t('远端面板地址')}
               placeholder="https://peer.example.com"
               value={form.peer_url}
               onChange={(e) => setForm({ ...form, peer_url: e.target.value })}
               required
             />
             <Input
-              label="对方颁发的 Bearer Token"
+              label={t('对方颁发的 Bearer Token')}
               placeholder="fed_..."
               value={form.remote_token}
               onChange={(e) =>
                 setForm({ ...form, remote_token: e.target.value })
               }
               required={!form.id}
-              hint={form.id ? '留空则保留现有 Token' : undefined}
+              hint={form.id ? t('留空则保留现有 Token') : undefined}
             />
           </>
         )}
 
         <Input
-          label="备注"
+          label={t('备注')}
           value={form.notes}
           onChange={(e) => setForm({ ...form, notes: e.target.value })}
         />

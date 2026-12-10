@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { Input } from './ui/input';
+import { useI18n } from '../lib/i18n';
 
 export interface TagOption {
   id: string;
@@ -21,6 +22,7 @@ export function TagMultiSelect({
   onChange: (next: string[]) => void;
   hint?: string;
 }) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const selected = useMemo(() => new Set(value), [value]);
   const visible = useMemo(() => {
@@ -58,7 +60,7 @@ export function TagMultiSelect({
       <div className="overflow-hidden rounded-lg border border-divider bg-background">
         <div className="border-b border-divider/60 p-2">
           <Input
-            placeholder="搜索标签..."
+            placeholder={t('搜索标签...')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             className="h-7 border-0 px-2 text-xs shadow-none focus-visible:ring-0"
@@ -68,8 +70,8 @@ export function TagMultiSelect({
           {visible.length === 0 ? (
             <div className="px-1 py-2 text-[11px] text-default-400">
               {tags.length === 0
-                ? '暂无标签，请先在「设置 → 基础信息 → 标签管理」创建'
-                : '没有匹配的标签'}
+                ? t('暂无标签，请先在「设置 → 基础信息 → 标签管理」创建')
+                : t('没有匹配的标签')}
             </div>
           ) : (
             <div className="grid gap-1 sm:grid-cols-2">

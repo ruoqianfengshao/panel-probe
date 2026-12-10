@@ -93,7 +93,7 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
     label: '网络与节点',
     items: [
       { key: 'nodes', label: '节点与探针', icon: Server },
-      { key: 'proxies', label: '入站与证书', icon: Layers },
+      { key: 'proxies', label: '出入证与证书', icon: Layers },
       { key: 'forwards', label: '转发与链路', icon: ArrowUpDown },
     ],
   },
@@ -321,7 +321,7 @@ function AppShell() {
       <div className="flex min-h-screen items-center justify-center bg-background text-xs text-default-500">
         <div className="flex items-center gap-2.5">
           <span className="h-2 w-2 rounded-full bg-default-400 animate-pulse" />
-          <span>正在连接控制台...</span>
+          <span>{t('正在连接控制台...')}</span>
         </div>
       </div>
     );

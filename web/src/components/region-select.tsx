@@ -1,11 +1,12 @@
 import { Select } from './ui/input';
 import type { SelectOption } from './ui/input';
 import { REGIONS, normalizeRegionCode, regionFlag, regionLabel } from '../lib/regions';
+import { useI18n } from '../lib/i18n';
 
 export function RegionSelect({
   value,
   onChange,
-  label = '地区',
+  label,
   required = false,
 }: {
   value: string;
@@ -13,6 +14,8 @@ export function RegionSelect({
   label?: string;
   required?: boolean;
 }) {
+  const { t } = useI18n();
+  const resolvedLabel = label ?? t('地区');
   const current = normalizeRegionCode(value);
   const options: SelectOption[] = REGIONS.map((region) => ({
     value: region.code,
@@ -23,19 +26,19 @@ export function RegionSelect({
     options.unshift({ value: current, label: regionLabel(current) });
   }
   if (!current) {
-    options.unshift({ value: '', label: '-- 选择国家 / 地区 --', disabled: true });
+    options.unshift({ value: '', label: t('-- 选择国家 / 地区 --'), disabled: true });
   }
 
   return (
     <Select
-      label={label}
+      label={resolvedLabel}
       value={current}
       onChange={(e) => {
         const code = e.target.value;
         onChange(code, regionFlag(code));
       }}
       options={options}
-      placeholder="搜索国家 / 地区"
+      placeholder={t('搜索国家 / 地区')}
       searchable
       required={required}
     />

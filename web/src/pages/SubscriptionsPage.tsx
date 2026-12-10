@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatBytes, formatTime } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
 import { Modal } from '../components/ui/dialog';
@@ -39,6 +40,7 @@ import {
 } from '../components/GroupFlowEditor';
 
 export function SubscriptionsPage() {
+  const { t } = useI18n();
   const [tab, setTab] = useState<'templates' | 'external' | 'rules' | 'preview'>(
     'templates'
   );
@@ -74,7 +76,7 @@ export function SubscriptionsPage() {
     source_type: 'sub_url',
     source_url: '',
     manual_content: '',
-    name_prefix: '[外部]',
+    name_prefix: t('[外部]'),
     include_regex: '',
     exclude_regex: '',
     update_interval_min: 360,
@@ -99,7 +101,7 @@ export function SubscriptionsPage() {
   // Remote URL template import modal
   const [showImportTpl, setShowImportTpl] = useState(false);
   const [importTplForm, setImportTplForm] = useState({
-    name: 'ACL4SSR / Mihomo 在线模板',
+    name: t('ACL4SSR / Mihomo 在线模板'),
     url: '',
     target_client: 'mihomo',
   });
@@ -167,7 +169,7 @@ export function SubscriptionsPage() {
           multi && inb.tag ? `${hostNode.name} · ${inb.tag}` : hostNode.name;
         list.push({
           name: `${prefix}${label} | ${String(inb.protocol || '').toUpperCase()}`,
-          source: '自建入站',
+          source: t('自建入站'),
         });
       }
     });
@@ -183,20 +185,20 @@ export function SubscriptionsPage() {
     return list;
   }, [nodes, inbounds, sources]);
 
-  function openTplStudio(t?: any) {
-    if (t) {
-      const groupsArr: VisualGroup[] = Array.isArray(t.proxy_groups)
-        ? t.proxy_groups
+  function openTplStudio(tpl?: any) {
+    if (tpl) {
+      const groupsArr: VisualGroup[] = Array.isArray(tpl.proxy_groups)
+        ? tpl.proxy_groups
         : [];
       setVisualGroups(groupsArr);
       setTplForm({
-        id: t.id,
-        name: t.name,
-        target_client: t.target_client,
-        template_body: t.template_body,
+        id: tpl.id,
+        name: tpl.name,
+        target_client: tpl.target_client,
+        template_body: tpl.template_body,
         proxy_groups: JSON.stringify(groupsArr, null, 2),
-        rename_rules: JSON.stringify(t.rename_rules, null, 2),
-        is_default: t.is_default,
+        rename_rules: JSON.stringify(tpl.rename_rules, null, 2),
+        is_default: tpl.is_default,
       });
     } else {
       const defGroups: VisualGroup[] = [
@@ -284,7 +286,7 @@ export function SubscriptionsPage() {
       };
       const base = JSON.stringify(obj, null, 2);
       return group.dialer_proxy?.trim()
-        ? `// 本组命中节点将自动附加 "detour": "${group.dialer_proxy}"\n${base}`
+        ? `${t('// 本组命中节点将自动附加 "detour": "{proxy}"', { proxy: group.dialer_proxy })}\n${base}`
         : base;
     }
     const q = (s: string) =>
@@ -293,7 +295,7 @@ export function SubscriptionsPage() {
         : s;
     const lines = [
       ...(group.dialer_proxy?.trim()
-        ? [`# 本组命中节点将自动附加 dialer-proxy: ${group.dialer_proxy}`]
+        ? [t('# 本组命中节点将自动附加 dialer-proxy: {proxy}', { proxy: group.dialer_proxy })]
         : []),
       `- name: ${q(group.name)}`,
       `  type: ${group.type || 'select'}`,
@@ -319,9 +321,9 @@ export function SubscriptionsPage() {
           ...prev,
           template_body: JSON.stringify(parsed, null, 2),
         }));
-        toast.success(`已将 route.final 设为「${groupName}」`);
+        toast.success(t('已将 route.final 设为「{name}」', { name: groupName }));
       } catch {
-        toast.error('当前 sing-box 模板主体不是合法 JSON');
+        toast.error(t('当前 sing-box 模板主体不是合法 JSON'));
       }
       return;
     }
@@ -330,12 +332,12 @@ export function SubscriptionsPage() {
       ? body.replace(/^(\s*-\s*MATCH,).*$/m, `$1${groupName}`)
       : `${body.trimEnd()}\n  - MATCH,${groupName}\n`;
     setTplForm((prev) => ({ ...prev, template_body: nextBody }));
-    toast.success(`已将兜底规则 MATCH 设为「${groupName}」`);
+    toast.success(t('已将兜底规则 MATCH 设为「{name}」', { name: groupName }));
   }
 
   async function saveTpl() {
     if (!tplForm.name.trim()) {
-      toast.error('请填写模板名称');
+      toast.error(t('请填写模板名称'));
       return;
     }
     try {
@@ -356,10 +358,10 @@ export function SubscriptionsPage() {
         }),
       });
       setEditingTpl(false);
-      toast.success('订阅模板已保存');
+      toast.success(t('订阅模板已保存'));
       await load();
     } catch (err: any) {
-      toast.error(err.message || '保存模板失败（请检查 JSON 格式）');
+      toast.error(err.message || t('保存模板失败（请检查 JSON 格式）'));
     }
   }
 
@@ -371,10 +373,10 @@ export function SubscriptionsPage() {
         body: JSON.stringify(extForm),
       });
       setShowExt(false);
-      toast.success('外部订阅源已保存');
+      toast.success(t('外部订阅源已保存'));
       await load();
     } catch (err: any) {
-      toast.error(err.message || '保存失败');
+      toast.error(err.message || t('保存失败'));
     }
   }
 
@@ -385,7 +387,7 @@ export function SubscriptionsPage() {
       source_type: s?.source_type || 'sub_url',
       source_url: s?.source_url || '',
       manual_content: s?.manual_content || '',
-      name_prefix: s?.name_prefix ?? '[外部]',
+      name_prefix: s?.name_prefix ?? t('[外部]'),
       include_regex: s?.include_regex || '',
       exclude_regex: s?.exclude_regex || '',
       update_interval_min: Number(s?.update_interval_min ?? 360),
@@ -416,10 +418,10 @@ export function SubscriptionsPage() {
         body: JSON.stringify(ruleForm),
       });
       setShowRule(false);
-      toast.success(ruleForm.id ? '规则集已更新' : '规则集已创建');
+      toast.success(ruleForm.id ? t('规则集已更新') : t('规则集已创建'));
       await load();
     } catch (err: any) {
-      toast.error(err.message || '保存规则集失败');
+      toast.error(err.message || t('保存规则集失败'));
     }
   }
 
@@ -433,7 +435,7 @@ export function SubscriptionsPage() {
       );
       setPreviewOut(res.content || '');
     } catch (err: any) {
-      toast.error(err.message || '生成预览失败');
+      toast.error(err.message || t('生成预览失败'));
     }
   }
 
@@ -470,12 +472,12 @@ export function SubscriptionsPage() {
                 onClick={() => setEditingTpl(false)}
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                <span>返回</span>
+                <span>{t('返回')}</span>
               </Button>
-              <span>{tplForm.id ? `编排模板 · ${tplForm.name}` : '新建订阅模板'}</span>
+              <span>{tplForm.id ? t('编排模板 · {name}', { name: tplForm.name }) : t('新建订阅模板')}</span>
             </span>
           }
-          subtitle="拖拽连线编排策略组包含关系与 dialer-proxy 链式代理，保存后即时对订阅渲染生效"
+          subtitle={t('拖拽连线编排策略组包含关系与 dialer-proxy 链式代理，保存后即时对订阅渲染生效')}
           actions={
             <>
               <Button
@@ -483,11 +485,11 @@ export function SubscriptionsPage() {
                 variant="outline"
                 onClick={() => setEditingTpl(false)}
               >
-                取消
+                {t('取消')}
               </Button>
               <Button size="sm" onClick={saveTpl}>
                 <Save className="h-3.5 w-3.5" />
-                <span>保存模板</span>
+                <span>{t('保存模板')}</span>
               </Button>
             </>
           }
@@ -498,8 +500,8 @@ export function SubscriptionsPage() {
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="grid flex-1 min-w-[260px] gap-3 sm:grid-cols-3">
               <Input
-                label="模板名称"
-                placeholder="Mihomo 链式混编模板"
+                label={t('模板名称')}
+                placeholder={t('Mihomo 链式混编模板')}
                 value={tplForm.name}
                 onChange={(e) =>
                   setTplForm({ ...tplForm, name: e.target.value })
@@ -507,7 +509,7 @@ export function SubscriptionsPage() {
                 required
               />
               <Select
-                label="目标客户端"
+                label={t('目标客户端')}
                 value={tplForm.target_client}
                 onChange={(e) =>
                   setTplForm({ ...tplForm, target_client: e.target.value })
@@ -524,7 +526,7 @@ export function SubscriptionsPage() {
                   onCheckedChange={(checked) =>
                     setTplForm({ ...tplForm, is_default: checked })
                   }
-                  label="设为该客户端默认模板"
+                  label={t('设为该客户端默认模板')}
                 />
               </div>
             </div>
@@ -534,9 +536,9 @@ export function SubscriptionsPage() {
               active={studioMode}
               onChange={(m) => setStudioMode(m)}
               items={[
-                { id: 'flow', label: 'Flow 链路画布' },
-                { id: 'body', label: 'YAML / 重命名规则' },
-                { id: 'json', label: '原始 Groups JSON' },
+                { id: 'flow', label: t('Flow 链路画布') },
+                { id: 'body', label: t('YAML / 重命名规则') },
+                { id: 'json', label: t('原始 Groups JSON') },
               ]}
             />
           </div>
@@ -557,11 +559,11 @@ export function SubscriptionsPage() {
           <div className="space-y-4">
             {selectedGroup && (
               <BentoCard
-                title={`当前选中策略组「${selectedGroup.name}」的编译预览`}
+                title={t('当前选中策略组「{name}」的编译预览', { name: selectedGroup.name })}
                 subtitle={
                   tplForm.target_client === 'sing-box'
-                    ? '由 Flow 画布实时生成（自动匹配节点），下方的模板主体仅配置全局 route/dns 等规则'
-                    : '由 Flow 画布实时生成（自动展开命中的节点）；下方右侧「模板主体」仅放全局 rules 与基础参数'
+                    ? t('由 Flow 画布实时生成（自动匹配节点），下方的模板主体仅配置全局 route/dns 等规则')
+                    : t('由 Flow 画布实时生成（自动展开命中的节点）；下方右侧「模板主体」仅放全局 rules 与基础参数')
                 }
                 action={
                   <Button
@@ -572,8 +574,8 @@ export function SubscriptionsPage() {
                     }
                   >
                     {tplForm.target_client === 'sing-box'
-                      ? `设为 route.final (${selectedGroup.name})`
-                      : `设为默认兜底 MATCH (${selectedGroup.name})`}
+                      ? t('设为 route.final ({name})', { name: selectedGroup.name })
+                      : t('设为默认兜底 MATCH ({name})', { name: selectedGroup.name })}
                   </Button>
                 }
               >
@@ -586,8 +588,8 @@ export function SubscriptionsPage() {
 
             <div className="grid gap-4 lg:grid-cols-2">
               <BentoCard
-                title="全局模板主体（YAML / JSON）"
-                subtitle="定义 DNS、基础配置及全局 rules 分流规则（如 MATCH），渲染时会自动把上方所有策略组注入 proxy-groups"
+                title={t('全局模板主体（YAML / JSON）')}
+                subtitle={t('定义 DNS、基础配置及全局 rules 分流规则（如 MATCH），渲染时会自动把上方所有策略组注入 proxy-groups')}
               >
                 <Textarea
                   rows={16}
@@ -598,8 +600,8 @@ export function SubscriptionsPage() {
                 />
               </BentoCard>
               <BentoCard
-                title="正则重命名规则（rename_rules）"
-                subtitle='JSON 数组格式：[{"pattern": "...", "replace": "..."}]，在分组匹配前执行'
+                title={t('正则重命名规则（rename_rules）')}
+                subtitle={t('JSON 数组格式：[{"pattern": "...", "replace": "..."}]，在分组匹配前执行')}
               >
                 <Textarea
                   rows={16}
@@ -617,8 +619,8 @@ export function SubscriptionsPage() {
           <div className="space-y-4">
             {selectedGroup && (
               <BentoCard
-                title={`当前选中策略组「${selectedGroup.name}」JSON`}
-                subtitle="仅编辑 Flow 中当前选中的节点对象，与 Flow 画布及下方完整数组实时双向同步"
+                title={t('当前选中策略组「{name}」JSON', { name: selectedGroup.name })}
+                subtitle={t('仅编辑 Flow 中当前选中的节点对象，与 Flow 画布及下方完整数组实时双向同步')}
               >
                 {groupSwitcher}
                 <Textarea
@@ -648,8 +650,8 @@ export function SubscriptionsPage() {
             )}
 
             <BentoCard
-              title="全部 ProxyGroups 原始 JSON"
-              subtitle="与 Flow 画布双向同步，适合批量粘贴或脚本生成完整策略组列表"
+              title={t('全部 ProxyGroups 原始 JSON')}
+              subtitle={t('与 Flow 画布双向同步，适合批量粘贴或脚本生成完整策略组列表')}
               action={
                 <span className="inline-flex items-center gap-1 text-xs text-default-400">
                   <Code2 className="h-3.5 w-3.5" /> JSON
@@ -685,8 +687,8 @@ export function SubscriptionsPage() {
   return (
     <PageShell>
       <PageHeader
-        title="订阅工坊"
-        subtitle="混编自建与外部节点、Flow 可视化链式代理编排及本地规则集托管"
+        title={t('订阅工坊')}
+        subtitle={t('混编自建与外部节点、Flow 可视化链式代理编排及本地规则集托管')}
         actions={
           <>
             {tab === 'templates' && (
@@ -697,24 +699,24 @@ export function SubscriptionsPage() {
                   onClick={() => setShowImportTpl(true)}
                 >
                   <Download className="h-3.5 w-3.5" />
-                  <span>从 URL 导入模板</span>
+                  <span>{t('从 URL 导入模板')}</span>
                 </Button>
                 <Button size="sm" onClick={() => openTplStudio()}>
                   <Plus className="h-3.5 w-3.5" />
-                  <span>新建订阅模板</span>
+                  <span>{t('新建订阅模板')}</span>
                 </Button>
               </>
             )}
             {tab === 'external' && (
               <Button size="sm" onClick={() => openExtSource()}>
                 <Plus className="h-3.5 w-3.5" />
-                <span>导入外部源 / 散节点</span>
+                <span>{t('导入外部源 / 散节点')}</span>
               </Button>
             )}
             {tab === 'rules' && (
               <Button size="sm" onClick={() => openRuleProvider()}>
                 <Plus className="h-3.5 w-3.5" />
-                <span>托管规则集</span>
+                <span>{t('托管规则集')}</span>
               </Button>
             )}
           </>
@@ -727,25 +729,25 @@ export function SubscriptionsPage() {
         items={[
           {
             id: 'templates',
-            label: '订阅模板与链式分组',
+            label: t('订阅模板与链式分组'),
             count: templates.length,
             icon: <Sparkles className="h-3.5 w-3.5" />,
           },
           {
             id: 'external',
-            label: '外部订阅与散节点',
+            label: t('外部订阅与散节点'),
             count: sources.length,
             icon: <Link2 className="h-3.5 w-3.5" />,
           },
           {
             id: 'rules',
-            label: '本地托管规则集',
+            label: t('本地托管规则集'),
             count: rules.length,
             icon: <BookOpen className="h-3.5 w-3.5" />,
           },
           {
             id: 'preview',
-            label: '实时预览',
+            label: t('实时预览'),
             icon: <Eye className="h-3.5 w-3.5" />,
           },
         ]}
@@ -755,14 +757,14 @@ export function SubscriptionsPage() {
         (templates.length === 0 ? (
           <EmptyHint
             icon={<GitBranch className="h-4 w-4" />}
-            title="暂无订阅模板"
-            description="点击右上角「新建订阅模板」，在 Flow 画布中可视化编排策略组与链式代理"
+            title={t('暂无订阅模板')}
+            description={t('点击右上角「新建订阅模板」，在 Flow 画布中可视化编排策略组与链式代理')}
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
-            {templates.map((t) => {
-              const groups: VisualGroup[] = Array.isArray(t.proxy_groups)
-                ? t.proxy_groups
+            {templates.map((tpl) => {
+              const groups: VisualGroup[] = Array.isArray(tpl.proxy_groups)
+                ? tpl.proxy_groups
                 : [];
               const chainCount = groups.filter(
                 (g) => g.dialer_proxy && g.dialer_proxy.trim()
@@ -770,42 +772,42 @@ export function SubscriptionsPage() {
 
               return (
                 <BentoCard
-                  key={t.id}
+                  key={tpl.id}
                   title={
                     <span className="flex items-center gap-2">
-                      <span>{t.name}</span>
+                      <span>{tpl.name}</span>
                       <Chip color="secondary" size="sm">
-                        {t.target_client}
+                        {tpl.target_client}
                       </Chip>
-                      {t.is_default && (
+                      {tpl.is_default && (
                         <Chip color="success" size="sm">
-                          默认
+                          {t('默认')}
                         </Chip>
                       )}
                     </span>
                   }
-                  subtitle={`${groups.length} 个策略组${
-                    chainCount > 0 ? ` · ${chainCount} 条链式跳板` : ''
+                  subtitle={`${t('{count} 个策略组', { count: groups.length })}${
+                    chainCount > 0 ? t(' · {count} 条链式跳板', { count: chainCount }) : ''
                   }`}
                   action={
                     <div className="flex items-center gap-1">
                       <Button
                         size="xs"
                         variant="outline"
-                        onClick={() => openTplStudio(t)}
+                        onClick={() => openTplStudio(tpl)}
                       >
                         <GitBranch className="h-3.5 w-3.5" />
-                        <span>Flow 编排</span>
+                        <span>{t('Flow 编排')}</span>
                       </Button>
                       <Button
                         size="xs"
                         variant="ghost"
                         className="text-default-400 hover:text-danger hover:bg-danger/10"
                         onClick={async () => {
-                          await apiFetch(`/sub-templates/${t.id}`, {
+                          await apiFetch(`/sub-templates/${tpl.id}`, {
                             method: 'DELETE',
                           });
-                          toast.success('模板已删除');
+                          toast.success(t('模板已删除'));
                           load();
                         }}
                       >
@@ -816,7 +818,7 @@ export function SubscriptionsPage() {
                 >
                   {groups.length === 0 ? (
                     <div className="py-4 text-center text-xs text-default-400">
-                      尚未配置策略组，点击右上角「Flow 编排」添加
+                      {t('尚未配置策略组，点击右上角「Flow 编排」添加')}
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -843,8 +845,8 @@ export function SubscriptionsPage() {
                                 {g.filter_regex
                                   ? `/${g.filter_regex}/`
                                   : g.include_all
-                                  ? '全部节点'
-                                  : '组合引用'}
+                                  ? t('全部节点')
+                                  : t('组合引用')}
                               </span>
                             )}
                           </div>
@@ -852,7 +854,7 @@ export function SubscriptionsPage() {
                       ))}
                       {groups.length > 5 && (
                         <div className="text-center text-[11px] text-default-400">
-                          还有 {groups.length - 5} 个策略组，进入 Flow 编排查看完整拓扑
+                          {t('还有 {count} 个策略组，进入 Flow 编排查看完整拓扑', { count: groups.length - 5 })}
                         </div>
                       )}
                     </div>
@@ -867,8 +869,8 @@ export function SubscriptionsPage() {
         (sources.length === 0 ? (
           <EmptyHint
             icon={<Link2 className="h-4 w-4" />}
-            title="暂无外部订阅或散节点"
-            description="支持定时拉取机场订阅或直接粘贴 vless:// / hy2:// / ss:// / https:// / socks5:// / WireGuard .conf 进行混编"
+            title={t('暂无外部订阅或散节点')}
+            description={t('支持定时拉取机场订阅或直接粘贴 vless:// / hy2:// / ss:// / https:// / socks5:// / WireGuard .conf 进行混编')}
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
@@ -894,19 +896,19 @@ export function SubscriptionsPage() {
                         color={aliveCount > 0 ? 'success' : 'danger'}
                         size="sm"
                       >
-                        可用 {aliveCount}/{cached.length}
+                        {t('可用 {alive}/{total}', { alive: aliveCount, total: cached.length })}
                       </Chip>
                     )}
                   </span>
                 }
-                subtitle={`已解析 ${cached.length} 个节点 · 同步：${formatTime(s.last_synced_at)}`}
+                subtitle={t('已解析 {count} 个节点 · 同步：{time}', { count: cached.length, time: formatTime(s.last_synced_at) })}
                 action={
                   <div className="flex flex-wrap items-center gap-1">
                     <Button
                       size="xs"
                       variant="ghost"
                       onClick={() => openExtSource(s)}
-                      title="编辑外部源"
+                      title={t('编辑外部源')}
                     >
                       <Pencil className="h-3 w-3" />
                     </Button>
@@ -922,18 +924,18 @@ export function SubscriptionsPage() {
                             { method: 'POST' }
                           );
                           toast.success(
-                            `真连测速完成：可用 ${res.alive ?? 0}/${res.total ?? 0}`
+                            t('真连测速完成：可用 {alive}/{total}', { alive: res.alive ?? 0, total: res.total ?? 0 })
                           );
                           load();
                         } catch (err: any) {
-                          toast.error(err.message || '探测失败');
+                          toast.error(err.message || t('探测失败'));
                         } finally {
                           setProbingExtId(null);
                         }
                       }}
                     >
                       <Activity className="h-3 w-3" />
-                      <span>{probingExtId === s.id ? '测速中' : '真连测速'}</span>
+                      <span>{probingExtId === s.id ? t('测速中') : t('真连测速')}</span>
                     </Button>
                     <Button
                       size="xs"
@@ -951,7 +953,7 @@ export function SubscriptionsPage() {
                       }}
                     >
                       <FlaskConical className="h-3 w-3" />
-                      <span>正则测试</span>
+                      <span>{t('正则测试')}</span>
                     </Button>
                     <Button
                       size="xs"
@@ -960,12 +962,12 @@ export function SubscriptionsPage() {
                         await apiFetch(`/external-sources/${s.id}/sync`, {
                           method: 'POST',
                         });
-                        toast.success('外部源同步完成');
+                        toast.success(t('外部源同步完成'));
                         load();
                       }}
                     >
                       <RefreshCw className="h-3 w-3" />
-                      <span>同步</span>
+                      <span>{t('同步')}</span>
                     </Button>
                     <Button
                       size="xs"
@@ -974,11 +976,11 @@ export function SubscriptionsPage() {
                         await apiFetch(`/external-sources/${s.id}`, {
                           method: 'DELETE',
                         });
-                        toast.success('外部源已删除');
+                        toast.success(t('外部源已删除'));
                         load();
                       }}
                     >
-                      删除
+                      {t('删除')}
                     </Button>
                   </div>
                 }
@@ -990,9 +992,9 @@ export function SubscriptionsPage() {
                 ) : (
                   <div className="space-y-2 text-xs text-default-500">
                     <div>
-                      前缀：{s.name_prefix || '无'}
-                      {s.include_regex ? ` · 包含 /${s.include_regex}/` : ''}
-                      {s.exclude_regex ? ` · 排除 /${s.exclude_regex}/` : ''}
+                      {t('前缀：{prefix}', { prefix: s.name_prefix || t('无') })}
+                      {s.include_regex ? t(' · 包含 /{regex}/', { regex: s.include_regex }) : ''}
+                      {s.exclude_regex ? t(' · 排除 /{regex}/', { regex: s.exclude_regex }) : ''}
                     </div>
                     {cached.length > 0 && probedCount > 0 && (
                       <div className="flex flex-wrap gap-1">
@@ -1008,7 +1010,7 @@ export function SubscriptionsPage() {
                         ))}
                         {cached.length > 6 && (
                           <span className="text-[11px] text-default-400">
-                            等 {cached.length} 个
+                            {t('等 {count} 个', { count: cached.length })}
                           </span>
                         )}
                       </div>
@@ -1025,8 +1027,8 @@ export function SubscriptionsPage() {
         (rules.length === 0 ? (
           <EmptyHint
             icon={<BookOpen className="h-4 w-4" />}
-            title="暂无本地托管规则集"
-            description="面板可定时缓存 GitHub 上游 yaml / mrs / srs 规则集并经由加速域名直供客户端"
+            title={t('暂无本地托管规则集')}
+            description={t('面板可定时缓存 GitHub 上游 yaml / mrs / srs 规则集并经由加速域名直供客户端')}
           />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
@@ -1055,7 +1057,7 @@ export function SubscriptionsPage() {
                       size="xs"
                       variant="ghost"
                       onClick={() => openRuleProvider(r)}
-                      title="编辑规则集"
+                      title={t('编辑规则集')}
                     >
                       <Pencil className="h-3 w-3" />
                     </Button>
@@ -1066,11 +1068,11 @@ export function SubscriptionsPage() {
                         await apiFetch(`/rule-providers/${r.id}/sync`, {
                           method: 'POST',
                         });
-                        toast.success('规则集缓存已更新');
+                        toast.success(t('规则集缓存已更新'));
                         load();
                       }}
                     >
-                      拉取缓存
+                      {t('拉取缓存')}
                     </Button>
                     <Button
                       size="xs"
@@ -1079,11 +1081,11 @@ export function SubscriptionsPage() {
                         await apiFetch(`/rule-providers/${r.id}`, {
                           method: 'DELETE',
                         });
-                        toast.success('规则集已删除');
+                        toast.success(t('规则集已删除'));
                         load();
                       }}
                     >
-                      删除
+                      {t('删除')}
                     </Button>
                   </div>
                 }
@@ -1104,14 +1106,14 @@ export function SubscriptionsPage() {
 
       {tab === 'preview' && (
         <BentoCard
-          title="渲染订阅实时预览"
-          subtitle="检查特定用户在不同客户端下实际渲染出的最终订阅配置"
+          title={t('渲染订阅实时预览')}
+          subtitle={t('检查特定用户在不同客户端下实际渲染出的最终订阅配置')}
         >
           <div className="space-y-4">
             <div className="flex flex-wrap items-end gap-3">
               <div className="w-48">
                 <Select
-                  label="选择用户"
+                  label={t('选择用户')}
                   value={previewUser}
                   onChange={(e) => setPreviewUser(e.target.value)}
                 >
@@ -1124,7 +1126,7 @@ export function SubscriptionsPage() {
               </div>
               <div className="w-56">
                 <Select
-                  label="目标客户端"
+                  label={t('目标客户端')}
                   value={previewClient}
                   onChange={(e) => setPreviewClient(e.target.value)}
                 >
@@ -1141,11 +1143,11 @@ export function SubscriptionsPage() {
               </div>
               <Button size="md" onClick={runPreview}>
                 <FileCode2 className="h-3.5 w-3.5" />
-                <span>生成预览</span>
+                <span>{t('生成预览')}</span>
               </Button>
             </div>
             <pre className="max-h-[500px] overflow-auto rounded-lg border border-divider/70 bg-background p-4 font-mono text-xs text-foreground desktop-scrollbar">
-              {previewOut || '点击「生成预览」查看实际下发给该用户的订阅内容...'}
+              {previewOut || t('点击「生成预览」查看实际下发给该用户的订阅内容...')}
             </pre>
           </div>
         </BentoCard>
@@ -1155,7 +1157,7 @@ export function SubscriptionsPage() {
       <Modal
         open={showExt}
         onClose={() => setShowExt(false)}
-        title={extForm.id ? '编辑外部订阅源 / 手动散节点' : '添加外部订阅源 / 手动散节点'}
+        title={extForm.id ? t('编辑外部订阅源 / 手动散节点') : t('添加外部订阅源 / 手动散节点')}
         onSubmit={saveExt}
         bodyClassName="space-y-4"
         footer={
@@ -1165,33 +1167,33 @@ export function SubscriptionsPage() {
               variant="ghost"
               onClick={() => setShowExt(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">保存</Button>
+            <Button type="submit">{t('保存')}</Button>
           </>
         }
       >
         <div className="grid grid-cols-2 gap-3">
           <Input
-            label="名称"
+            label={t('名称')}
             value={extForm.name}
             onChange={(e) => setExtForm({ ...extForm, name: e.target.value })}
             required
           />
           <Select
-            label="类型"
+            label={t('类型')}
             value={extForm.source_type}
             onChange={(e) =>
               setExtForm({ ...extForm, source_type: e.target.value })
             }
           >
-            <option value="sub_url">外部订阅 URL (定时抓取)</option>
-            <option value="manual_links">手动分享链接 / Clash YAML</option>
+            <option value="sub_url">{t('外部订阅 URL (定时抓取)')}</option>
+            <option value="manual_links">{t('手动分享链接 / Clash YAML')}</option>
           </Select>
         </div>
         {extForm.source_type === 'sub_url' ? (
           <Input
-            label="订阅 URL (内置 SSRF 内网防护)"
+            label={t('订阅 URL (内置 SSRF 内网防护)')}
             value={extForm.source_url}
             onChange={(e) =>
               setExtForm({ ...extForm, source_url: e.target.value })
@@ -1200,7 +1202,7 @@ export function SubscriptionsPage() {
           />
         ) : (
           <Textarea
-            label="每行一个分享链接（vless:// / hy2:// / https:// / socks5:// ...）或 Clash YAML / WireGuard .conf"
+            label={t('每行一个分享链接（vless:// / hy2:// / https:// / socks5:// ...）或 Clash YAML / WireGuard .conf')}
             rows={5}
             value={extForm.manual_content}
             onChange={(e) =>
@@ -1210,21 +1212,21 @@ export function SubscriptionsPage() {
         )}
         <div className="grid grid-cols-3 gap-3">
           <Input
-            label="节点名前缀"
+            label={t('节点名前缀')}
             value={extForm.name_prefix}
             onChange={(e) =>
               setExtForm({ ...extForm, name_prefix: e.target.value })
             }
           />
           <Input
-            label="包含正则"
+            label={t('包含正则')}
             value={extForm.include_regex}
             onChange={(e) =>
               setExtForm({ ...extForm, include_regex: e.target.value })
             }
           />
           <Input
-            label="排除正则"
+            label={t('排除正则')}
             value={extForm.exclude_regex}
             onChange={(e) =>
               setExtForm({ ...extForm, exclude_regex: e.target.value })
@@ -1233,7 +1235,7 @@ export function SubscriptionsPage() {
         </div>
         <div className="grid grid-cols-2 items-end gap-3">
           <Input
-            label="更新间隔（分钟）"
+            label={t('更新间隔（分钟）')}
             type="number"
             min={0}
             value={extForm.update_interval_min}
@@ -1252,7 +1254,7 @@ export function SubscriptionsPage() {
                 setExtForm({ ...extForm, enabled: e.target.checked })
               }
             />
-            <span>启用定时同步</span>
+            <span>{t('启用定时同步')}</span>
           </label>
         </div>
       </Modal>
@@ -1261,7 +1263,7 @@ export function SubscriptionsPage() {
       <Modal
         open={showRule}
         onClose={() => setShowRule(false)}
-        title={ruleForm.id ? '编辑本地托管规则集' : '新增本地托管规则集'}
+        title={ruleForm.id ? t('编辑本地托管规则集') : t('新增本地托管规则集')}
         onSubmit={saveRule}
         bodyClassName="space-y-4"
         footer={
@@ -1271,15 +1273,15 @@ export function SubscriptionsPage() {
               variant="ghost"
               onClick={() => setShowRule(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">保存规则集</Button>
+            <Button type="submit">{t('保存规则集')}</Button>
           </>
         }
       >
         <div className="grid grid-cols-3 gap-3">
           <Input
-            label="规则集名称"
+            label={t('规则集名称')}
             value={ruleForm.name}
             onChange={(e) =>
               setRuleForm({ ...ruleForm, name: e.target.value })
@@ -1287,7 +1289,7 @@ export function SubscriptionsPage() {
             required
           />
           <Select
-            label="格式"
+            label={t('格式')}
             value={ruleForm.format}
             onChange={(e) =>
               setRuleForm({ ...ruleForm, format: e.target.value })
@@ -1311,7 +1313,7 @@ export function SubscriptionsPage() {
           </Select>
         </div>
         <Input
-          label="上游规则集 URL"
+          label={t('上游规则集 URL')}
           value={ruleForm.upstream_url}
           onChange={(e) =>
             setRuleForm({ ...ruleForm, upstream_url: e.target.value })
@@ -1326,7 +1328,7 @@ export function SubscriptionsPage() {
               setRuleForm({ ...ruleForm, use_gh_proxy: e.target.checked })
             }
           />
-          <span>抓取 GitHub 时走面板配置的加速站</span>
+          <span>{t('抓取 GitHub 时走面板配置的加速站')}</span>
         </label>
       </Modal>
 
@@ -1334,7 +1336,7 @@ export function SubscriptionsPage() {
       <Modal
         open={showImportTpl}
         onClose={() => setShowImportTpl(false)}
-        title="从远程 URL 导入订阅模板"
+        title={t('从远程 URL 导入订阅模板')}
         onSubmit={async (e) => {
           e.preventDefault();
           setImportingTpl(true);
@@ -1344,10 +1346,10 @@ export function SubscriptionsPage() {
               body: JSON.stringify(importTplForm),
             });
             setShowImportTpl(false);
-            toast.success(`模板导入成功（解析到 ${res.group_count ?? 1} 个策略组）`);
+            toast.success(t('模板导入成功（解析到 {count} 个策略组）', { count: res.group_count ?? 1 }));
             load();
           } catch (err: any) {
-            toast.error(err.message || '导入模板失败');
+            toast.error(err.message || t('导入模板失败'));
           } finally {
             setImportingTpl(false);
           }
@@ -1360,17 +1362,17 @@ export function SubscriptionsPage() {
               variant="ghost"
               onClick={() => setShowImportTpl(false)}
             >
-              取消
+              {t('取消')}
             </Button>
             <Button type="submit" disabled={importingTpl}>
-              {importingTpl ? '正在拉取解析...' : '导入并生成模板'}
+              {importingTpl ? t('正在拉取解析...') : t('导入并生成模板')}
             </Button>
           </>
         }
       >
         <div className="grid grid-cols-2 gap-3">
           <Input
-            label="模板名称"
+            label={t('模板名称')}
             value={importTplForm.name}
             onChange={(e) =>
               setImportTplForm({ ...importTplForm, name: e.target.value })
@@ -1378,7 +1380,7 @@ export function SubscriptionsPage() {
             required
           />
           <Select
-            label="目标客户端"
+            label={t('目标客户端')}
             value={importTplForm.target_client}
             onChange={(e) =>
               setImportTplForm({
@@ -1395,7 +1397,7 @@ export function SubscriptionsPage() {
           </Select>
         </div>
         <Input
-          label="远程模板 URL（支持 Clash/Mihomo YAML 或 ACL4SSR INI）"
+          label={t('远程模板 URL（支持 Clash/Mihomo YAML 或 ACL4SSR INI）')}
           placeholder="https://raw.githubusercontent.com/.../config.yaml"
           value={importTplForm.url}
           onChange={(e) =>
@@ -1409,34 +1411,34 @@ export function SubscriptionsPage() {
       <Modal
         open={!!regexSource}
         onClose={() => setRegexSource(null)}
-        title={regexSource ? `正则筛选与重命名实时调试 · ${regexSource.name}` : ''}
+        title={regexSource ? t('正则筛选与重命名实时调试 · {name}', { name: regexSource.name }) : ''}
         maxWidth="max-w-2xl"
         bodyClassName="space-y-4"
         footer={
           <Button type="button" variant="outline" onClick={() => setRegexSource(null)}>
-            关闭
+            {t('关闭')}
           </Button>
         }
       >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Input
-            label="包含正则 (include)"
-            placeholder="香港|HK|狮城"
+            label={t('包含正则 (include)')}
+            placeholder={t('香港|HK|狮城')}
             value={regexForm.include_regex}
             onChange={(e) =>
               setRegexForm({ ...regexForm, include_regex: e.target.value })
             }
           />
           <Input
-            label="排除正则 (exclude)"
-            placeholder="倍率|过期|官网"
+            label={t('排除正则 (exclude)')}
+            placeholder={t('倍率|过期|官网')}
             value={regexForm.exclude_regex}
             onChange={(e) =>
               setRegexForm({ ...regexForm, exclude_regex: e.target.value })
             }
           />
           <Input
-            label="节点前缀 (prefix)"
+            label={t('节点前缀 (prefix)')}
             value={regexForm.name_prefix}
             onChange={(e) =>
               setRegexForm({ ...regexForm, name_prefix: e.target.value })
@@ -1445,7 +1447,7 @@ export function SubscriptionsPage() {
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 items-end">
           <Input
-            label="重命名匹配正则"
+            label={t('重命名匹配正则')}
             placeholder="\\s*\\[.*?\\]"
             value={regexForm.rename_pattern}
             onChange={(e) =>
@@ -1453,7 +1455,7 @@ export function SubscriptionsPage() {
             }
           />
           <Input
-            label="替换为"
+            label={t('替换为')}
             placeholder=""
             value={regexForm.rename_replace}
             onChange={(e) =>
@@ -1475,12 +1477,12 @@ export function SubscriptionsPage() {
                 });
                 setRegexPreview(res);
               } catch (err: any) {
-                toast.error(err.message || '正则测试失败');
+                toast.error(err.message || t('正则测试失败'));
               }
             }}
           >
             <FlaskConical className="h-3.5 w-3.5" />
-            <span>测试匹配效果</span>
+            <span>{t('测试匹配效果')}</span>
           </Button>
         </div>
 
@@ -1488,7 +1490,7 @@ export function SubscriptionsPage() {
           <div className="grid gap-3 sm:grid-cols-2 text-xs">
             <div className="rounded-lg border border-success/30 bg-success/5 p-3">
               <div className="mb-2 font-medium text-success-700 dark:text-success-400">
-                保留并预览 ({regexPreview.matched?.length || 0})
+                {t('保留并预览 ({count})', { count: regexPreview.matched?.length || 0 })}
               </div>
               <div className="max-h-48 space-y-1 overflow-y-auto desktop-scrollbar">
                 {(regexPreview.matched || []).map((m: any, i: number) => (
@@ -1500,7 +1502,7 @@ export function SubscriptionsPage() {
             </div>
             <div className="rounded-lg border border-divider bg-default-50/40 p-3">
               <div className="mb-2 font-medium text-default-500">
-                已排除 ({regexPreview.excluded?.length || 0})
+                {t('已排除 ({count})', { count: regexPreview.excluded?.length || 0 })}
               </div>
               <div className="max-h-48 space-y-1 overflow-y-auto desktop-scrollbar">
                 {(regexPreview.excluded || []).map((name: string, i: number) => (

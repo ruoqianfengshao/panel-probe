@@ -2,6 +2,7 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { useI18n } from '../../lib/i18n';
 
 export interface SelectOption {
   value: string;
@@ -106,7 +107,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       onValueChange,
       label,
       hint,
-      placeholder = '请选择...',
+      placeholder,
       options: propOptions,
       children,
       disabled = false,
@@ -122,6 +123,8 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
     ref
   ) => {
     const generatedId = React.useId();
+    const { t } = useI18n();
+    const resolvedPlaceholder = placeholder ?? t('请选择...');
     const controlId = id || generatedId;
 
     const triggerRef = React.useRef<HTMLButtonElement | null>(null);
@@ -397,7 +400,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
               selectedOption?.value === '' && 'text-default-500'
             )}
           >
-            {selectedOption ? selectedOption.label : placeholder}
+            {selectedOption ? selectedOption.label : resolvedPlaceholder}
           </span>
 
           <span className="flex shrink-0 items-center gap-1">
@@ -457,7 +460,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
                       setQuery(e.target.value);
                       setHighlighted(0);
                     }}
-                    placeholder="筛选选项..."
+                    placeholder={t('筛选选项...')}
                     className="h-5 w-full bg-transparent text-xs text-foreground placeholder:text-default-400 outline-none"
                   />
                   {query && (
@@ -478,7 +481,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
               >
                 {visibleOptions.length === 0 ? (
                   <div className="px-3 py-4 text-center text-xs text-default-400">
-                    无匹配选项
+                    {t('无匹配选项')}
                   </div>
                 ) : (
                   visibleOptions.map((opt, idx) => {

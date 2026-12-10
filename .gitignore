@@ -22,3 +22,5 @@ agent-data/
 # OS & editor files
 .DS_Store
 *.swp
+__pycache__/
+*.pyc

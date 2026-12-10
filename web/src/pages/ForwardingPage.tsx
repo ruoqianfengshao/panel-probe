@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { copyText, formatBytes } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
 import { Modal } from '../components/ui/dialog';
@@ -30,6 +31,7 @@ import {
 } from '../components/page-kit';
 
 export function ForwardingPage() {
+  const { t } = useI18n();
   const [rules, setRules] = useState<any[]>([]);
   const [nodes, setNodes] = useState<any[]>([]);
   const [inbounds, setInbounds] = useState<any[]>([]);
@@ -105,10 +107,10 @@ export function ForwardingPage() {
         }),
       });
       setShowModal(false);
-      toast.success('转发规则已保存并下发');
+      toast.success(t('转发规则已保存并下发'));
       await load();
     } catch (err: any) {
-      toast.error(err.message || '保存转发规则失败');
+      toast.error(err.message || t('保存转发规则失败'));
     }
   }
 
@@ -123,7 +125,7 @@ export function ForwardingPage() {
       if (res.ok) toast.success(res.output);
       else toast.error(res.output);
     } catch (err: any) {
-      toast.error(err.message || '诊断请求超时');
+      toast.error(err.message || t('诊断请求超时'));
     } finally {
       setDiagnosingId(null);
     }
@@ -141,7 +143,7 @@ export function ForwardingPage() {
         body: JSON.stringify({ ids: next.map((r) => r.id) }),
       });
     } catch (err: any) {
-      toast.error(err.message || '保存排序失败');
+      toast.error(err.message || t('保存排序失败'));
     }
   }
 
@@ -159,7 +161,7 @@ export function ForwardingPage() {
     }));
     const txt = JSON.stringify(payload, null, 2);
     if (await copyText(txt)) {
-      toast.success(`已复制 ${payload.length} 条规则 JSON 到剪贴板`);
+      toast.success(t('已复制 {count} 条规则 JSON 到剪贴板', { count: payload.length }));
     }
   }
 
@@ -167,7 +169,7 @@ export function ForwardingPage() {
     e.preventDefault();
     try {
       const items = JSON.parse(batchText || '[]');
-      if (!Array.isArray(items)) throw new Error('请输入 JSON 数组格式');
+      if (!Array.isArray(items)) throw new Error(t('请输入 JSON 数组格式'));
       const res = await apiFetch<{ ok: boolean; created: number }>(
         '/forwards/batch-import',
         {
@@ -176,10 +178,10 @@ export function ForwardingPage() {
         }
       );
       setShowBatch(false);
-      toast.success(`成功导入 ${res.created} 条规则`);
+      toast.success(t('成功导入 {count} 条规则', { count: res.created }));
       load();
     } catch (err: any) {
-      toast.error(err.message || '导入失败，请检查 JSON 格式');
+      toast.error(err.message || t('导入失败，请检查 JSON 格式'));
     }
   }
 
@@ -202,14 +204,14 @@ export function ForwardingPage() {
   return (
     <PageShell>
       <PageHeader
-        title="转发与链路"
-        subtitle="支持直连、TLS/WS/WSS 加密隧道转发、Proxy Protocol 透传真实 IP 与实时连通诊断"
+        title={t('转发与链路')}
+        subtitle={t('支持直连、TLS/WS/WSS 加密隧道转发、Proxy Protocol 透传真实 IP 与实时连通诊断')}
         count={rules.length}
         actions={
           <>
             <Button size="sm" variant="outline" onClick={exportRules}>
               <Download className="h-3.5 w-3.5" />
-              <span>导出 JSON</span>
+              <span>{t('导出 JSON')}</span>
             </Button>
             <Button
               size="sm"
@@ -219,7 +221,7 @@ export function ForwardingPage() {
                   JSON.stringify(
                     [
                       {
-                        name: '示例规则',
+                        name: t('示例规则'),
                         node_id: nodes[0]?.node.id || '',
                         listen_port: 21001,
                         target_host: '1.2.3.4',
@@ -235,7 +237,7 @@ export function ForwardingPage() {
               }}
             >
               <Upload className="h-3.5 w-3.5" />
-              <span>批量导入</span>
+              <span>{t('批量导入')}</span>
             </Button>
           </>
         }
@@ -244,7 +246,7 @@ export function ForwardingPage() {
       <PageToolbar
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder="搜索规则名、入口节点或目标地址..."
+        searchPlaceholder={t('搜索规则名、入口节点或目标地址...')}
         primaryAction={
           <Button
             size="sm"
@@ -270,7 +272,7 @@ export function ForwardingPage() {
             }}
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>新增转发规则</span>
+            <span>{t('新增转发规则')}</span>
           </Button>
         }
       />
@@ -280,10 +282,10 @@ export function ForwardingPage() {
           title={
             <span className="inline-flex items-center gap-1.5">
               <GitBranch className="h-3.5 w-3.5 text-default-500" />
-              <span>链路拓扑视图</span>
+              <span>{t('链路拓扑视图')}</span>
             </span>
           }
-          subtitle="入口节点 → 隧道传输模式 → 目标落地"
+          subtitle={t('入口节点 → 隧道传输模式 → 目标落地')}
           contentClassName="p-0"
         >
           <div className="divide-y divide-divider/60">
@@ -298,7 +300,7 @@ export function ForwardingPage() {
                   className="flex flex-wrap items-center gap-2 px-4 py-3 text-xs"
                 >
                   <Chip color="success" variant="flat" size="sm">
-                    入口 {nodeName(r.node_id)}:{r.listen_port}
+                    {t('入口 {node}:{port}', { node: nodeName(r.node_id), port: r.listen_port })}
                   </Chip>
                   <ArrowRight className="h-3.5 w-3.5 text-default-400" />
                   <span className="rounded-md border border-divider bg-background px-2 py-0.5 font-mono text-[11px] text-foreground">
@@ -309,8 +311,11 @@ export function ForwardingPage() {
                     <>
                       <ArrowRight className="h-3.5 w-3.5 text-default-400" />
                       <Chip color="secondary" variant="flat" size="sm">
-                        落地 {landingNode} / {targetInb.tag} (
-                        {targetInb.protocol})
+                        {t('落地 {node} / {tag} ({protocol})', {
+                          node: landingNode,
+                          tag: targetInb.tag,
+                          protocol: targetInb.protocol,
+                        })}
                       </Chip>
                     </>
                   )}
@@ -327,11 +332,11 @@ export function ForwardingPage() {
       {filtered.length === 0 ? (
         <EmptyHint
           icon={<Zap className="h-4 w-4" />}
-          title="暂无转发规则"
-          description="支持直连与 TLS/WSS 多跳加密隧道，关联落地入站后自动映射订阅"
+          title={t('暂无转发规则')}
+          description={t('支持直连与 TLS/WSS 多跳加密隧道，关联落地入站后自动映射订阅')}
         />
       ) : (
-        <ListGroup title="转发规则列表" count={filtered.length}>
+        <ListGroup title={t('转发规则列表')} count={filtered.length}>
           {filtered.map((r, idx) => {
             const diag = diagMap[r.id];
             return (
@@ -361,7 +366,7 @@ export function ForwardingPage() {
                     )}
                     {r.target_inbound_id && (
                       <Chip color="success" size="sm">
-                        订阅映射
+                        {t('订阅映射')}
                       </Chip>
                     )}
                   </>
@@ -393,7 +398,7 @@ export function ForwardingPage() {
                       variant="ghost"
                       disabled={idx === 0}
                       onClick={() => moveRule(idx, -1)}
-                      title="上移"
+                      title={t('上移')}
                     >
                       <ArrowUp className="h-3.5 w-3.5" />
                     </Button>
@@ -402,7 +407,7 @@ export function ForwardingPage() {
                       variant="ghost"
                       disabled={idx === filtered.length - 1}
                       onClick={() => moveRule(idx, 1)}
-                      title="下移"
+                      title={t('下移')}
                     >
                       <ArrowDown className="h-3.5 w-3.5" />
                     </Button>
@@ -411,10 +416,10 @@ export function ForwardingPage() {
                       variant="outline"
                       disabled={diagnosingId === r.id}
                       onClick={() => diagnose(r.id)}
-                      title="从入口节点探测到目标端口的连通性与延迟"
+                      title={t('从入口节点探测到目标端口的连通性与延迟')}
                     >
                       <Activity className="h-3.5 w-3.5" />
-                      <span>{diagnosingId === r.id ? '诊断中' : '诊断'}</span>
+                      <span>{diagnosingId === r.id ? t('诊断中') : t('诊断')}</span>
                     </Button>
                     <Button
                       size="xs"
@@ -452,7 +457,7 @@ export function ForwardingPage() {
                         await apiFetch(`/forwards/${r.id}`, {
                           method: 'DELETE',
                         });
-                        toast.success('规则已删除');
+                        toast.success(t('规则已删除'));
                         load();
                       }}
                     >
@@ -469,7 +474,7 @@ export function ForwardingPage() {
       <Modal
         open={showModal}
         onClose={() => setShowModal(false)}
-        title={form.id ? '编辑端口转发规则' : '新增端口转发规则'}
+        title={form.id ? t('编辑端口转发规则') : t('新增端口转发规则')}
         maxWidth="max-w-2xl"
         onSubmit={submit}
         bodyClassName="space-y-4"
@@ -480,45 +485,45 @@ export function ForwardingPage() {
               variant="ghost"
               onClick={() => setShowModal(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">保存并下发</Button>
+            <Button type="submit">{t('保存并下发')}</Button>
           </>
         }
       >
         <div className="grid grid-cols-2 gap-3">
           <Input
-            label="规则名称"
-            placeholder="广移入口 -> HK-01 (WSS)"
+            label={t('规则名称')}
+            placeholder={t('广移入口 -> HK-01 (WSS)')}
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
             required
           />
           <Select
-            label="隧道 / 转发模式"
+            label={t('隧道 / 转发模式')}
             value={form.tunnel_mode}
             onChange={(e) =>
               setForm({ ...form, tunnel_mode: e.target.value })
             }
           >
-            <option value="direct">直连转发 (Direct TCP/UDP)</option>
-            <option value="tls_client">入口加密封装 → TLS (tls_client)</option>
-            <option value="tls_server">落地 TLS 解密 → 明文 (tls_server)</option>
-            <option value="ws_client">入口加密封装 → WS (ws_client)</option>
-            <option value="ws_server">落地 WS 解密 → 明文 (ws_server)</option>
-            <option value="wss_client">入口加密封装 → WSS (wss_client)</option>
-            <option value="wss_server">落地 WSS 解密 → 明文 (wss_server)</option>
+            <option value="direct">{t('直连转发 (Direct TCP/UDP)')}</option>
+            <option value="tls_client">{t('入口加密封装 → TLS (tls_client)')}</option>
+            <option value="tls_server">{t('落地 TLS 解密 → 明文 (tls_server)')}</option>
+            <option value="ws_client">{t('入口加密封装 → WS (ws_client)')}</option>
+            <option value="ws_server">{t('落地 WS 解密 → 明文 (ws_server)')}</option>
+            <option value="wss_client">{t('入口加密封装 → WSS (wss_client)')}</option>
+            <option value="wss_server">{t('落地 WSS 解密 → 明文 (wss_server)')}</option>
           </Select>
         </div>
 
         <div className="grid grid-cols-3 gap-3">
           <Select
-            label="执行节点"
+            label={t('执行节点')}
             value={form.node_id}
             onChange={(e) => setForm({ ...form, node_id: e.target.value })}
             required
           >
-            <option value="">-- 选择 --</option>
+            <option value="">{t('-- 选择 --')}</option>
             {nodes.map((n) => (
               <option key={n.node.id} value={n.node.id}>
                 {n.node.name}
@@ -526,15 +531,15 @@ export function ForwardingPage() {
             ))}
           </Select>
           <Select
-            label="转发引擎"
+            label={t('转发引擎')}
             value={form.engine}
             onChange={(e) => setForm({ ...form, engine: e.target.value })}
           >
-            <option value="userspace">Userspace (免 root)</option>
-            <option value="nftables">nftables (需 CAP_NET_ADMIN)</option>
+            <option value="userspace">{t('Userspace (免 root)')}</option>
+            <option value="nftables">{t('nftables (需 CAP_NET_ADMIN)')}</option>
           </Select>
           <Select
-            label="协议"
+            label={t('协议')}
             value={form.protocol}
             onChange={(e) => setForm({ ...form, protocol: e.target.value })}
           >
@@ -546,7 +551,7 @@ export function ForwardingPage() {
 
         <div className="grid grid-cols-3 gap-3">
           <Input
-            label="监听端口"
+            label={t('监听端口')}
             type="number"
             value={form.listen_port}
             onChange={(e) =>
@@ -555,13 +560,13 @@ export function ForwardingPage() {
             required
           />
           <Input
-            label="目标地址"
+            label={t('目标地址')}
             value={form.target_host}
             onChange={(e) => setForm({ ...form, target_host: e.target.value })}
             required
           />
           <Input
-            label="目标端口"
+            label={t('目标端口')}
             type="number"
             value={form.target_port}
             onChange={(e) =>
@@ -587,11 +592,11 @@ export function ForwardingPage() {
                 onChange={(e) => setForm({ ...form, ws_path: e.target.value })}
               />
               <Select
-                label="服务端证书 (tls/wss_server)"
+                label={t('服务端证书 (tls/wss_server)')}
                 value={form.cert_id}
                 onChange={(e) => setForm({ ...form, cert_id: e.target.value })}
               >
-                <option value="">无需证书</option>
+                <option value="">{t('无需证书')}</option>
                 {certs.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.domain}
@@ -606,7 +611,7 @@ export function ForwardingPage() {
                 onCheckedChange={(v) =>
                   setForm({ ...form, insecure_skip_verify: v })
                 }
-                label="客户端跳过证书校验 (自签证书开启)"
+                label={t('客户端跳过证书校验 (自签证书开启)')}
               />
             </div>
           </div>
@@ -615,7 +620,7 @@ export function ForwardingPage() {
         <div className="flex items-center justify-between gap-4">
           <div className="flex-1">
             <Select
-              label="关联落地入站（可选，自动生成中转订阅节点）"
+              label={t('关联落地入站（可选，自动生成中转订阅节点）')}
               value={form.target_inbound_id}
               onChange={(e) => {
                 const inb = inbounds.find((i) => i.id === e.target.value);
@@ -630,7 +635,7 @@ export function ForwardingPage() {
                 });
               }}
             >
-              <option value="">不关联（纯端口转发）</option>
+              <option value="">{t('不关联（纯端口转发）')}</option>
               {inbounds.map((i) => (
                 <option key={i.id} value={i.id}>
                   {nodeName(i.node_id)} / {i.tag} ({i.listen_port})
@@ -643,7 +648,7 @@ export function ForwardingPage() {
               size="sm"
               checked={form.proxy_protocol}
               onCheckedChange={(v) => setForm({ ...form, proxy_protocol: v })}
-              label="Proxy Protocol v1 透传 IP"
+              label={t('Proxy Protocol v1 透传 IP')}
             />
           </div>
         </div>
@@ -652,7 +657,7 @@ export function ForwardingPage() {
       <Modal
         open={showBatch}
         onClose={() => setShowBatch(false)}
-        title="批量导入转发规则 JSON"
+        title={t('批量导入转发规则 JSON')}
         maxWidth="max-w-xl"
         onSubmit={submitBatchImport}
         bodyClassName="space-y-3"
@@ -663,14 +668,14 @@ export function ForwardingPage() {
               variant="ghost"
               onClick={() => setShowBatch(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">导入并下发</Button>
+            <Button type="submit">{t('导入并下发')}</Button>
           </>
         }
       >
         <Textarea
-          label="JSON 数组（可先点导出参考格式）"
+          label={t('JSON 数组（可先点导出参考格式）')}
           rows={12}
           value={batchText}
           onChange={(e) => setBatchText(e.target.value)}

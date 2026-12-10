@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { copyText, formatBytes, formatTime } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import { regionFlag, regionName } from '../lib/regions';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
@@ -38,6 +39,7 @@ import {
 } from '../components/page-kit';
 
 export function NodesPage() {
+  const { t } = useI18n();
   const [items, setItems] = useState<any[]>([]);
   const [probeNodes, setProbeNodes] = useState<any[]>([]);
   const [tagOptions, setTagOptions] = useState<any[]>([]);
@@ -118,10 +120,10 @@ export function NodesPage() {
         method: 'POST',
       });
       setProbeResult(res);
-      toast.success('可用性与自定义延迟探测完成');
+      toast.success(t('可用性与自定义延迟探测完成'));
       loadSniRules(nodeId);
     } catch (err: any) {
-      toast.error(err.message || '探测失败');
+      toast.error(err.message || t('探测失败'));
     } finally {
       setProbeBusy(false);
     }
@@ -190,13 +192,15 @@ export function NodesPage() {
       });
       setProbeSyncResult(res);
       toast.success(
-        `同步完成：共发现 ${res.total_probe_nodes ?? 0} 个探针节点，新增 ${
-          res.created_count ?? 0
-        } 个，更新 ${res.updated_count ?? 0} 个`
+        t('同步完成：共发现 {total} 个探针节点，新增 {created} 个，更新 {updated} 个', {
+          total: res.total_probe_nodes ?? 0,
+          created: res.created_count ?? 0,
+          updated: res.updated_count ?? 0,
+        })
       );
       await load();
     } catch (err: any) {
-      toast.error(err.message || '同步极简探针节点失败');
+      toast.error(err.message || t('同步极简探针节点失败'));
     } finally {
       setProbeSyncBusy(false);
     }
@@ -219,10 +223,10 @@ export function NodesPage() {
       });
       setInstallCmd(res.install_command || '');
       setShowAdd(false);
-      toast.success('节点已创建，请复制非 root 安装指令');
+      toast.success(t('节点已创建，请复制非 root 安装指令'));
       await load();
     } catch (err: any) {
-      toast.error(err.message || '创建节点失败');
+      toast.error(err.message || t('创建节点失败'));
     }
   }
 
@@ -245,32 +249,32 @@ export function NodesPage() {
         }),
       });
       setEditNode(null);
-      toast.success('节点信息已保存');
+      toast.success(t('节点信息已保存'));
       await load();
     } catch (err: any) {
-      toast.error(err.message || '更新失败');
+      toast.error(err.message || t('更新失败'));
     }
   }
 
   async function handleSync(id: string) {
     try {
       await apiFetch(`/nodes/${id}/sync`, { method: 'POST' });
-      toast.success('已触发配置同步');
+      toast.success(t('已触发配置同步'));
       await load();
     } catch (err: any) {
-      toast.error(err.message || '同步失败');
+      toast.error(err.message || t('同步失败'));
     }
   }
 
   async function handleDelete(id: string) {
-    if (!confirm('确认删除该节点及其下的入站/转发配置？')) return;
+    if (!confirm(t('确认删除该节点及其下的入站/转发配置？'))) return;
     try {
       await apiFetch(`/nodes/${id}`, { method: 'DELETE' });
       setSelected(null);
-      toast.success('节点已删除');
+      toast.success(t('节点已删除'));
       await load();
     } catch (err: any) {
-      toast.error(err.message || '删除失败');
+      toast.error(err.message || t('删除失败'));
     }
   }
 
@@ -281,11 +285,12 @@ export function NodesPage() {
         install_command?: string;
       }>(`/nodes/${id}/rotate-token`, { method: 'POST' });
       setInstallCmd(
-        res.install_command || `新的 Agent Token（仅显示一次）：${res.agent_token}`
+        res.install_command ||
+          t('新的 Agent Token（仅显示一次）：{token}', { token: res.agent_token })
       );
-      toast.success('Agent Token 已轮换');
+      toast.success(t('Agent Token 已轮换'));
     } catch (err: any) {
-      toast.error(err.message || '轮换失败');
+      toast.error(err.message || t('轮换失败'));
     }
   }
 
@@ -300,11 +305,13 @@ export function NodesPage() {
         }),
       });
       toast.success(
-        `${k.kernel_type} 已${k.enabled ? '停用' : '启用'}，等待配置下发`
+        k.enabled
+          ? t('{kernel} 已停用，等待配置下发', { kernel: k.kernel_type })
+          : t('{kernel} 已启用，等待配置下发', { kernel: k.kernel_type })
       );
       await load();
     } catch (err: any) {
-      toast.error(err.message || '切换内核失败');
+      toast.error(err.message || t('切换内核失败'));
     }
   }
 
@@ -326,12 +333,12 @@ export function NodesPage() {
         setLogText(res.output || '(empty log)');
       } else {
         setLogText(`[${op}] ${res.ok ? 'OK' : 'ERR'}: ${res.output}`);
-        toast.info(res.ok ? '指令已执行' : '指令返回异常');
+        toast.info(res.ok ? t('指令已执行') : t('指令返回异常'));
         await load();
       }
     } catch (e: any) {
-      setLogText(`操作失败: ${e.message}`);
-      toast.error(e.message || '远程操作失败');
+      setLogText(t('操作失败: {msg}', { msg: e.message }));
+      toast.error(e.message || t('远程操作失败'));
     } finally {
       setOpBusy(false);
     }
@@ -372,18 +379,18 @@ export function NodesPage() {
   return (
     <PageShell>
       <PageHeader
-        title="节点与探针"
-        subtitle="单一非 root Rust Agent 同时承载探针监控、多内核编排与端口转发"
+        title={t('节点与探针')}
+        subtitle={t('单一非 root Rust Agent 同时承载探针监控、多内核编排与端口转发')}
         count={items.length}
         actions={
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={openProbeSyncModal}>
               <Activity className="h-3.5 w-3.5" />
-              <span>同步探针节点</span>
+              <span>{t('同步探针节点')}</span>
             </Button>
             <Button variant="outline" size="sm" onClick={load}>
               <RefreshCw className="h-3.5 w-3.5" />
-              <span>刷新</span>
+              <span>{t('刷新')}</span>
             </Button>
           </div>
         }
@@ -394,7 +401,7 @@ export function NodesPage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
               <Terminal className="h-4 w-4 text-success" />
-              <span>节点安装指令 / 凭证（仅展示一次，请妥善保存）</span>
+              <span>{t('节点安装指令 / 凭证（仅展示一次，请妥善保存）')}</span>
             </div>
             <div className="flex items-center gap-1.5">
               <Button
@@ -403,7 +410,7 @@ export function NodesPage() {
                 onClick={async () => {
                   if (await copyText(installCmd)) {
                     setCopiedCmd(true);
-                    toast.success('已复制到剪贴板');
+                    toast.success(t('已复制到剪贴板'));
                     setTimeout(() => setCopiedCmd(false), 1800);
                   }
                 }}
@@ -413,14 +420,14 @@ export function NodesPage() {
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
                 )}
-                <span>{copiedCmd ? '已复制' : '复制指令'}</span>
+                <span>{copiedCmd ? t('已复制') : t('复制指令')}</span>
               </Button>
               <Button
                 size="xs"
                 variant="ghost"
                 onClick={() => setInstallCmd('')}
               >
-                关闭
+                {t('关闭')}
               </Button>
             </div>
           </div>
@@ -433,15 +440,15 @@ export function NodesPage() {
       <PageToolbar
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder="搜索节点名、域名或标签..."
+        searchPlaceholder={t('搜索节点名、域名或标签...')}
         left={
           <FilterPills
             active={statusFilter}
             onChange={setStatusFilter}
             items={[
-              { id: 'all', label: '全部', count: counts.all },
-              { id: 'online', label: '在线', count: counts.online },
-              { id: 'offline', label: '离线', count: counts.offline },
+              { id: 'all', label: t('全部'), count: counts.all },
+              { id: 'online', label: t('在线'), count: counts.online },
+              { id: 'offline', label: t('离线'), count: counts.offline },
             ]}
           />
         }
@@ -449,7 +456,7 @@ export function NodesPage() {
         primaryAction={
           <Button size="sm" onClick={() => setShowAdd(true)}>
             <Plus className="h-3.5 w-3.5" />
-            <span>添加节点</span>
+            <span>{t('添加节点')}</span>
           </Button>
         }
       />
@@ -457,23 +464,23 @@ export function NodesPage() {
       {filtered.length === 0 ? (
         <EmptyHint
           icon={<Server className="h-4 w-4" />}
-          title={items.length === 0 ? '暂无节点' : '没有匹配的节点'}
+          title={items.length === 0 ? t('暂无节点') : t('没有匹配的节点')}
           description={
             items.length === 0
-              ? '点击右上角「添加节点」生成非 root 一键安装脚本'
-              : '请尝试修改搜索关键词或筛选条件'
+              ? t('点击右上角「添加节点」生成非 root 一键安装脚本')
+              : t('请尝试修改搜索关键词或筛选条件')
           }
           action={
             items.length === 0 && (
               <Button size="sm" onClick={() => setShowAdd(true)}>
                 <Plus className="h-3.5 w-3.5" />
-                <span>添加节点</span>
+                <span>{t('添加节点')}</span>
               </Button>
             )
           }
         />
       ) : viewMode === 'list' ? (
-        <ListGroup title="节点列表" count={filtered.length}>
+        <ListGroup title={t('节点列表')} count={filtered.length}>
           {filtered.map((item) => {
             const n = item.node;
             const online = n.status === 'online';
@@ -498,7 +505,7 @@ export function NodesPage() {
                 badges={
                   <>
                     <Chip color={online ? 'success' : 'default'} size="sm">
-                      {online ? '在线' : n.status}
+                      {online ? t('在线') : n.status}
                     </Chip>
                     {ipTotal > 0 && (
                       <Chip color="secondary" size="sm">
@@ -546,7 +553,7 @@ export function NodesPage() {
                           flag_emoji: regionFlag(n.region_code) || n.flag_emoji,
                         })
                       }
-                      title="编辑"
+                      title={t('编辑')}
                     >
                       <Pencil className="h-3.5 w-3.5" />
                     </Button>
@@ -555,7 +562,7 @@ export function NodesPage() {
                       variant="ghost"
                       onClick={() => handleSync(n.id)}
                     >
-                      同步
+                      {t('同步')}
                     </Button>
                     <Button
                       size="xs"
@@ -565,7 +572,7 @@ export function NodesPage() {
                         setSelected(item);
                       }}
                     >
-                      详情
+                      {t('详情')}
                     </Button>
                   </>
                 }
@@ -639,7 +646,7 @@ export function NodesPage() {
                       )}
                       {!online && pOnline && (
                         <Chip color="primary" size="sm">
-                          探针在线
+                          {t('探针在线')}
                         </Chip>
                       )}
                       <Chip
@@ -652,7 +659,7 @@ export function NodesPage() {
                         }
                         size="sm"
                       >
-                        {online ? '在线' : n.status}
+                        {online ? t('在线') : n.status}
                       </Chip>
                     </div>
                   </div>
@@ -676,7 +683,7 @@ export function NodesPage() {
 
                     <div className="space-y-1">
                       <div className="flex items-center justify-between text-[11px] text-default-500">
-                        <span>内存</span>
+                        <span>{t('内存')}</span>
                         <span className="font-mono tabular-nums text-foreground">
                           {hasMem ? `${memPct}%` : '--'}
                         </span>
@@ -726,7 +733,7 @@ export function NodesPage() {
                       ? `${n.currency} ${(n.price_cents / 100).toFixed(2)}/${
                           n.billing_cycle
                         }`
-                      : '自用节点'}
+                      : t('自用节点')}
                   </span>
                   <div className="flex items-center gap-1">
                     <Button
@@ -738,7 +745,7 @@ export function NodesPage() {
                           flag_emoji: regionFlag(n.region_code) || n.flag_emoji,
                         })
                       }
-                      title="编辑节点"
+                      title={t('编辑节点')}
                     >
                       <Pencil className="h-3.5 w-3.5" />
                     </Button>
@@ -747,7 +754,7 @@ export function NodesPage() {
                       variant="ghost"
                       onClick={() => handleSync(n.id)}
                     >
-                      同步
+                      {t('同步')}
                     </Button>
                     <Button
                       size="xs"
@@ -757,7 +764,7 @@ export function NodesPage() {
                         setSelected(item);
                       }}
                     >
-                      详情
+                      {t('详情')}
                     </Button>
                   </div>
                 </div>
@@ -771,8 +778,8 @@ export function NodesPage() {
       <Modal
         open={showAdd}
         onClose={() => setShowAdd(false)}
-        title="添加新节点"
-        description="生成非 root systemd 安装命令并自动关联探针"
+        title={t('添加新节点')}
+        description={t('生成非 root systemd 安装命令并自动关联探针')}
         onSubmit={handleCreate}
         bodyClassName="space-y-4"
         footer={
@@ -782,22 +789,22 @@ export function NodesPage() {
               variant="ghost"
               onClick={() => setShowAdd(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">创建并生成安装脚本</Button>
+            <Button type="submit">{t('创建并生成安装脚本')}</Button>
           </>
         }
       >
         <div className="grid grid-cols-2 gap-3">
           <Input
-            label="节点名称"
+            label={t('节点名称')}
             placeholder="HK-BGP-01"
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
             required
           />
           <Input
-            label="对外连接域名 / IP"
+            label={t('对外连接域名 / IP')}
             placeholder="hk1.example.com"
             value={form.public_host}
             onChange={(e) => setForm({ ...form, public_host: e.target.value })}
@@ -813,7 +820,7 @@ export function NodesPage() {
             required
           />
           <Input
-            label="月费用 (分)"
+            label={t('月费用 (分)')}
             type="number"
             value={form.price_cents}
             onChange={(e) =>
@@ -822,16 +829,16 @@ export function NodesPage() {
           />
         </div>
         <TagMultiSelect
-          label="分组标签（用于套餐权限过滤）"
+          label={t('分组标签（用于套餐权限过滤）')}
           tags={tagOptions}
           value={form.tags}
           onChange={(tags) => setForm({ ...form, tags })}
         />
         <Input
-          label="monitor-probe Token（可选；已在设置配好密码则自动创建）"
+          label={t('monitor-probe Token（可选；已在设置配好密码则自动创建）')}
           value={form.probe_token}
           onChange={(e) => setForm({ ...form, probe_token: e.target.value })}
-          placeholder="留空则自动注册或仅运行主控探针"
+          placeholder={t('留空则自动注册或仅运行主控探针')}
         />
       </Modal>
 
@@ -839,7 +846,7 @@ export function NodesPage() {
       <Modal
         open={!!editNode}
         onClose={() => setEditNode(null)}
-        title="编辑节点信息"
+        title={t('编辑节点信息')}
         onSubmit={handleUpdate}
         bodyClassName="space-y-4"
         footer={
@@ -849,9 +856,9 @@ export function NodesPage() {
               variant="ghost"
               onClick={() => setEditNode(null)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">保存修改</Button>
+            <Button type="submit">{t('保存修改')}</Button>
           </>
         }
       >
@@ -859,7 +866,7 @@ export function NodesPage() {
           <>
             <div className="grid grid-cols-2 gap-3">
               <Input
-                label="节点名称"
+                label={t('节点名称')}
                 value={editNode.name}
                 onChange={(e) =>
                   setEditNode({ ...editNode, name: e.target.value })
@@ -867,7 +874,7 @@ export function NodesPage() {
                 required
               />
               <Input
-                label="对外域名 / IP"
+                label={t('对外域名 / IP')}
                 value={editNode.public_host}
                 onChange={(e) =>
                   setEditNode({ ...editNode, public_host: e.target.value })
@@ -884,7 +891,7 @@ export function NodesPage() {
                 required
               />
               <Input
-                label="月费用 (分)"
+                label={t('月费用 (分)')}
                 type="number"
                 value={editNode.price_cents}
                 onChange={(e) =>
@@ -896,7 +903,7 @@ export function NodesPage() {
               />
             </div>
             <TagMultiSelect
-              label="分组标签"
+              label={t('分组标签')}
               tags={tagOptions}
               value={Array.isArray(editNode.tags) ? editNode.tags : []}
               onChange={(tags) => setEditNode({ ...editNode, tags })}
@@ -909,8 +916,8 @@ export function NodesPage() {
       <Modal
         open={showProbeSync}
         onClose={() => setShowProbeSync(false)}
-        title="从极简探针同步节点"
-        description="自动拉取内置或外部 Monitor-Probe（极简探针）的节点名称、地区、IP、计费周期与到期时间"
+        title={t('从极简探针同步节点')}
+        description={t('自动拉取内置或外部 Monitor-Probe（极简探针）的节点名称、地区、IP、计费周期与到期时间')}
         onSubmit={handleProbeSync}
         bodyClassName="space-y-4"
         footer={
@@ -920,27 +927,27 @@ export function NodesPage() {
               variant="ghost"
               onClick={() => setShowProbeSync(false)}
             >
-              关闭
+              {t('关闭')}
             </Button>
             <Button type="submit" disabled={probeSyncBusy}>
               <RefreshCw className={cn('h-3.5 w-3.5', probeSyncBusy && 'animate-spin')} />
-              <span>{probeSyncBusy ? '同步中...' : '保存并立即同步'}</span>
+              <span>{probeSyncBusy ? t('同步中...') : t('保存并立即同步')}</span>
             </Button>
           </>
         }
       >
         <Input
-          label="极简探针面板地址（留空则直接读取内置探针引擎）"
-          placeholder="留空使用内置探针，或填 https://probe.example.com"
+          label={t('极简探针面板地址（留空则直接读取内置探针引擎）')}
+          placeholder={t('留空使用内置探针，或填 https://probe.example.com')}
           value={probeSyncForm.probe_url}
           onChange={(e) =>
             setProbeSyncForm({ ...probeSyncForm, probe_url: e.target.value })
           }
         />
         <Input
-          label="探针管理员密码（内置探针无需密码；仅同步外部探针时需要）"
+          label={t('探针管理员密码（内置探针无需密码；仅同步外部探针时需要）')}
           type="password"
-          placeholder="内置探针留空即可"
+          placeholder={t('内置探针留空即可')}
           value={probeSyncForm.password}
           onChange={(e) =>
             setProbeSyncForm({ ...probeSyncForm, password: e.target.value })
@@ -954,20 +961,22 @@ export function NodesPage() {
               setProbeSyncForm({ ...probeSyncForm, auto_sync: e.target.checked })
             }
           />
-          <span>开启后台自动同步（每 5 分钟自动拉取极简探针的新增与变更节点）</span>
+          <span>{t('开启后台自动同步（每 5 分钟自动拉取极简探针的新增与变更节点）')}</span>
         </label>
 
         {probeSyncResult && (
           <div className="space-y-2 rounded-lg border border-divider/70 bg-default-50/40 p-3 text-xs">
             <div className="font-medium text-foreground">
-              同步完成：探针共 {probeSyncResult.total_probe_nodes ?? 0} 个节点 · 新增{' '}
-              {probeSyncResult.created_count ?? 0} · 更新{' '}
-              {probeSyncResult.updated_count ?? 0}
+              {t('同步完成：探针共 {total} 个节点 · 新增 {created} · 更新 {updated}', {
+                total: probeSyncResult.total_probe_nodes ?? 0,
+                created: probeSyncResult.created_count ?? 0,
+                updated: probeSyncResult.updated_count ?? 0,
+              })}
             </div>
             {(probeSyncResult.created_nodes || []).length > 0 && (
               <div className="space-y-2 pt-1">
                 <div className="text-[11px] text-default-500">
-                  新同步节点如需托管代理内核，可直接在目标机器执行以下安装命令：
+                  {t('新同步节点如需托管代理内核，可直接在目标机器执行以下安装命令：')}
                 </div>
                 {(probeSyncResult.created_nodes || []).map((cn: any) => (
                   <div
@@ -984,17 +993,17 @@ export function NodesPage() {
                         variant="outline"
                         onClick={async () => {
                           if (await copyText(cn.install_command)) {
-                            toast.success(`已复制 ${cn.name} 安装指令`);
+                            toast.success(t('已复制 {name} 安装指令', { name: cn.name }));
                           }
                         }}
                       >
                         <Copy className="h-3 w-3" />
-                        <span>复制指令</span>
+                        <span>{t('复制指令')}</span>
                       </Button>
                     </div>
                     {cn.needs_host && (
                       <div className="text-[11px] text-warning-600 dark:text-warning-400">
-                        提示：匿名探针未返回 IP，请在节点列表里编辑填入真实域名或 IP。
+                        {t('提示：匿名探针未返回 IP，请在节点列表里编辑填入真实域名或 IP。')}
                       </div>
                     )}
                   </div>
@@ -1021,20 +1030,20 @@ export function NodesPage() {
                   onClick={() => handleRotateToken(selected.node.id)}
                 >
                   <KeyRound className="h-3.5 w-3.5" />
-                  <span>轮换 Token</span>
+                  <span>{t('轮换 Token')}</span>
                 </Button>
                 <Button
                   size="sm"
                   variant="outline"
                   disabled={opBusy}
                   onClick={() => {
-                    if (confirm('确认通知该节点在线升级并重启 Agent 进程？')) {
+                    if (confirm(t('确认通知该节点在线升级并重启 Agent 进程？'))) {
                       runNodeOp(selected.node.id, 'upgrade_agent', {});
                     }
                   }}
                 >
                   <ArrowUpCircle className="h-3.5 w-3.5" />
-                  <span>在线升级 Agent</span>
+                  <span>{t('在线升级 Agent')}</span>
                 </Button>
               </div>
               <Button
@@ -1043,7 +1052,7 @@ export function NodesPage() {
                 onClick={() => handleDelete(selected.node.id)}
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                <span>删除节点</span>
+                <span>{t('删除节点')}</span>
               </Button>
             </>
           )
@@ -1053,26 +1062,26 @@ export function NodesPage() {
           <div className="space-y-5">
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="rounded-lg border border-divider/70 bg-default-50/40 p-3">
-                <div className="text-default-500">Agent 版本 / 架构</div>
+                <div className="text-default-500">{t('Agent 版本 / 架构')}</div>
                 <div className="mt-1 font-mono font-medium text-foreground">
-                  {selected.node.agent_version || '未连接'} ·{' '}
+                  {selected.node.agent_version || t('未连接')} ·{' '}
                   {selected.live?.arch || 'linux'}
                 </div>
               </div>
               <div className="rounded-lg border border-divider/70 bg-default-50/40 p-3">
-                <div className="text-default-500">最近心跳</div>
+                <div className="text-default-500">{t('最近心跳')}</div>
                 <div className="mt-1 font-medium text-foreground">
                   {formatTime(selected.node.last_seen_at)}
                 </div>
               </div>
               <div className="rounded-lg border border-divider/70 bg-default-50/40 p-3">
-                <div className="text-default-500">已应用配置版本</div>
+                <div className="text-default-500">{t('已应用配置版本')}</div>
                 <div className="mt-1 truncate font-mono text-foreground">
                   {selected.node.applied_revision || '--'}
                 </div>
               </div>
               <div className="rounded-lg border border-divider/70 bg-default-50/40 p-3">
-                <div className="text-default-500">内存 / 总量</div>
+                <div className="text-default-500">{t('内存 / 总量')}</div>
                 <div className="mt-1 font-mono font-medium text-foreground">
                   {selected.live?.system_metrics
                     ? `${formatBytes(
@@ -1089,7 +1098,7 @@ export function NodesPage() {
               Object.keys(selected.live.active_ip_lists).length > 0 && (
                 <div className="space-y-2">
                   <h4 className="text-xs font-semibold text-foreground">
-                    实时活跃客户端 IP
+                    {t('实时活跃客户端 IP')}
                   </h4>
                   <div className="divide-y divide-divider/60 rounded-lg border border-divider/70 bg-default-50/30 text-xs">
                     {Object.entries(selected.live.active_ip_lists).map(
@@ -1113,7 +1122,7 @@ export function NodesPage() {
 
             <div className="space-y-2">
               <h4 className="text-xs font-semibold text-foreground">
-                托管代理内核
+                {t('托管代理内核')}
               </h4>
               <div className="divide-y divide-divider/60 rounded-lg border border-divider/70">
                 {selected.kernels.map((k: any) => (
@@ -1147,7 +1156,7 @@ export function NodesPage() {
                             kernel: k.kernel_type,
                           })
                         }
-                        title="重启该内核"
+                        title={t('重启该内核')}
                       >
                         <RotateCw className="h-3.5 w-3.5" />
                       </Button>
@@ -1156,7 +1165,7 @@ export function NodesPage() {
                         variant="outline"
                         onClick={() => toggleKernel(selected.node.id, k)}
                       >
-                        {k.enabled ? '停用' : '启用'}
+                        {k.enabled ? t('停用') : t('启用')}
                       </Button>
                     </div>
                   </div>
@@ -1167,7 +1176,7 @@ export function NodesPage() {
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-semibold text-foreground">
-                  远程日志与运维
+                  {t('远程日志与运维')}
                 </h4>
                 <div className="flex items-center gap-2">
                   <Select
@@ -1192,7 +1201,7 @@ export function NodesPage() {
                     }
                   >
                     <FileText className="h-3.5 w-3.5" />
-                    <span>拉取日志</span>
+                    <span>{t('拉取日志')}</span>
                   </Button>
                 </div>
               </div>
@@ -1208,10 +1217,10 @@ export function NodesPage() {
               <div className="flex items-center justify-between">
                 <div>
                   <h4 className="text-xs font-semibold text-foreground">
-                    443 端口 TCP SNI 复用分流
+                    {t('443 端口 TCP SNI 复用分流')}
                   </h4>
                   <p className="text-[11px] text-default-500">
-                    共享公网 443 端口，按 TLS ClientHello SNI 无缝路由至本地不同内核端口
+                    {t('共享公网 443 端口，按 TLS ClientHello SNI 无缝路由至本地不同内核端口')}
                   </p>
                 </div>
               </div>
@@ -1233,7 +1242,7 @@ export function NodesPage() {
                         </span>
                         {r.is_default && (
                           <Chip color="secondary" size="sm" className="ml-2">
-                            默认回落
+                            {t('默认回落')}
                           </Chip>
                         )}
                       </div>
@@ -1242,7 +1251,7 @@ export function NodesPage() {
                           size="xs"
                           variant="ghost"
                           onClick={() => editSniRule(r)}
-                          title="编辑 SNI 规则"
+                          title={t('编辑 SNI 规则')}
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
@@ -1254,7 +1263,7 @@ export function NodesPage() {
                             await apiFetch(`/sni-mux/${r.id}`, {
                               method: 'DELETE',
                             });
-                            toast.success('SNI 分流规则已删除');
+                            toast.success(t('SNI 分流规则已删除'));
                             if (sniForm.id === r.id) resetSniForm();
                             loadSniRules(selected.node.id);
                           }}
@@ -1269,7 +1278,7 @@ export function NodesPage() {
 
               <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end rounded-lg border border-divider/60 bg-default-50/40 p-2.5">
                 <Input
-                  label="复用端口"
+                  label={t('复用端口')}
                   type="number"
                   value={sniForm.listen_port}
                   onChange={(e) =>
@@ -1281,7 +1290,7 @@ export function NodesPage() {
                   className="h-8 text-xs"
                 />
                 <Input
-                  label="SNI 匹配 (支持 *.)"
+                  label={t('SNI 匹配 (支持 *.)')}
                   value={sniForm.sni_pattern}
                   onChange={(e) =>
                     setSniForm({ ...sniForm, sni_pattern: e.target.value })
@@ -1289,7 +1298,7 @@ export function NodesPage() {
                   className="h-8 text-xs"
                 />
                 <Input
-                  label="目标主机"
+                  label={t('目标主机')}
                   value={sniForm.target_host}
                   onChange={(e) =>
                     setSniForm({ ...sniForm, target_host: e.target.value })
@@ -1297,7 +1306,7 @@ export function NodesPage() {
                   className="h-8 text-xs"
                 />
                 <Input
-                  label="目标本地端口"
+                  label={t('目标本地端口')}
                   type="number"
                   value={sniForm.target_port}
                   onChange={(e) =>
@@ -1316,7 +1325,7 @@ export function NodesPage() {
                       setSniForm({ ...sniForm, is_default: e.target.checked })
                     }
                   />
-                  <span>默认回落</span>
+                  <span>{t('默认回落')}</span>
                 </label>
                 <div className="flex items-center gap-1">
                   <Button
@@ -1334,13 +1343,13 @@ export function NodesPage() {
                         });
                         toast.success(
                           sniForm.id
-                            ? 'SNI 复用规则已更新并同步'
-                            : 'SNI 复用规则已保存并同步'
+                            ? t('SNI 复用规则已更新并同步')
+                            : t('SNI 复用规则已保存并同步')
                         );
                         resetSniForm();
                         loadSniRules(selected.node.id);
                       } catch (err: any) {
-                        toast.error(err.message || '保存失败');
+                        toast.error(err.message || t('保存失败'));
                       }
                     }}
                   >
@@ -1349,7 +1358,7 @@ export function NodesPage() {
                     ) : (
                       <Plus className="h-3.5 w-3.5" />
                     )}
-                    <span>{sniForm.id ? '保存' : '添加'}</span>
+                    <span>{sniForm.id ? t('保存') : t('添加')}</span>
                   </Button>
                   {sniForm.id && (
                     <Button
@@ -1358,7 +1367,7 @@ export function NodesPage() {
                       variant="ghost"
                       onClick={resetSniForm}
                     >
-                      取消
+                      {t('取消')}
                     </Button>
                   )}
                 </div>
@@ -1370,7 +1379,7 @@ export function NodesPage() {
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                   <Activity className="h-3.5 w-3.5 text-default-400" />
-                  <span>入站/转发可用性探测 & 延迟历史</span>
+                  <span>{t('入站/转发可用性探测 & 延迟历史')}</span>
                 </div>
                 <Button
                   size="xs"
@@ -1379,7 +1388,7 @@ export function NodesPage() {
                   onClick={() => probeServicesNow(selected.node.id)}
                 >
                   <RefreshCw className={cn('h-3 w-3', probeBusy && 'animate-spin')} />
-                  <span>{probeBusy ? '探测中...' : '立即探活'}</span>
+                  <span>{probeBusy ? t('探测中...') : t('立即探活')}</span>
                 </Button>
               </div>
 
@@ -1388,17 +1397,17 @@ export function NodesPage() {
                   <div className="flex flex-wrap gap-1.5">
                     {(probeResult.inbounds || []).map((i: any) => (
                       <Chip key={i.id} color={i.ok ? 'success' : 'danger'} size="sm">
-                        入站 {i.tag}: {i.ok ? `${i.rtt_ms}ms` : '不通'}
+                        {t('入站 {tag}: {result}', { tag: i.tag, result: i.ok ? `${i.rtt_ms}ms` : t('不通') })}
                       </Chip>
                     ))}
                     {(probeResult.forwards || []).map((f: any) => (
                       <Chip key={f.id} color={f.ok ? 'success' : 'danger'} size="sm">
-                        转发 {f.name}: {f.ok ? `${f.rtt_ms}ms` : '不通'}
+                        {t('转发 {name}: {result}', { name: f.name, result: f.ok ? `${f.rtt_ms}ms` : t('不通') })}
                       </Chip>
                     ))}
                     {(probeResult.custom_targets || []).map((c: any) => (
                       <Chip key={c.id || c.target} color={c.ok ? 'primary' : 'danger'} size="sm">
-                        {c.name || c.target}: {c.ok ? `${c.rtt_ms}ms` : '超时'}
+                        {c.name || c.target}: {c.ok ? `${c.rtt_ms}ms` : t('超时')}
                       </Chip>
                     ))}
                   </div>
@@ -1426,10 +1435,10 @@ export function NodesPage() {
               <div className="space-y-1.5 pt-1">
                 <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                   <Wifi className="h-3.5 w-3.5 text-default-400" />
-                  <span>实时在线客户端 IP ({nodeActiveIps.reduce((a, b) => a + (b.count || 0), 0)})</span>
+                  <span>{t('实时在线客户端 IP ({count})', { count: nodeActiveIps.reduce((a, b) => a + (b.count || 0), 0) })}</span>
                 </div>
                 {nodeActiveIps.length === 0 ? (
-                  <div className="text-[11px] text-default-400">当前暂无活跃连接 IP 上报</div>
+                  <div className="text-[11px] text-default-400">{t('当前暂无活跃连接 IP 上报')}</div>
                 ) : (
                   <div className="space-y-1 rounded-lg border border-divider/60 bg-default-50/40 p-2.5 text-[11px]">
                     {nodeActiveIps.map((item: any) => (

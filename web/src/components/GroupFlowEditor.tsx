@@ -17,6 +17,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { useI18n } from '../lib/i18n';
 import { Button } from './ui/button';
 import { Chip } from './ui/badge';
 import { Input, Select, Switch } from './ui/input';
@@ -228,6 +229,7 @@ export function GroupFlowEditor({
   selectedIdx?: number;
   onSelectedIdxChange?: (idx: number) => void;
 }) {
+  const { t } = useI18n();
   const [internalSelectedIdx, setInternalSelectedIdx] = useState<number>(0);
   const selectedIdx = controlledSelectedIdx ?? internalSelectedIdx;
   const setSelectedIdx = useCallback(
@@ -542,7 +544,7 @@ export function GroupFlowEditor({
   };
 
   const addGroup = (preset?: Partial<VisualGroup>) => {
-    const baseName = preset?.name || '🌐 新策略组';
+    const baseName = preset?.name || t('🌐 新策略组');
     let unique = baseName;
     let suffix = 2;
     const existing = new Set(groups.map((g) => g.name));
@@ -612,14 +614,14 @@ export function GroupFlowEditor({
   // Build dialer_proxy options (sibling groups + cluster nodes)
   const dialerOptions = useMemo(() => {
     const opts: { value: string; label: string; group?: string }[] = [
-      { value: '', label: '不使用跳板（直接出站）' },
+      { value: '', label: t('不使用跳板（直接出站）') },
     ];
     groups.forEach((g, idx) => {
       if (idx !== selectedIdx && g.name.trim()) {
         opts.push({
           value: g.name,
           label: `${g.name} (${g.type})`,
-          group: '策略组作为前置跳板',
+          group: t('策略组作为前置跳板'),
         });
       }
     });
@@ -630,12 +632,12 @@ export function GroupFlowEditor({
         opts.push({
           value: c.name,
           label: `${c.name}`,
-          group: '指定单节点作为前置跳板',
+          group: t('指定单节点作为前置跳板'),
         });
       }
     });
     return opts;
-  }, [groups, selectedIdx, candidates]);
+  }, [groups, selectedIdx, candidates, t]);
 
   return (
     <div className="overflow-hidden rounded-xl border border-divider bg-content1">
@@ -644,28 +646,28 @@ export function GroupFlowEditor({
         <div className="flex flex-wrap items-center gap-1.5">
           <Button size="xs" variant="default" onClick={() => addGroup()}>
             <Plus className="h-3.5 w-3.5" />
-            <span>添加策略组</span>
+            <span>{t('添加策略组')}</span>
           </Button>
           <Button
             size="xs"
             variant="outline"
             onClick={() =>
               addGroup({
-                name: '✈️ 专线中转组',
+                name: t('✈️ 专线中转组'),
                 type: 'url-test',
                 include_all: true,
               })
             }
           >
             <Waypoints className="h-3.5 w-3.5" />
-            <span>+ 专线中转模板组</span>
+            <span>{t('+ 专线中转模板组')}</span>
           </Button>
           <Button
             size="xs"
             variant="outline"
             onClick={() =>
               addGroup({
-                name: '🏠 落地组',
+                name: t('🏠 落地组'),
                 type: 'select',
                 include_all: true,
                 dialer_proxy:
@@ -674,7 +676,7 @@ export function GroupFlowEditor({
             }
           >
             <Link2 className="h-3.5 w-3.5" />
-            <span>+ 链式落地组</span>
+            <span>{t('+ 链式落地组')}</span>
           </Button>
         </div>
 
@@ -682,11 +684,11 @@ export function GroupFlowEditor({
           <div className="hidden sm:flex items-center gap-3 text-[11px] text-default-500 mr-2">
             <span className="inline-flex items-center gap-1.5">
               <span className="inline-block h-0.5 w-4 bg-default-500" />
-              包含成员
+              {t('包含成员')}
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-warning" />
-              链式跳板 (dialer-proxy)
+              {t('链式跳板 (dialer-proxy)')}
             </span>
           </div>
 
@@ -694,7 +696,7 @@ export function GroupFlowEditor({
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.1).toFixed(2)))}
-              title="缩小"
+              title={t('缩小')}
               className="inline-flex h-full items-center px-1.5 text-default-500 hover:text-foreground cursor-pointer"
             >
               <ZoomOut className="h-3.5 w-3.5" />
@@ -705,7 +707,7 @@ export function GroupFlowEditor({
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(1.4, +(z + 0.1).toFixed(2)))}
-              title="放大"
+              title={t('放大')}
               className="inline-flex h-full items-center px-1.5 text-default-500 hover:text-foreground cursor-pointer"
             >
               <ZoomIn className="h-3.5 w-3.5" />
@@ -714,7 +716,7 @@ export function GroupFlowEditor({
 
           <Button size="xs" variant="outline" onClick={handleAutoLayout}>
             <Maximize2 className="h-3.5 w-3.5" />
-            <span>自动排布</span>
+            <span>{t('自动排布')}</span>
           </Button>
         </div>
       </div>
@@ -724,18 +726,17 @@ export function GroupFlowEditor({
         <div className="flex items-center gap-2 border-b border-danger/30 bg-danger/10 px-4 py-2 text-xs text-danger-600 dark:text-danger-400">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
           <span>
-            检测到链式跳板闭环引用（{Array.from(cyclicNames).join(' ↔ ')}
-            ），客户端启动时会拒绝循环 dialer-proxy，请断开其中一条连线。
+            {t('检测到链式跳板闭环引用（{names}），客户端启动时会拒绝循环 dialer-proxy，请断开其中一条连线。', { names: Array.from(cyclicNames).join(' ↔ ') })}
           </span>
         </div>
       ) : (
         <div className="flex items-center justify-between border-b border-divider/60 bg-background/60 px-4 py-1.5 text-[11px] text-default-500">
           <span className="inline-flex items-center gap-1.5">
             <CheckCircle2 className="h-3.5 w-3.5 text-success" />
-            提示：拖动卡片自由排布；从右侧「包含」或「跳板」圆点拖线到目标组即可建立连接；悬浮连线可一键断开。
+            {t('提示：拖动卡片自由排布；从右侧「包含」或「跳板」圆点拖线到目标组即可建立连接；悬浮连线可一键断开。')}
           </span>
           <span className="font-mono">
-            {groups.length} 个策略组 · {edges.length} 条链路
+            {t('{groupsCount} 个策略组 · {edgesCount} 条链路', { groupsCount: groups.length, edgesCount: edges.length })}
           </span>
         </div>
       )}
@@ -1020,7 +1021,7 @@ export function GroupFlowEditor({
                               {b}
                             </div>
                             <div className="text-[10px] text-default-400">
-                              {b === 'DIRECT' ? '直连出口' : '阻断流量'}
+                              {b === 'DIRECT' ? t('直连出口') : t('阻断流量')}
                             </div>
                           </div>
                         </div>
@@ -1080,7 +1081,7 @@ export function GroupFlowEditor({
                           {/* Card Header */}
                           <div className="flex items-center justify-between gap-2">
                             <span className="truncate text-xs font-semibold text-foreground">
-                              {g.name || '(未命名分组)'}
+                              {g.name || t('(未命名分组)')}
                             </span>
                             <Chip
                               color={g.type === 'select' ? 'secondary' : 'default'}
@@ -1097,25 +1098,25 @@ export function GroupFlowEditor({
                                 {g.filter_regex
                                   ? `/${g.filter_regex}/`
                                   : g.include_all
-                                  ? '匹配全部节点'
-                                  : '仅额外引用'}
+                                  ? t('匹配全部节点')
+                                  : t('仅额外引用')}
                               </span>
                               {candidates.length > 0 && (
                                 <span className="shrink-0 rounded bg-default-100 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground">
-                                  {matchCount} 节点
+                                  {t('{count} 节点', { count: matchCount })}
                                 </span>
                               )}
                             </div>
 
                             {hasDialer && (
                               <div className="truncate rounded-md border border-warning/30 bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-warning-700 dark:text-warning-400">
-                                ⛓ 经由：{g.dialer_proxy}
+                                {t('⛓ 经由：{proxy}', { proxy: g.dialer_proxy || '' })}
                               </div>
                             )}
 
                             {(g.extra_proxies || []).length > 0 && (
                               <div className="truncate text-[10px] text-default-400">
-                                包含：{g.extra_proxies.join(', ')}
+                                {t('包含：{proxies}', { proxies: g.extra_proxies.join(', ') })}
                               </div>
                             )}
                           </div>
@@ -1130,10 +1131,10 @@ export function GroupFlowEditor({
                               onMouseDown={(e) =>
                                 startWireDrag(e, idx, 'extra')
                               }
-                              title="从此处拖线到目标组：加入包含成员 (extra_proxies)"
+                              title={t('从此处拖线到目标组：加入包含成员 (extra_proxies)')}
                               className="group relative flex h-5 items-center gap-1.5 rounded-full border border-divider/80 bg-content1 pl-2 pr-1.5 text-[10px] font-medium text-default-600 shadow-2xs transition-colors hover:border-foreground hover:text-foreground cursor-crosshair"
                             >
-                              <span>包含</span>
+                              <span>{t('包含')}</span>
                               <span className="h-2.5 w-2.5 rounded-full border-2 border-content1 bg-default-400 transition-colors group-hover:bg-foreground" />
                             </button>
                           </div>
@@ -1145,10 +1146,10 @@ export function GroupFlowEditor({
                               onMouseDown={(e) =>
                                 startWireDrag(e, idx, 'dialer')
                               }
-                              title="从此处拖线到中转组：设为链式跳板 (dialer-proxy)"
+                              title={t('从此处拖线到中转组：设为链式跳板 (dialer-proxy)')}
                               className="group relative flex h-5 items-center gap-1.5 rounded-full border border-warning/40 bg-content1 pl-2 pr-1.5 text-[10px] font-medium text-warning-700 shadow-2xs transition-colors hover:border-warning hover:bg-warning/10 dark:text-warning-400 cursor-crosshair"
                             >
-                              <span>跳板</span>
+                              <span>{t('跳板')}</span>
                               <span className="h-2.5 w-2.5 rounded-full border-2 border-content1 bg-warning" />
                             </button>
                           </div>
@@ -1187,11 +1188,11 @@ export function GroupFlowEditor({
                                 e.stopPropagation();
                                 disconnectEdge(edge);
                               }}
-                              title="断开此连线"
+                              title={t('断开此连线')}
                               className="inline-flex h-5 items-center gap-1 rounded-full border border-danger/40 bg-content1/95 px-2 text-[10px] font-medium text-danger shadow-sm backdrop-blur-xs hover:bg-danger hover:text-white cursor-pointer"
                             >
                               <X className="h-2.5 w-2.5" />
-                              <span>断开</span>
+                              <span>{t('断开')}</span>
                             </button>
                           ) : (
                             <span
@@ -1202,7 +1203,7 @@ export function GroupFlowEditor({
                                   : 'border-warning/40 bg-content1/95 text-warning-600 dark:text-warning-400'
                               )}
                             >
-                              via 跳板
+                              {t('via 跳板')}
                             </span>
                           )}
                         </div>
@@ -1220,7 +1221,7 @@ export function GroupFlowEditor({
           <div className="shrink-0 flex items-center justify-between border-b border-divider/70 px-4 py-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
               <GitBranch className="h-3.5 w-3.5 text-default-500" />
-              <span>{selected ? '策略组属性' : '未选中策略组'}</span>
+              <span>{selected ? t('策略组属性') : t('未选中策略组')}</span>
             </div>
             {selected && (
               <div className="flex items-center gap-0.5">
@@ -1229,7 +1230,7 @@ export function GroupFlowEditor({
                   variant="ghost"
                   disabled={selectedIdx <= 0}
                   onClick={() => moveGroup(selectedIdx, -1)}
-                  title="上移顺序"
+                  title={t('上移顺序')}
                 >
                   <ArrowUp className="h-3.5 w-3.5" />
                 </Button>
@@ -1238,7 +1239,7 @@ export function GroupFlowEditor({
                   variant="ghost"
                   disabled={selectedIdx >= groups.length - 1}
                   onClick={() => moveGroup(selectedIdx, 1)}
-                  title="下移顺序"
+                  title={t('下移顺序')}
                 >
                   <ArrowDown className="h-3.5 w-3.5" />
                 </Button>
@@ -1248,10 +1249,10 @@ export function GroupFlowEditor({
                   onClick={() =>
                     addGroup({
                       ...selected,
-                      name: `${selected.name} 副本`,
+                      name: t('{name} 副本', { name: selected.name }),
                     })
                   }
-                  title="复制该分组"
+                  title={t('复制该分组')}
                 >
                   <Copy className="h-3.5 w-3.5" />
                 </Button>
@@ -1260,7 +1261,7 @@ export function GroupFlowEditor({
                   variant="ghost"
                   className="text-default-400 hover:bg-danger/10 hover:text-danger"
                   onClick={() => deleteGroup(selectedIdx)}
-                  title="删除分组"
+                  title={t('删除分组')}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
@@ -1271,7 +1272,7 @@ export function GroupFlowEditor({
           {selected ? (
             <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-4 desktop-scrollbar">
               <Input
-                label="策略组名称（修改自动同步引用）"
+                label={t('策略组名称（修改自动同步引用）')}
                 value={selected.name}
                 onChange={(e) =>
                   updateGroup(selectedIdx, { name: e.target.value })
@@ -1279,21 +1280,21 @@ export function GroupFlowEditor({
               />
 
               <Select
-                label="策略类型"
+                label={t('策略类型')}
                 value={selected.type}
                 onValueChange={(val) => updateGroup(selectedIdx, { type: val })}
                 options={[
-                  { value: 'select', label: 'select（手动选择）' },
-                  { value: 'url-test', label: 'url-test（自动测速最低延迟）' },
-                  { value: 'fallback', label: 'fallback（故障自动切换）' },
-                  { value: 'load-balance', label: 'load-balance（负载均衡）' },
+                  { value: 'select', label: t('select（手动选择）') },
+                  { value: 'url-test', label: t('url-test（自动测速最低延迟）') },
+                  { value: 'fallback', label: t('fallback（故障自动切换）') },
+                  { value: 'load-balance', label: t('load-balance（负载均衡）') },
                 ]}
               />
 
               {/* Dialer-proxy Chain Selector */}
               <div className="space-y-1.5 rounded-lg border border-warning/30 bg-warning/[0.04] p-3">
                 <Select
-                  label="前置链式跳板 (dialer-proxy / detour)"
+                  label={t('前置链式跳板 (dialer-proxy / detour)')}
                   value={selected.dialer_proxy || ''}
                   searchable
                   clearable
@@ -1303,7 +1304,7 @@ export function GroupFlowEditor({
                   options={dialerOptions}
                 />
                 <p className="text-[11px] text-default-500">
-                  选中后，本组命中的节点会通过指定前置组或单节点转发出去。
+                  {t('选中后，本组命中的节点会通过指定前置组或单节点转发出去。')}
                 </p>
               </div>
 
@@ -1311,7 +1312,7 @@ export function GroupFlowEditor({
               <div className="space-y-2.5 rounded-lg border border-divider/70 bg-default-50/30 p-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-default-700">
-                    节点匹配范围
+                    {t('节点匹配范围')}
                   </span>
                   <Switch
                     size="sm"
@@ -1319,13 +1320,13 @@ export function GroupFlowEditor({
                     onCheckedChange={(checked) =>
                       updateGroup(selectedIdx, { include_all: checked })
                     }
-                    label="包含全部节点"
+                    label={t('包含全部节点')}
                   />
                 </div>
 
                 <Input
-                  label="正则过滤 (filter_regex)"
-                  placeholder="例如：HK|香港|SG"
+                  label={t('正则过滤 (filter_regex)')}
+                  placeholder={t('例如：HK|香港|SG')}
                   value={selected.filter_regex || ''}
                   onChange={(e) =>
                     updateGroup(selectedIdx, { filter_regex: e.target.value })
@@ -1335,7 +1336,7 @@ export function GroupFlowEditor({
                 {candidates.length > 0 && (
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px] text-default-500">
-                      <span>实时命中节点预览</span>
+                      <span>{t('实时命中节点预览')}</span>
                       <span className="font-mono font-medium text-foreground">
                         {selectedMatches.length} / {candidates.length}
                       </span>
@@ -1348,12 +1349,12 @@ export function GroupFlowEditor({
                       ))}
                       {selectedMatches.length > 18 && (
                         <span className="text-[10px] text-default-400">
-                          +{selectedMatches.length - 18} 个...
+                          {t('+{count} 个...', { count: selectedMatches.length - 18 })}
                         </span>
                       )}
                       {selectedMatches.length === 0 && (
                         <span className="text-[11px] text-default-400">
-                          当前条件未命中任何集群节点
+                          {t('当前条件未命中任何集群节点')}
                         </span>
                       )}
                     </div>
@@ -1364,7 +1365,7 @@ export function GroupFlowEditor({
               {/* Extra Proxies Quick Chips */}
               <div className="space-y-2">
                 <span className="block text-xs font-medium text-default-600">
-                  包含的子组或内置策略 (extra_proxies)
+                  {t('包含的子组或内置策略 (extra_proxies)')}
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {[
@@ -1402,7 +1403,7 @@ export function GroupFlowEditor({
                 </div>
                 <div className="flex gap-1.5">
                   <Input
-                    placeholder="添加自定义名或节点名..."
+                    placeholder={t('添加自定义名或节点名...')}
                     value={newExtraInput}
                     onChange={(e) => setNewExtraInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -1436,7 +1437,7 @@ export function GroupFlowEditor({
                       setNewExtraInput('');
                     }}
                   >
-                    添加
+                    {t('添加')}
                   </Button>
                 </div>
               </div>
@@ -1445,7 +1446,7 @@ export function GroupFlowEditor({
               {selected.type !== 'select' && (
                 <div className="grid grid-cols-2 gap-2.5">
                   <Input
-                    label="测速 URL"
+                    label={t('测速 URL')}
                     placeholder="https://www.gstatic.com/generate_204"
                     value={selected.url || ''}
                     onChange={(e) =>
@@ -1453,7 +1454,7 @@ export function GroupFlowEditor({
                     }
                   />
                   <Input
-                    label="测速间隔 (秒)"
+                    label={t('测速间隔 (秒)')}
                     type="number"
                     placeholder="300"
                     value={selected.interval ?? ''}
@@ -1471,7 +1472,7 @@ export function GroupFlowEditor({
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-default-400">
               <Sparkles className="mb-2 h-5 w-5 opacity-60" />
-              <p>点击左侧画布中的策略组卡片，即可编辑成员、过滤正则与链式跳板</p>
+              <p>{t('点击左侧画布中的策略组卡片，即可编辑成员、过滤正则与链式跳板')}</p>
             </div>
           )}
         </div>

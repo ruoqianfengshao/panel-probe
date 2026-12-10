@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { copyText, formatBytes, formatDateShort } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
 import { Modal } from '../components/ui/dialog';
@@ -34,6 +35,7 @@ export function MemberPortalPage({
 }: {
   activeTab: 'forwards' | 'subscription';
 }) {
+  const { t } = useI18n();
   const [data, setData] = useState<any>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [copied, setCopied] = useState('');
@@ -56,7 +58,7 @@ export function MemberPortalPage({
         setForm((f) => ({ ...f, node_id: res.available_nodes[0].id }));
       }
     } catch (err: any) {
-      toast.error(err.message || '加载用户门户数据失败');
+      toast.error(err.message || t('加载用户门户数据失败'));
     }
   }
 
@@ -68,7 +70,7 @@ export function MemberPortalPage({
     return (
       <PageShell>
         <div className="py-16 text-center text-xs text-default-500">
-          正在加载门户数据...
+          {t('正在加载门户数据...')}
         </div>
       </PageShell>
     );
@@ -91,10 +93,10 @@ export function MemberPortalPage({
         }),
       });
       setShowAdd(false);
-      toast.success('转发规则已创建并下发');
+      toast.success(t('转发规则已创建并下发'));
       load();
     } catch (err: any) {
-      toast.error(err.message || '创建失败');
+      toast.error(err.message || t('创建失败'));
     }
   }
 
@@ -115,7 +117,7 @@ export function MemberPortalPage({
   async function handleCopy(k: string, val: string) {
     if (await copyText(val)) {
       setCopied(k);
-      toast.success('已复制');
+      toast.success(t('已复制'));
       setTimeout(() => setCopied(''), 1600);
     }
   }
@@ -123,8 +125,11 @@ export function MemberPortalPage({
   return (
     <PageShell>
       <PageHeader
-        title={activeTab === 'forwards' ? '我的中转转发' : '我的订阅'}
-        subtitle={`账号：${u.username} · 到期：${formatDateShort(u.expires_at)}`}
+        title={activeTab === 'forwards' ? t('我的中转转发') : t('我的订阅')}
+        subtitle={t('账号：{username} · 到期：{expires}', {
+          username: u.username,
+          expires: formatDateShort(u.expires_at),
+        })}
         badge={
           <Chip color={u.status === 'active' ? 'success' : 'danger'} variant="dot">
             {u.status}
@@ -134,7 +139,7 @@ export function MemberPortalPage({
           activeTab === 'forwards' ? (
             <Button size="sm" onClick={() => openForward()}>
               <Plus className="h-3.5 w-3.5" />
-              <span>新建转发规则</span>
+              <span>{t('新建转发规则')}</span>
             </Button>
           ) : undefined
         }
@@ -142,23 +147,29 @@ export function MemberPortalPage({
 
       <MetricBar cols={3}>
         <MetricCell
-          label="订阅代理已用流量"
+          label={t('订阅代理已用流量')}
           value={formatBytes(subUsed)}
-          sub={`上限 ${
-            u.traffic_limit_bytes > 0 ? formatBytes(u.traffic_limit_bytes) : '不限'
-          }`}
+          sub={t('上限 {limit}', {
+            limit:
+              u.traffic_limit_bytes > 0
+                ? formatBytes(u.traffic_limit_bytes)
+                : t('不限'),
+          })}
         />
         <MetricCell
-          label="独立转发隧道流量"
+          label={t('独立转发隧道流量')}
           value={formatBytes(fwdUsed)}
-          sub={`独立上限 ${
-            u.forward_limit_bytes > 0 ? formatBytes(u.forward_limit_bytes) : '不限'
-          }`}
+          sub={t('独立上限 {limit}', {
+            limit:
+              u.forward_limit_bytes > 0
+                ? formatBytes(u.forward_limit_bytes)
+                : t('不限'),
+          })}
         />
         <MetricCell
-          label="我的转发规则数"
+          label={t('我的转发规则数')}
           value={`${(data.forwards || []).length} / ${u.max_forward_rules ?? 5}`}
-          sub="中转与订阅流量分开计量"
+          sub={t('中转与订阅流量分开计量')}
         />
       </MetricBar>
 
@@ -166,11 +177,11 @@ export function MemberPortalPage({
         (data.forwards || []).length === 0 ? (
           <EmptyHint
             icon={<ArrowUpDown className="h-4 w-4" />}
-            title="暂无个人转发规则"
-            description="点击右上角「新建转发规则」配置入口端口转发或 TLS 加密隧道"
+            title={t('暂无个人转发规则')}
+            description={t('点击右上角「新建转发规则」配置入口端口转发或 TLS 加密隧道')}
           />
         ) : (
-          <ListGroup title="个人转发列表" count={data.forwards.length}>
+          <ListGroup title={t('个人转发列表')} count={data.forwards.length}>
             {data.forwards.map((r: any) => {
               const node = (data.available_nodes || []).find(
                 (n: any) => n.id === r.node_id
@@ -203,7 +214,7 @@ export function MemberPortalPage({
                         size="xs"
                         variant="ghost"
                         onClick={() => openForward(r)}
-                        title="编辑转发规则"
+                        title={t('编辑转发规则')}
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </Button>
@@ -215,7 +226,7 @@ export function MemberPortalPage({
                           await apiFetch(`/portal/forwards/${r.id}`, {
                             method: 'DELETE',
                           });
-                          toast.success('已删除');
+                          toast.success(t('已删除'));
                           load();
                         }}
                       >
@@ -231,14 +242,14 @@ export function MemberPortalPage({
       ) : (
         <div className="space-y-4">
           {u.traffic_limit_bytes > 0 && (
-            <BentoCard title="订阅流量配额进度">
+            <BentoCard title={t('订阅流量配额进度')}>
               <ProgressBar value={subUsed} max={u.traffic_limit_bytes} />
             </BentoCard>
           )}
 
           <BentoCard
-            title="多客户端订阅地址"
-            subtitle="自动识别 Mihomo / sing-box / Surge / Surfboard / Loon / Quantumult X / Stash / Egern"
+            title={t('多客户端订阅地址')}
+            subtitle={t('自动识别 Mihomo / sing-box / Surge / Surfboard / Loon / Quantumult X / Stash / Egern')}
           >
             <div className="grid items-center gap-6 md:grid-cols-[1fr_160px]">
               <div className="space-y-3 min-w-0">
@@ -252,7 +263,7 @@ export function MemberPortalPage({
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
-                    <span>{copied === 'main' ? '已复制' : '复制'}</span>
+                    <span>{copied === 'main' ? t('已复制') : t('复制')}</span>
                   </Button>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -299,7 +310,7 @@ export function MemberPortalPage({
                       variant="outline"
                       onClick={() => handleCopy(c.k, `${subUrl}?client=${c.k}`)}
                     >
-                      {copied === c.k ? '已复制' : c.label}
+                      {copied === c.k ? t('已复制') : c.label}
                     </Button>
                   ))}
                 </div>
@@ -310,7 +321,7 @@ export function MemberPortalPage({
             </div>
           </BentoCard>
 
-          <ListGroup title="可用节点" count={(data.sub_nodes || []).length}>
+          <ListGroup title={t('可用节点')} count={(data.sub_nodes || []).length}>
             {(data.sub_nodes || []).map((n: any, idx: number) => (
               <ListRow
                 key={idx}
@@ -323,7 +334,7 @@ export function MemberPortalPage({
                     variant="ghost"
                     onClick={() => handleCopy(`n-${idx}`, n.uri)}
                   >
-                    {copied === `n-${idx}` ? '已复制' : '复制'}
+                    {copied === `n-${idx}` ? t('已复制') : t('复制')}
                   </Button>
                 }
               />
@@ -335,7 +346,7 @@ export function MemberPortalPage({
       <Modal
         open={showAdd}
         onClose={() => setShowAdd(false)}
-        title={form.id ? '编辑个人转发规则' : '新建个人转发规则'}
+        title={form.id ? t('编辑个人转发规则') : t('新建个人转发规则')}
         onSubmit={createForward}
         bodyClassName="space-y-4"
         footer={
@@ -345,21 +356,21 @@ export function MemberPortalPage({
               variant="ghost"
               onClick={() => setShowAdd(false)}
             >
-              取消
+              {t('取消')}
             </Button>
-            <Button type="submit">保存并下发</Button>
+            <Button type="submit">{t('保存并下发')}</Button>
           </>
         }
       >
         <Input
-          label="规则名称"
+          label={t('规则名称')}
           value={form.name}
           onChange={(e) => setForm({ ...form, name: e.target.value })}
           required
         />
         <div className="grid grid-cols-2 gap-3">
           <Select
-            label="入口节点"
+            label={t('入口节点')}
             value={form.node_id}
             onChange={(e) => setForm({ ...form, node_id: e.target.value })}
             required
@@ -371,19 +382,19 @@ export function MemberPortalPage({
             ))}
           </Select>
           <Select
-            label="隧道模式"
+            label={t('隧道模式')}
             value={form.tunnel_mode}
             onChange={(e) => setForm({ ...form, tunnel_mode: e.target.value })}
           >
-            <option value="direct">直连转发 (Direct)</option>
-            <option value="tls_client">TLS 加密出口 (TLS Client)</option>
-            <option value="ws_client">WS 隧道 (WS Client)</option>
-            <option value="wss_client">WSS 加密隧道 (WSS Client)</option>
+            <option value="direct">{t('直连转发 (Direct)')}</option>
+            <option value="tls_client">{t('TLS 加密出口 (TLS Client)')}</option>
+            <option value="ws_client">{t('WS 隧道 (WS Client)')}</option>
+            <option value="wss_client">{t('WSS 加密隧道 (WSS Client)')}</option>
           </Select>
         </div>
         <div className="grid grid-cols-3 gap-3">
           <Input
-            label="监听端口 (1024-65535)"
+            label={t('监听端口 (1024-65535)')}
             type="number"
             min={1024}
             max={65535}
@@ -394,13 +405,13 @@ export function MemberPortalPage({
             required
           />
           <Input
-            label="目标地址"
+            label={t('目标地址')}
             value={form.target_host}
             onChange={(e) => setForm({ ...form, target_host: e.target.value })}
             required
           />
           <Input
-            label="目标端口"
+            label={t('目标端口')}
             type="number"
             value={form.target_port}
             onChange={(e) =>

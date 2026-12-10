@@ -46,18 +46,18 @@ export function SettingsAppearancePage({
     onSetAccentTheme('default');
     onSetCompactMode(false);
     onSetCollapsed(false);
-    toast.success('已恢复默认外观设置');
+    toast.success(t('已恢复默认外观设置'));
   }
 
   return (
     <PageShell>
       <PageHeader
         title={t('主题外观')}
-        subtitle="参考 flyx 主题体系：切换亮色/暗色/跟随系统、主题色系与界面密度（即时保存于浏览器）"
+        subtitle={t('参考 flyx 主题体系：切换亮色/暗色/跟随系统、主题色系与界面密度（即时保存于浏览器）')}
         actions={
           <Button size="sm" variant="outline" onClick={resetAll}>
             <RotateCcw className="h-3.5 w-3.5" />
-            <span>恢复默认</span>
+            <span>{t('恢复默认')}</span>
           </Button>
         }
       />
@@ -73,10 +73,10 @@ export function SettingsAppearancePage({
               ) : (
                 <Moon className="h-3.5 w-3.5 text-default-500" />
               )}
-              <span>色彩外观模式</span>
+              <span>{t('色彩外观模式')}</span>
             </span>
           }
-          subtitle="支持亮色、暗色或自动跟随操作系统设置"
+          subtitle={t('支持亮色、暗色或自动跟随操作系统设置')}
         >
           <div className="grid grid-cols-3 gap-2.5">
             {[
@@ -118,10 +118,10 @@ export function SettingsAppearancePage({
                     {active && <Check className="h-3.5 w-3.5 text-primary" />}
                   </div>
                   <span className="mt-2 text-xs font-medium text-foreground">
-                    {item.label}
+                    {t(item.label)}
                   </span>
                   <span className="text-[11px] text-default-400">
-                    {item.desc}
+                    {t(item.desc)}
                   </span>
                 </button>
               );
@@ -133,10 +133,10 @@ export function SettingsAppearancePage({
           title={
             <span className="inline-flex items-center gap-1.5">
               <Palette className="h-3.5 w-3.5 text-default-500" />
-              <span>主题强调色系</span>
+              <span>{t('主题强调色系')}</span>
             </span>
           }
-          subtitle={`共 ${ACCENT_THEMES.length} 套配色预设，点击立即预览生效`}
+          subtitle={t('共 {count} 套配色预设，点击立即预览生效', { count: ACCENT_THEMES.length })}
         >
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {ACCENT_THEMES.map((theme) => {
@@ -147,7 +147,7 @@ export function SettingsAppearancePage({
                   type="button"
                   onClick={() => {
                     onSetAccentTheme(theme.id);
-                    toast.success(`已切换主题「${theme.name}」`);
+                    toast.success(t('已切换主题「{name}」', { name: theme.name }));
                   }}
                   className={cn(
                     'flex items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer',
@@ -178,10 +178,10 @@ export function SettingsAppearancePage({
           title={
             <span className="inline-flex items-center gap-1.5">
               <Languages className="h-3.5 w-3.5 text-default-500" />
-              <span>界面语言</span>
+              <span>{t('界面语言')}</span>
             </span>
           }
-          subtitle="切换侧栏目录、按钮及操作提示的显示语言"
+          subtitle={t('切换侧栏目录、按钮及操作提示的显示语言')}
         >
           <div className="grid grid-cols-2 gap-2.5">
             {[
@@ -208,10 +208,10 @@ export function SettingsAppearancePage({
                     {active && <Check className="h-3.5 w-3.5 text-primary" />}
                   </div>
                   <span className="mt-2 text-xs font-medium text-foreground">
-                    {item.label}
+                    {t(item.label)}
                   </span>
                   <span className="text-[11px] text-default-400">
-                    {item.desc}
+                    {t(item.desc)}
                   </span>
                 </button>
               );
@@ -223,10 +223,10 @@ export function SettingsAppearancePage({
           title={
             <span className="inline-flex items-center gap-1.5">
               <PanelLeft className="h-3.5 w-3.5 text-default-500" />
-              <span>布局与信息密度</span>
+              <span>{t('布局与信息密度')}</span>
             </span>
           }
-          subtitle="调整桌面端侧边栏展开形态与列表行高密度"
+          subtitle={t('调整桌面端侧边栏展开形态与列表行高密度')}
         >
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-2.5">
@@ -258,10 +258,10 @@ export function SettingsAppearancePage({
                   )}
                 >
                   <span className="text-xs font-medium text-foreground">
-                    {item.label}
+                    {t(item.label)}
                   </span>
                   <span className="text-[11px] text-default-400">
-                    {item.desc}
+                    {t(item.desc)}
                   </span>
                 </button>
               ))}
@@ -270,10 +270,10 @@ export function SettingsAppearancePage({
             <div className="flex items-center justify-between border-t border-divider/60 pt-3">
               <div>
                 <div className="text-xs font-medium text-foreground">
-                  列表精简紧凑模式
+                  {t('列表精简紧凑模式')}
                 </div>
                 <div className="text-[11px] text-default-400">
-                  减小规则、节点与日志列表的上下留白，单屏可展示更多条目
+                  {t('减小规则、节点与日志列表的上下留白，单屏可展示更多条目')}
                 </div>
               </div>
               <Switch

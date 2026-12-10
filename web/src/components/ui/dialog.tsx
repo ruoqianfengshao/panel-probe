@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { X } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { useI18n } from '../../lib/i18n';
 
 export function Modal({
   open,
@@ -23,6 +24,7 @@ export function Modal({
   maxWidth?: string;
   bodyClassName?: string;
 }) {
+  const { t } = useI18n();
   React.useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -79,7 +81,7 @@ export function Modal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={t('关闭')}
             className="shrink-0 rounded-md p-1 text-default-400 transition-colors hover:bg-default-100 hover:text-foreground cursor-pointer"
           >
             <X className="h-4 w-4" />
@@ -123,6 +125,7 @@ export function Drawer({
   footer?: React.ReactNode;
   maxWidth?: string;
 }) {
+  const { t } = useI18n();
   React.useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -160,7 +163,7 @@ export function Drawer({
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={t('关闭')}
             className="shrink-0 rounded-md p-1.5 text-default-400 transition-colors hover:bg-default-100 hover:text-foreground cursor-pointer"
           >
             <X className="h-4 w-4" />
