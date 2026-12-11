@@ -303,4 +303,357 @@ impl Db {
         })
         .await
     }
+
+    pub async fn query_audit_logs(
+        &self,
+        actions: Vec<String>,
+        actors: Vec<String>,
+        q: String,
+        page: usize,
+        page_size: usize,
+    ) -> Result<(Vec<AuditLogRow>, usize, Vec<String>, Vec<String>)> {
+        let page = page.max(1);
+        let page_size = page_size.clamp(1, 200);
+        let offset = (page - 1).saturating_mul(page_size) as i64;
+        let limit = page_size as i64;
+        self.read(move |conn| {
+            let mut conds: Vec<String> = Vec::new();
+            let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+
+            if !actions.is_empty() {
+                let placeholders: Vec<String> = actions.iter().map(|_| "?".to_string()).collect();
+                conds.push(format!("action IN ({})", placeholders.join(", ")));
+                for a in actions {
+                    bind_vals.push(rusqlite::types::Value::Text(a));
+                }
+            }
+            if !actors.is_empty() {
+                let placeholders: Vec<String> = actors.iter().map(|_| "?".to_string()).collect();
+                conds.push(format!("actor_id IN ({})", placeholders.join(", ")));
+                for a in actors {
+                    bind_vals.push(rusqlite::types::Value::Text(a));
+                }
+            }
+            let kw = q.trim().to_lowercase();
+            if !kw.is_empty() {
+                let pattern = format!("%{kw}%");
+                conds.push(
+                    "(LOWER(action) LIKE ? OR LOWER(actor_id) LIKE ? OR LOWER(target) LIKE ? OR LOWER(detail_json) LIKE ? OR LOWER(ip) LIKE ?)".to_string(),
+                );
+                for _ in 0..5 {
+                    bind_vals.push(rusqlite::types::Value::Text(pattern.clone()));
+                }
+            }
+
+            let where_sql = if conds.is_empty() {
+                String::new()
+            } else {
+                format!("WHERE {}", conds.join(" AND "))
+            };
+
+            let count_sql = format!("SELECT COUNT(*) FROM audit_logs {where_sql}");
+            let total: i64 = conn.query_row(
+                &count_sql,
+                rusqlite::params_from_iter(bind_vals.iter()),
+                |r| r.get(0),
+            )?;
+
+            let mut page_vals = bind_vals;
+            page_vals.push(rusqlite::types::Value::Integer(limit));
+            page_vals.push(rusqlite::types::Value::Integer(offset));
+            let query_sql = format!(
+                "SELECT id, actor_id, action, target, detail_json, ip, created_at
+                 FROM audit_logs {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?"
+            );
+            let mut stmt = conn.prepare(&query_sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(page_vals.iter()), |r| {
+                let d: String = r.get(4)?;
+                Ok(AuditLogRow {
+                    id: r.get(0)?,
+                    actor_id: r.get(1)?,
+                    action: r.get(2)?,
+                    target: r.get(3)?,
+                    detail: serde_json::from_str(&d).unwrap_or_else(|_| serde_json::json!({})),
+                    ip: r.get(5)?,
+                    created_at: r.get(6)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+
+            let mut avail_actions = Vec::new();
+            let mut a_stmt = conn.prepare("SELECT DISTINCT action FROM audit_logs ORDER BY action ASC")?;
+            for r in a_stmt.query_map([], |r| r.get::<_, String>(0))? {
+                avail_actions.push(r?);
+            }
+
+            let mut avail_actors = Vec::new();
+            let mut u_stmt = conn.prepare("SELECT DISTINCT actor_id FROM audit_logs ORDER BY actor_id ASC")?;
+            for r in u_stmt.query_map([], |r| r.get::<_, String>(0))? {
+                avail_actors.push(r?);
+            }
+
+            Ok((out, total.max(0) as usize, avail_actions, avail_actors))
+        })
+        .await
+    }
+
+    pub async fn get_detailed_statistics(
+        &self,
+        days: i64,
+        node_id: Option<String>,
+        user_id: Option<String>,
+    ) -> Result<serde_json::Value> {
+        let days = days.clamp(1, 90);
+        let cutoff = (Utc::now() - chrono::Duration::days(days - 1))
+            .format("%Y-%m-%d")
+            .to_string();
+        let node_filter = node_id.filter(|s| !s.trim().is_empty());
+        let user_filter = user_id.filter(|s| !s.trim().is_empty());
+
+        self.read(move |conn| {
+            // 1. Daily trend (filtered by node_id and/or user_id if specified)
+            let mut daily_conds = vec!["stat_date >= ?".to_string()];
+            let mut daily_params: Vec<rusqlite::types::Value> =
+                vec![rusqlite::types::Value::Text(cutoff.clone())];
+            if let Some(ref nid) = node_filter {
+                daily_conds.push("node_id = ?".to_string());
+                daily_params.push(rusqlite::types::Value::Text(nid.clone()));
+            }
+            if let Some(ref uid) = user_filter {
+                daily_conds.push("user_id = ?".to_string());
+                daily_params.push(rusqlite::types::Value::Text(uid.clone()));
+            }
+            let daily_sql = format!(
+                "SELECT stat_date, COALESCE(SUM(uplink_bytes), 0), COALESCE(SUM(downlink_bytes), 0)
+                 FROM traffic_daily_stats
+                 WHERE {}
+                 GROUP BY stat_date
+                 ORDER BY stat_date ASC",
+                daily_conds.join(" AND ")
+            );
+            let mut d_stmt = conn.prepare(&daily_sql)?;
+            let daily_rows = d_stmt.query_map(rusqlite::params_from_iter(daily_params.iter()), |r| {
+                let up: i64 = r.get(1)?;
+                let down: i64 = r.get(2)?;
+                Ok(serde_json::json!({
+                    "date": r.get::<_, String>(0)?,
+                    "up": up,
+                    "down": down,
+                    "total": up + down,
+                }))
+            })?;
+            let mut daily = Vec::new();
+            let mut total_up: i64 = 0;
+            let mut total_down: i64 = 0;
+            let mut peak_date = String::new();
+            let mut peak_bytes: i64 = 0;
+            for r in daily_rows {
+                let v = r?;
+                let u = v["up"].as_i64().unwrap_or(0);
+                let d = v["down"].as_i64().unwrap_or(0);
+                total_up += u;
+                total_down += d;
+                if u + d > peak_bytes {
+                    peak_bytes = u + d;
+                    peak_date = v["date"].as_str().unwrap_or("").to_string();
+                }
+                daily.push(v);
+            }
+
+            // 2. Per-node stats in window (optionally filtered by user_id)
+            let mut node_join_cond = "t.node_id = n.id AND t.stat_date >= ?".to_string();
+            let mut node_params: Vec<rusqlite::types::Value> =
+                vec![rusqlite::types::Value::Text(cutoff.clone())];
+            if let Some(ref uid) = user_filter {
+                node_join_cond.push_str(" AND t.user_id = ?");
+                node_params.push(rusqlite::types::Value::Text(uid.clone()));
+            }
+            let mut node_where = String::new();
+            if let Some(ref nid) = node_filter {
+                node_where = "WHERE n.id = ?".to_string();
+                node_params.push(rusqlite::types::Value::Text(nid.clone()));
+            }
+            let node_sql = format!(
+                "SELECT n.id, n.name, n.flag_emoji, n.region_code, n.status,
+                        COALESCE(SUM(t.uplink_bytes), 0) AS up_bytes,
+                        COALESCE(SUM(t.downlink_bytes), 0) AS down_bytes,
+                        COUNT(DISTINCT CASE WHEN (t.uplink_bytes + t.downlink_bytes) > 0 THEN t.user_id END) AS active_users,
+                        COUNT(DISTINCT CASE WHEN (t.uplink_bytes + t.downlink_bytes) > 0 THEN t.inbound_id END) AS active_inbounds,
+                        COALESCE((SELECT SUM(f.up_bytes) FROM forward_rules f WHERE f.node_id = n.id), 0) AS fwd_up,
+                        COALESCE((SELECT SUM(f.down_bytes) FROM forward_rules f WHERE f.node_id = n.id), 0) AS fwd_down
+                 FROM nodes n
+                 LEFT JOIN traffic_daily_stats t ON {node_join_cond}
+                 {node_where}
+                 GROUP BY n.id
+                 ORDER BY (up_bytes + down_bytes) DESC, n.name ASC"
+            );
+            let mut n_stmt = conn.prepare(&node_sql)?;
+            let node_rows = n_stmt.query_map(rusqlite::params_from_iter(node_params.iter()), |r| {
+                let up: i64 = r.get(5)?;
+                let down: i64 = r.get(6)?;
+                let fwd_up: i64 = r.get(9)?;
+                let fwd_down: i64 = r.get(10)?;
+                Ok(serde_json::json!({
+                    "node_id": r.get::<_, String>(0)?,
+                    "node_name": r.get::<_, String>(1)?,
+                    "flag_emoji": r.get::<_, String>(2)?,
+                    "region_code": r.get::<_, String>(3)?,
+                    "status": r.get::<_, String>(4)?,
+                    "uplink_bytes": up,
+                    "downlink_bytes": down,
+                    "total_bytes": up + down,
+                    "active_users": r.get::<_, i64>(7)?,
+                    "active_inbounds": r.get::<_, i64>(8)?,
+                    "forward_up_bytes": fwd_up,
+                    "forward_down_bytes": fwd_down,
+                    "forward_total_bytes": fwd_up + fwd_down,
+                }))
+            })?;
+            let mut by_node = Vec::new();
+            for r in node_rows {
+                by_node.push(r?);
+            }
+
+            // 3. Per-user stats in window (optionally filtered by node_id)
+            let mut user_join_cond = "t.user_id = u.id AND t.stat_date >= ?".to_string();
+            let mut user_params: Vec<rusqlite::types::Value> =
+                vec![rusqlite::types::Value::Text(cutoff.clone())];
+            if let Some(ref nid) = node_filter {
+                user_join_cond.push_str(" AND t.node_id = ?");
+                user_params.push(rusqlite::types::Value::Text(nid.clone()));
+            }
+            let mut user_where = String::new();
+            if let Some(ref uid) = user_filter {
+                user_where = "WHERE u.id = ?".to_string();
+                user_params.push(rusqlite::types::Value::Text(uid.clone()));
+            }
+            let user_sql = format!(
+                "SELECT u.id, u.username, COALESCE(p.name, '') AS plan_name, u.status,
+                        COALESCE(SUM(t.uplink_bytes), 0) AS period_up,
+                        COALESCE(SUM(t.downlink_bytes), 0) AS period_down,
+                        u.traffic_used_up, u.traffic_used_down,
+                        COALESCE(u.traffic_limit_bytes, p.traffic_limit_bytes, 0) AS eff_limit,
+                        u.forward_used_up, u.forward_used_down,
+                        COUNT(DISTINCT CASE WHEN (t.uplink_bytes + t.downlink_bytes) > 0 THEN t.node_id END) AS active_nodes
+                 FROM users u
+                 LEFT JOIN plans p ON u.plan_id = p.id
+                 LEFT JOIN traffic_daily_stats t ON {user_join_cond}
+                 {user_where}
+                 GROUP BY u.id
+                 ORDER BY (period_up + period_down) DESC, (u.traffic_used_up + u.traffic_used_down) DESC, u.username ASC"
+            );
+            let mut u_stmt = conn.prepare(&user_sql)?;
+            let user_rows = u_stmt.query_map(rusqlite::params_from_iter(user_params.iter()), |r| {
+                let p_up: i64 = r.get(4)?;
+                let p_down: i64 = r.get(5)?;
+                let l_up: i64 = r.get(6)?;
+                let l_down: i64 = r.get(7)?;
+                let f_up: i64 = r.get(9)?;
+                let f_down: i64 = r.get(10)?;
+                Ok(serde_json::json!({
+                    "user_id": r.get::<_, String>(0)?,
+                    "username": r.get::<_, String>(1)?,
+                    "plan_name": r.get::<_, String>(2)?,
+                    "status": r.get::<_, String>(3)?,
+                    "period_up": p_up,
+                    "period_down": p_down,
+                    "period_total": p_up + p_down,
+                    "lifetime_up": l_up,
+                    "lifetime_down": l_down,
+                    "lifetime_total": l_up + l_down,
+                    "traffic_limit_bytes": r.get::<_, i64>(8)?,
+                    "forward_used_up": f_up,
+                    "forward_used_down": f_down,
+                    "forward_used_total": f_up + f_down,
+                    "active_nodes": r.get::<_, i64>(11)?,
+                }))
+            })?;
+            let mut by_user = Vec::new();
+            for r in user_rows {
+                by_user.push(r?);
+            }
+
+            // 4. Per-inbound / protocol stats in window
+            let mut inb_conds = vec!["t.stat_date >= ?".to_string()];
+            let mut inb_params: Vec<rusqlite::types::Value> =
+                vec![rusqlite::types::Value::Text(cutoff.clone())];
+            if let Some(ref nid) = node_filter {
+                inb_conds.push("t.node_id = ?".to_string());
+                inb_params.push(rusqlite::types::Value::Text(nid.clone()));
+            }
+            if let Some(ref uid) = user_filter {
+                inb_conds.push("t.user_id = ?".to_string());
+                inb_params.push(rusqlite::types::Value::Text(uid.clone()));
+            }
+            let inb_sql = format!(
+                "SELECT t.inbound_id,
+                        COALESCE(i.tag, t.inbound_id) AS tag,
+                        COALESCE(i.protocol, 'unknown') AS protocol,
+                        t.node_id,
+                        COALESCE(n.name, t.node_id) AS node_name,
+                        COALESCE(SUM(t.uplink_bytes), 0) AS up_bytes,
+                        COALESCE(SUM(t.downlink_bytes), 0) AS down_bytes,
+                        COUNT(DISTINCT CASE WHEN (t.uplink_bytes + t.downlink_bytes) > 0 THEN t.user_id END) AS active_users
+                 FROM traffic_daily_stats t
+                 LEFT JOIN inbounds i ON t.inbound_id = i.id
+                 LEFT JOIN nodes n ON t.node_id = n.id
+                 WHERE {}
+                 GROUP BY t.inbound_id, t.node_id
+                 ORDER BY (up_bytes + down_bytes) DESC",
+                inb_conds.join(" AND ")
+            );
+            let mut i_stmt = conn.prepare(&inb_sql)?;
+            let inb_rows = i_stmt.query_map(rusqlite::params_from_iter(inb_params.iter()), |r| {
+                let up: i64 = r.get(5)?;
+                let down: i64 = r.get(6)?;
+                Ok(serde_json::json!({
+                    "inbound_id": r.get::<_, String>(0)?,
+                    "tag": r.get::<_, String>(1)?,
+                    "protocol": r.get::<_, String>(2)?,
+                    "node_id": r.get::<_, String>(3)?,
+                    "node_name": r.get::<_, String>(4)?,
+                    "uplink_bytes": up,
+                    "downlink_bytes": down,
+                    "total_bytes": up + down,
+                    "active_users": r.get::<_, i64>(7)?,
+                }))
+            })?;
+            let mut by_inbound = Vec::new();
+            for r in inb_rows {
+                by_inbound.push(r?);
+            }
+
+            let active_nodes_count = by_node
+                .iter()
+                .filter(|v| v["total_bytes"].as_i64().unwrap_or(0) > 0)
+                .count();
+            let active_users_count = by_user
+                .iter()
+                .filter(|v| v["period_total"].as_i64().unwrap_or(0) > 0)
+                .count();
+
+            Ok(serde_json::json!({
+                "days": days,
+                "cutoff": cutoff,
+                "summary": {
+                    "total_up": total_up,
+                    "total_down": total_down,
+                    "total_bytes": total_up + total_down,
+                    "avg_daily_bytes": (total_up + total_down) / days.max(1),
+                    "peak_date": peak_date,
+                    "peak_bytes": peak_bytes,
+                    "active_nodes": active_nodes_count,
+                    "active_users": active_users_count,
+                },
+                "daily": daily,
+                "by_node": by_node,
+                "by_user": by_user,
+                "by_inbound": by_inbound,
+            }))
+        })
+        .await
+    }
 }

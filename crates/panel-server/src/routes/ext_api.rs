@@ -596,6 +596,9 @@ pub async fn member_delete_forward(
 #[derive(Deserialize)]
 pub struct SniMuxQuery {
     pub node_id: Option<String>,
+    pub page: Option<usize>,
+    pub page_size: Option<usize>,
+    pub q: Option<String>,
 }
 
 pub async fn list_sni_mux(
@@ -604,7 +607,20 @@ pub async fn list_sni_mux(
     State(state): State<AppState>,
 ) -> Response {
     match state.db.list_sni_mux_rules(q.node_id.as_deref()).await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(mut items) => {
+            let kw = q.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|r| {
+                    r.sni_pattern.to_lowercase().contains(&kw)
+                        || r.target_host.to_lowercase().contains(&kw)
+                        || r.listen_port.to_string().contains(&kw)
+                        || r.target_port.to_string().contains(&kw)
+                });
+            }
+            let (paged, total, page, page_size) =
+                super::admin_api::paginate_vec(items, q.page, q.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
@@ -779,9 +795,13 @@ pub async fn diagnose_forward(
 // Subscription Pull Logs, Clone, Batch Ops & Metadata
 // ==========================================
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct PullLogsQuery {
     pub user_id: Option<String>,
+    pub user_ids: Option<String>,
+    pub q: Option<String>,
+    pub page: Option<usize>,
+    pub page_size: Option<usize>,
 }
 
 pub async fn list_sub_pull_logs(
@@ -789,8 +809,28 @@ pub async fn list_sub_pull_logs(
     _admin: AdminUser,
     State(state): State<AppState>,
 ) -> Response {
-    match state.db.list_sub_pull_logs(q.user_id.as_deref(), 200).await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+    let mut uids = super::admin_api::parse_csv_param(q.user_ids.as_deref());
+    if let Some(uid) = q.user_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        if !uids.iter().any(|u| u == uid) {
+            uids.push(uid.to_string());
+        }
+    }
+    let page = q.page.unwrap_or(1).max(1);
+    let page_size = q.page_size.unwrap_or(20).clamp(1, 200);
+    let kw = q.q.unwrap_or_default();
+    match state
+        .db
+        .query_sub_pull_logs(uids, kw, page, page_size)
+        .await
+    {
+        Ok((items, total, available_users)) => Json(json!({
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "available_users": available_users,
+        }))
+        .into_response(),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
@@ -916,9 +956,26 @@ pub async fn update_user_meta(
 // Cross-Panel Federation Sharing
 // ==========================================
 
-pub async fn list_federation(_admin: AdminUser, State(state): State<AppState>) -> Response {
+pub async fn list_federation(
+    Query(pq): Query<super::admin_api::ListPageQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
     match state.db.list_federation_shares().await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(mut items) => {
+            let kw = pq.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|f| {
+                    f.name.to_lowercase().contains(&kw)
+                        || f.direction.to_lowercase().contains(&kw)
+                        || f.peer_url.to_lowercase().contains(&kw)
+                        || f.notes.to_lowercase().contains(&kw)
+                });
+            }
+            let (paged, total, page, page_size) =
+                super::admin_api::paginate_vec(items, pq.page, pq.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }

@@ -8,6 +8,7 @@ import React, {
 import {
   Activity,
   ArrowUpDown,
+  BarChart3,
   ExternalLink,
   Info,
   KeyRound,
@@ -54,11 +55,13 @@ import { SettingsAppearancePage } from './pages/SettingsAppearancePage';
 import { SettingsBasicPage } from './pages/SettingsBasicPage';
 import { SettingsConfigPage } from './pages/SettingsConfigPage';
 import { SettingsSecurityPage } from './pages/SettingsSecurityPage';
+import { StatisticsPage } from './pages/StatisticsPage';
 import { SubscriptionsPage } from './pages/SubscriptionsPage';
 import { UsersPlansPage } from './pages/UsersPlansPage';
 
 export type NavKey =
   | 'dashboard'
+  | 'statistics'
   | 'nodes'
   | 'proxies'
   | 'forwards'
@@ -87,13 +90,16 @@ interface NavGroup {
 const ADMIN_NAV_GROUPS: NavGroup[] = [
   {
     label: '概览与监控',
-    items: [{ key: 'dashboard', label: '仪表盘', icon: LayoutDashboard }],
+    items: [
+      { key: 'dashboard', label: '仪表盘', icon: LayoutDashboard },
+      { key: 'statistics', label: '流量统计', icon: BarChart3 },
+    ],
   },
   {
     label: '网络与节点',
     items: [
       { key: 'nodes', label: '节点与探针', icon: Server },
-      { key: 'proxies', label: '出入证与证书', icon: Layers },
+      { key: 'proxies', label: '出入站与证书', icon: Layers },
       { key: 'forwards', label: '转发与链路', icon: ArrowUpDown },
     ],
   },
@@ -711,6 +717,7 @@ function AppShell() {
           {session.role === 'admin' ? (
             <>
               {nav === 'dashboard' && <DashboardPage onNavigate={setNav} />}
+              {nav === 'statistics' && <StatisticsPage />}
               {nav === 'nodes' && <NodesPage />}
               {nav === 'proxies' && <ProxiesPage />}
               {nav === 'forwards' && <ForwardingPage />}

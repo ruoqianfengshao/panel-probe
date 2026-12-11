@@ -64,8 +64,29 @@ export function DashboardPage({
   }
 
   const totalTraffic = (data.total_used_up || 0) + (data.total_used_down || 0);
-  const chart: { date: string; up: number; down: number }[] =
+  const rawChart: { date: string; up: number; down: number }[] =
     data.traffic_30d || [];
+  const chart = (() => {
+    if (rawChart.length === 0) return [];
+    const byDate = new Map(rawChart.map((d) => [d.date, d]));
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const latestRaw = rawChart[rawChart.length - 1]?.date || todayStr;
+    const endStr = latestRaw > todayStr ? latestRaw : todayStr;
+    const [ey, em, ed] = endStr.split('-').map(Number);
+    const endDate = new Date(ey, (em || 1) - 1, ed || 1);
+
+    const days: { date: string; up: number; down: number }[] = [];
+    for (let i = 29; i >= 0; i--) {
+      const dt = new Date(endDate);
+      dt.setDate(endDate.getDate() - i);
+      const key = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+      const hit = byDate.get(key);
+      days.push(hit ? { date: key, up: hit.up, down: hit.down } : { date: key, up: 0, down: 0 });
+    }
+    return days;
+  })();
   const maxDay = Math.max(1, ...chart.map((d) => d.up + d.down));
 
   const offlineNodes = nodes.filter(
@@ -266,26 +287,35 @@ export function DashboardPage({
                 className="border-0 bg-transparent py-8"
               />
             ) : (
-              <div className="flex h-44 items-end gap-1.5 pt-6">
-                {chart.map((d) => {
+              <div className="flex h-44 items-end gap-1 pt-6">
+                {chart.map((d, idx) => {
                   const total = d.up + d.down;
-                  const pct = Math.max(4, Math.round((total / maxDay) * 100));
+                  const pct =
+                    total > 0 ? Math.max(4, Math.round((total / maxDay) * 100)) : 0;
+                  const showLabel =
+                    idx === 0 ||
+                    idx === chart.length - 1 ||
+                    (idx % 5 === 0 && idx < chart.length - 3);
                   return (
                     <div
                       key={d.date}
-                      className="group relative flex flex-1 flex-col items-center gap-1.5"
+                      className="group relative flex flex-1 min-w-0 flex-col items-center gap-1.5"
                     >
                       <div className="pointer-events-none absolute -top-9 z-10 hidden whitespace-nowrap rounded-md border border-divider bg-content1 px-2 py-1 text-[10px] font-mono text-foreground shadow-md group-hover:block">
                         {d.date} · {formatBytes(total)}
                       </div>
                       <div className="flex h-36 w-full items-end">
-                        <div
-                          className="w-full rounded-t bg-foreground/75 transition-all group-hover:bg-foreground dark:bg-primary/80 dark:group-hover:bg-primary"
-                          style={{ height: `${pct}%` }}
-                        />
+                        {total > 0 ? (
+                          <div
+                            className="w-full rounded-t bg-foreground/75 transition-all group-hover:bg-foreground dark:bg-primary/80 dark:group-hover:bg-primary"
+                            style={{ height: `${pct}%` }}
+                          />
+                        ) : (
+                          <div className="h-[2px] w-full rounded-full bg-default-200/80 transition-colors group-hover:bg-default-400 dark:bg-default-100" />
+                        )}
                       </div>
-                      <span className="font-mono text-[9px] tabular-nums text-default-400">
-                        {d.date.slice(5)}
+                      <span className="h-3.5 whitespace-nowrap font-mono text-[9px] tabular-nums text-default-400">
+                        {showLabel ? d.date.slice(5) : ''}
                       </span>
                     </div>
                   );

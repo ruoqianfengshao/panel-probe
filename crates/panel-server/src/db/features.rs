@@ -184,6 +184,87 @@ impl Db {
         .await
     }
 
+    pub async fn query_sub_pull_logs(
+        &self,
+        user_ids: Vec<String>,
+        q: String,
+        page: usize,
+        page_size: usize,
+    ) -> Result<(Vec<SubPullLogRow>, usize, Vec<String>)> {
+        let page = page.max(1);
+        let page_size = page_size.clamp(1, 200);
+        let offset = (page - 1).saturating_mul(page_size) as i64;
+        let limit = page_size as i64;
+        let since = Utc::now().timestamp() - 86400;
+        self.read(move |conn| {
+            let mut conds = vec!["created_at >= ?".to_string()];
+            let mut bind_vals: Vec<rusqlite::types::Value> =
+                vec![rusqlite::types::Value::Integer(since)];
+
+            if !user_ids.is_empty() {
+                let placeholders: Vec<String> = user_ids.iter().map(|_| "?".to_string()).collect();
+                conds.push(format!("user_id IN ({})", placeholders.join(", ")));
+                for uid in user_ids {
+                    bind_vals.push(rusqlite::types::Value::Text(uid));
+                }
+            }
+            let kw = q.trim().to_lowercase();
+            if !kw.is_empty() {
+                let pattern = format!("%{kw}%");
+                conds.push(
+                    "(LOWER(user_id) LIKE ? OR LOWER(client) LIKE ? OR LOWER(ip) LIKE ? OR LOWER(reason) LIKE ? OR LOWER(user_agent) LIKE ?)".to_string(),
+                );
+                for _ in 0..5 {
+                    bind_vals.push(rusqlite::types::Value::Text(pattern.clone()));
+                }
+            }
+
+            let where_sql = format!("WHERE {}", conds.join(" AND "));
+            let count_sql = format!("SELECT COUNT(*) FROM sub_pull_logs {where_sql}");
+            let total: i64 = conn.query_row(
+                &count_sql,
+                rusqlite::params_from_iter(bind_vals.iter()),
+                |r| r.get(0),
+            )?;
+
+            let mut page_vals = bind_vals;
+            page_vals.push(rusqlite::types::Value::Integer(limit));
+            page_vals.push(rusqlite::types::Value::Integer(offset));
+            let query_sql = format!(
+                "SELECT id, user_id, client, ip, user_agent, allowed, reason, created_at
+                 FROM sub_pull_logs {where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+            );
+            let mut stmt = conn.prepare(&query_sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(page_vals.iter()), |r| {
+                Ok(SubPullLogRow {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    client: r.get(2)?,
+                    ip: r.get(3)?,
+                    user_agent: r.get(4)?,
+                    allowed: r.get::<_, i64>(5)? != 0,
+                    reason: r.get(6)?,
+                    created_at: r.get(7)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+
+            let mut avail_users = Vec::new();
+            let mut u_stmt = conn.prepare(
+                "SELECT DISTINCT user_id FROM sub_pull_logs WHERE created_at >= ?1 ORDER BY user_id ASC",
+            )?;
+            for r in u_stmt.query_map(params![since], |r| r.get::<_, String>(0))? {
+                avail_users.push(r?);
+            }
+
+            Ok((out, total.max(0) as usize, avail_users))
+        })
+        .await
+    }
+
     // ── Subscription Batch / Group / Metadata & Temp Pause ──
 
     pub async fn set_temp_paused_until(&self, user_id: &str, paused_until: i64) -> Result<()> {

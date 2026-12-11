@@ -32,6 +32,7 @@ import {
   PageHeader,
   PageShell,
   PageTabs,
+  PaginationBar,
 } from '../components/page-kit';
 import {
   GroupFlowEditor,
@@ -44,6 +45,11 @@ export function SubscriptionsPage() {
   const [tab, setTab] = useState<'templates' | 'external' | 'rules' | 'preview'>(
     'templates'
   );
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [templatesTotal, setTemplatesTotal] = useState(0);
+  const [sourcesTotal, setSourcesTotal] = useState(0);
+  const [rulesTotal, setRulesTotal] = useState(0);
   const [templates, setTemplates] = useState<any[]>([]);
   const [sources, setSources] = useState<any[]>([]);
   const [rules, setRules] = useState<any[]>([]);
@@ -122,18 +128,32 @@ export function SubscriptionsPage() {
     excluded: string[];
   } | null>(null);
 
-  async function load() {
+  async function load(
+    targetTab = tab,
+    targetPage = page,
+    targetPageSize = pageSize
+  ) {
+    const qs = `?page=${targetPage}&page_size=${targetPageSize}`;
     const [tRes, eRes, rRes, uRes, nRes, iRes] = await Promise.all([
-      apiFetch<{ items: any[] }>('/sub-templates'),
-      apiFetch<{ items: any[] }>('/external-sources'),
-      apiFetch<{ items: any[] }>('/rule-providers'),
+      apiFetch<{ items: any[]; total?: number }>(
+        targetTab === 'templates' ? `/sub-templates${qs}` : '/sub-templates'
+      ),
+      apiFetch<{ items: any[]; total?: number }>(
+        targetTab === 'external' ? `/external-sources${qs}` : '/external-sources'
+      ),
+      apiFetch<{ items: any[]; total?: number }>(
+        targetTab === 'rules' ? `/rule-providers${qs}` : '/rule-providers'
+      ),
       apiFetch<{ items: any[] }>('/users'),
       apiFetch<{ items: any[] }>('/nodes').catch(() => ({ items: [] })),
       apiFetch<{ items: any[] }>('/inbounds').catch(() => ({ items: [] })),
     ]);
     setTemplates(tRes.items || []);
+    setTemplatesTotal(tRes.total ?? (tRes.items || []).length);
     setSources(eRes.items || []);
+    setSourcesTotal(eRes.total ?? (eRes.items || []).length);
     setRules(rRes.items || []);
+    setRulesTotal(rRes.total ?? (rRes.items || []).length);
     setUsers(uRes.items || []);
     setNodes(nRes.items || []);
     setInbounds(iRes.items || []);
@@ -143,8 +163,8 @@ export function SubscriptionsPage() {
   }
 
   useEffect(() => {
-    load();
-  }, []);
+    load(tab, page, pageSize);
+  }, [tab, page, pageSize]);
 
   // Build candidate node names for real-time Flow regex matching & dialer selection
   const nodeCandidates = useMemo<NodeCandidate[]>(() => {
@@ -725,24 +745,27 @@ export function SubscriptionsPage() {
 
       <PageTabs
         active={tab}
-        onChange={setTab}
+        onChange={(nextTab) => {
+          setTab(nextTab);
+          setPage(1);
+        }}
         items={[
           {
             id: 'templates',
             label: t('订阅模板与链式分组'),
-            count: templates.length,
+            count: templatesTotal,
             icon: <Sparkles className="h-3.5 w-3.5" />,
           },
           {
             id: 'external',
             label: t('外部订阅与散节点'),
-            count: sources.length,
+            count: sourcesTotal,
             icon: <Link2 className="h-3.5 w-3.5" />,
           },
           {
             id: 'rules',
             label: t('本地托管规则集'),
-            count: rules.length,
+            count: rulesTotal,
             icon: <BookOpen className="h-3.5 w-3.5" />,
           },
           {
@@ -1103,6 +1126,25 @@ export function SubscriptionsPage() {
             ))}
           </div>
         ))}
+
+      {tab !== 'preview' && (
+        <PaginationBar
+          page={page}
+          pageSize={pageSize}
+          total={
+            tab === 'templates'
+              ? templatesTotal
+              : tab === 'external'
+              ? sourcesTotal
+              : rulesTotal
+          }
+          onPageChange={setPage}
+          onPageSizeChange={(ps) => {
+            setPageSize(ps);
+            setPage(1);
+          }}
+        />
+      )}
 
       {tab === 'preview' && (
         <BentoCard

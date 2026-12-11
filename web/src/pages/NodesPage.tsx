@@ -35,12 +35,16 @@ import {
   PageHeader,
   PageShell,
   PageToolbar,
+  PaginationBar,
   ViewModeSwitch,
 } from '../components/page-kit';
 
 export function NodesPage() {
   const { t } = useI18n();
   const [items, setItems] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [probeNodes, setProbeNodes] = useState<any[]>([]);
   const [tagOptions, setTagOptions] = useState<any[]>([]);
   const [search, setSearch] = useState('');
@@ -148,12 +152,18 @@ export function NodesPage() {
     currency: 'USD',
   });
 
-  async function load() {
+  async function load(targetPage = page, targetPageSize = pageSize, targetQ = search) {
+    const qs = new URLSearchParams({
+      page: String(targetPage),
+      page_size: String(targetPageSize),
+    });
+    if (targetQ.trim()) qs.set('q', targetQ.trim());
     const [res, tagRes] = await Promise.all([
-      apiFetch<{ items: any[]; probe_nodes?: any[] }>('/nodes'),
+      apiFetch<{ items: any[]; total?: number; probe_nodes?: any[] }>(`/nodes?${qs.toString()}`),
       apiFetch<{ items: any[] }>('/tags').catch(() => ({ items: [] })),
     ]);
     setItems(res.items || []);
+    setTotal(res.total ?? (res.items || []).length);
     setProbeNodes(Array.isArray(res.probe_nodes) ? res.probe_nodes : []);
     setTagOptions(tagRes.items || []);
     if (selected) {
@@ -207,8 +217,8 @@ export function NodesPage() {
   }
 
   useEffect(() => {
-    load();
-  }, []);
+    load(page, pageSize, search);
+  }, [page, pageSize, search]);
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -388,7 +398,7 @@ export function NodesPage() {
               <Activity className="h-3.5 w-3.5" />
               <span>{t('同步探针节点')}</span>
             </Button>
-            <Button variant="outline" size="sm" onClick={load}>
+            <Button variant="outline" size="sm" onClick={() => load()}>
               <RefreshCw className="h-3.5 w-3.5" />
               <span>{t('刷新')}</span>
             </Button>
@@ -439,7 +449,10 @@ export function NodesPage() {
 
       <PageToolbar
         search={search}
-        onSearchChange={setSearch}
+        onSearchChange={(val) => {
+          setSearch(val);
+          setPage(1);
+        }}
         searchPlaceholder={t('搜索节点名、域名或标签...')}
         left={
           <FilterPills
@@ -773,6 +786,17 @@ export function NodesPage() {
           })}
         </div>
       )}
+
+      <PaginationBar
+        page={page}
+        pageSize={pageSize}
+        total={total}
+        onPageChange={setPage}
+        onPageSizeChange={(ps) => {
+          setPageSize(ps);
+          setPage(1);
+        }}
+      />
 
       {/* Add Node Modal */}
       <Modal

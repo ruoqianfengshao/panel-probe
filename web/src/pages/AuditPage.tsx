@@ -11,9 +11,12 @@ import {
   EmptyHint,
   ListGroup,
   ListRow,
+  MultiSelectDropdown,
+  MultiSelectOption,
   PageHeader,
   PageShell,
   PageTabs,
+  PaginationBar,
 } from '../components/page-kit';
 
 type AuditTab = 'actions' | 'sub_pulls';
@@ -150,23 +153,28 @@ export function AuditPage() {
   const { t } = useI18n();
   const [tab, setTab] = useState<AuditTab>('actions');
   const [logs, setLogs] = useState<any[]>([]);
+  const [logsTotal, setLogsTotal] = useState(0);
   const [pullLogs, setPullLogs] = useState<any[]>([]);
+  const [pullsTotal, setPullsTotal] = useState(0);
+  const [availableActions, setAvailableActions] = useState<string[]>([]);
+  const [availableActors, setAvailableActors] = useState<string[]>([]);
+  const [availablePullUsers, setAvailablePullUsers] = useState<string[]>([]);
+  const [selectedActions, setSelectedActions] = useState<string[]>([]);
+  const [selectedActors, setSelectedActors] = useState<string[]>([]);
+  const [selectedPullUsers, setSelectedPullUsers] = useState<string[]>([]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [userMap, setUserMap] = useState<Record<string, string>>({});
   const [nodeMap, setNodeMap] = useState<Record<string, string>>({});
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const loadRefs = useCallback(async () => {
     try {
-      const [a, p, u, n] = await Promise.all([
-        apiFetch<{ items: any[] }>('/audit-logs'),
-        apiFetch<{ items: any[] }>('/sub-pull-logs').catch(() => ({ items: [] })),
+      const [u, n] = await Promise.all([
         apiFetch<{ items: any[] }>('/users').catch(() => ({ items: [] })),
         apiFetch<{ items: any[] }>('/nodes').catch(() => ({ items: [] })),
       ]);
-      setLogs(a.items || []);
-      setPullLogs(p.items || []);
       const uMap: Record<string, string> = {};
       for (const item of u.items || []) {
         if (item.id) uMap[item.id] = item.username || item.id;
@@ -174,15 +182,68 @@ export function AuditPage() {
       setUserMap(uMap);
       const nMap: Record<string, string> = {};
       for (const item of n.items || []) {
-        if (item.id) nMap[item.id] = item.name || item.id;
+        const node = item.node || item;
+        if (node.id) nMap[node.id] = node.name || node.id;
       }
       setNodeMap(nMap);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const auditQs = new URLSearchParams({
+        page: String(tab === 'actions' ? page : 1),
+        page_size: String(tab === 'actions' ? pageSize : 20),
+      });
+      if (tab === 'actions' && query.trim()) auditQs.set('q', query.trim());
+      if (selectedActions.length > 0) auditQs.set('actions', selectedActions.join(','));
+      if (selectedActors.length > 0) auditQs.set('actors', selectedActors.join(','));
+
+      const pullQs = new URLSearchParams({
+        page: String(tab === 'sub_pulls' ? page : 1),
+        page_size: String(tab === 'sub_pulls' ? pageSize : 20),
+      });
+      if (tab === 'sub_pulls' && query.trim()) pullQs.set('q', query.trim());
+      if (selectedPullUsers.length > 0) pullQs.set('user_ids', selectedPullUsers.join(','));
+
+      const [a, p] = await Promise.all([
+        apiFetch<{
+          items: any[];
+          total?: number;
+          available_actions?: string[];
+          available_actors?: string[];
+        }>(`/audit-logs?${auditQs.toString()}`),
+        apiFetch<{
+          items: any[];
+          total?: number;
+          available_users?: string[];
+        }>(`/sub-pull-logs?${pullQs.toString()}`).catch(() => ({
+          items: [],
+          total: 0,
+          available_users: [],
+        })),
+      ]);
+      setLogs(a.items || []);
+      setLogsTotal(a.total ?? (a.items || []).length);
+      if (Array.isArray(a.available_actions)) setAvailableActions(a.available_actions);
+      if (Array.isArray(a.available_actors)) setAvailableActors(a.available_actors);
+
+      setPullLogs(p.items || []);
+      setPullsTotal(p.total ?? (p.items || []).length);
+      if (Array.isArray(p.available_users)) setAvailablePullUsers(p.available_users);
     } catch (err: any) {
       toast.error(err.message || t('加载审计日志失败'));
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, [tab, page, pageSize, query, selectedActions, selectedActors, selectedPullUsers, t]);
+
+  useEffect(() => {
+    loadRefs();
+  }, [loadRefs]);
 
   useEffect(() => {
     load();
@@ -210,40 +271,30 @@ export function AuditPage() {
     [nodeMap, userMap, t]
   );
 
-  const kw = query.trim().toLowerCase();
+  const actionOptions = useMemo<MultiSelectOption[]>(() => {
+    const keys = availableActions.length > 0 ? availableActions : Object.keys(ACTION_META);
+    return keys.map((k) => ({
+      value: k,
+      label: ACTION_META[k]?.label ? t(ACTION_META[k].label) : k,
+      sub: k,
+    }));
+  }, [availableActions, t]);
 
-  const filteredActions = useMemo(() => {
-    if (!kw) return logs;
-    return logs.filter((l) => {
-      const meta = ACTION_META[l.action]?.label ? t(ACTION_META[l.action].label) : '';
-      const actor = resolveActor(l.actor_id);
-      const target = resolveTarget(l.target);
-      const detail = formatDetailText(l.action, parseDetail(l.detail), t);
-      return (
-        String(l.action || '').toLowerCase().includes(kw) ||
-        meta.toLowerCase().includes(kw) ||
-        target.toLowerCase().includes(kw) ||
-        actor.toLowerCase().includes(kw) ||
-        detail.toLowerCase().includes(kw) ||
-        String(l.ip || '').toLowerCase().includes(kw)
-      );
-    });
-  }, [logs, kw, resolveActor, resolveTarget, t]);
+  const actorOptions = useMemo<MultiSelectOption[]>(() => {
+    return availableActors.map((id) => ({
+      value: id,
+      label: resolveActor(id) || id,
+      sub: id === 'system' ? undefined : id.slice(0, 8),
+    }));
+  }, [availableActors, resolveActor]);
 
-  const filteredPulls = useMemo(() => {
-    if (!kw) return pullLogs;
-    return pullLogs.filter((p) => {
-      const uname = userMap[p.user_id] || '';
-      return (
-        String(p.user_id || '').toLowerCase().includes(kw) ||
-        uname.toLowerCase().includes(kw) ||
-        String(p.client || '').toLowerCase().includes(kw) ||
-        String(p.ip || '').toLowerCase().includes(kw) ||
-        String(p.reason || '').toLowerCase().includes(kw) ||
-        String(p.user_agent || '').toLowerCase().includes(kw)
-      );
-    });
-  }, [pullLogs, kw, userMap]);
+  const pullUserOptions = useMemo<MultiSelectOption[]>(() => {
+    return availablePullUsers.map((id) => ({
+      value: id,
+      label: userMap[id] || id,
+      sub: id.slice(0, 8),
+    }));
+  }, [availablePullUsers, userMap]);
 
   return (
     <PageShell>
@@ -265,27 +316,68 @@ export function AuditPage() {
 
       <PageTabs<AuditTab>
         active={tab}
-        onChange={setTab}
+        onChange={(nextTab) => {
+          setTab(nextTab);
+          setPage(1);
+        }}
         items={[
-          { id: 'actions', label: t('操作审计'), count: filteredActions.length },
-          { id: 'sub_pulls', label: t('订阅拉取审计'), count: filteredPulls.length },
+          { id: 'actions', label: t('操作审计'), count: logsTotal },
+          { id: 'sub_pulls', label: t('订阅拉取审计'), count: pullsTotal },
         ]}
       />
 
-      <div className="max-w-sm">
-        <div className="relative">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <div className="relative min-w-[220px] flex-1 max-w-sm">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-default-400" />
           <Input
             placeholder={
               tab === 'actions'
-                ? t('搜索动作、目标对象、操作者或 IP...')
-                : t('搜索用户名、客户端、IP 或拦截原因...')
+                ? t('搜索目标对象、详情或 IP...')
+                : t('搜索客户端、IP、UA 或拦截原因...')
             }
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setPage(1);
+            }}
             className="pl-8"
           />
         </div>
+        {tab === 'actions' ? (
+          <>
+            <MultiSelectDropdown
+              label={t('动作')}
+              placeholder={t('全部动作')}
+              options={actionOptions}
+              selected={selectedActions}
+              onChange={(next) => {
+                setSelectedActions(next);
+                setPage(1);
+              }}
+            />
+            <MultiSelectDropdown
+              label={t('用户')}
+              placeholder={t('全部用户')}
+              options={actorOptions}
+              selected={selectedActors}
+              onChange={(next) => {
+                setSelectedActors(next);
+                setPage(1);
+              }}
+            />
+          </>
+        ) : (
+          <MultiSelectDropdown
+            label={t('用户')}
+            placeholder={t('全部用户')}
+            options={pullUserOptions}
+            selected={selectedPullUsers}
+            onChange={(next) => {
+              setSelectedPullUsers(next);
+              setPage(1);
+            }}
+          />
+        )}
       </div>
 
       {tab === 'actions' ? (
@@ -296,17 +388,17 @@ export function AuditPage() {
               <span>{t('安全操作审计')}</span>
             </span>
           }
-          count={filteredActions.length}
+          count={logsTotal}
         >
-          {filteredActions.length === 0 ? (
+          {logs.length === 0 ? (
             <EmptyHint
               title={t('暂无匹配的审计记录')}
               description={t('所有登录、凭证重置、备份与配置变更都会记录在此')}
               className="border-0 bg-transparent py-8"
             />
           ) : (
-            <div className="max-h-[34rem] overflow-y-auto divide-y divide-divider/60 desktop-scrollbar">
-              {filteredActions.map((l) => {
+            <div className="divide-y divide-divider/60">
+              {logs.map((l) => {
                 const rawMeta = ACTION_META[l.action];
                 const actionLabel = rawMeta ? t(rawMeta.label) : l.action;
                 const actionColor = rawMeta?.color || ('secondary' as ChipColor);
@@ -360,17 +452,17 @@ export function AuditPage() {
               <span>{t('订阅拉取 IP 审计')}</span>
             </span>
           }
-          count={filteredPulls.length}
+          count={pullsTotal}
         >
-          {filteredPulls.length === 0 ? (
+          {pullLogs.length === 0 ? (
             <EmptyHint
               title={t('暂无订阅拉取记录')}
               description={t('当车友或客户端请求订阅链接时，拉取客户端、IP 与拦截结果会记录在此')}
               className="border-0 bg-transparent py-8"
             />
           ) : (
-            <div className="max-h-[34rem] overflow-y-auto divide-y divide-divider/60 desktop-scrollbar">
-              {filteredPulls.map((p) => {
+            <div className="divide-y divide-divider/60">
+              {pullLogs.map((p) => {
                 const uname = userMap[p.user_id];
                 const reasonText = formatPullReason(p.reason, t);
                 return (
@@ -413,6 +505,17 @@ export function AuditPage() {
           )}
         </ListGroup>
       )}
+
+      <PaginationBar
+        page={page}
+        pageSize={pageSize}
+        total={tab === 'actions' ? logsTotal : pullsTotal}
+        onPageChange={setPage}
+        onPageSizeChange={(ps) => {
+          setPageSize(ps);
+          setPage(1);
+        }}
+      />
     </PageShell>
   );
 }

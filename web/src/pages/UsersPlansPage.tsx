@@ -43,6 +43,7 @@ import {
   PageShell,
   PageTabs,
   PageToolbar,
+  PaginationBar,
 } from '../components/page-kit';
 import { TagMultiSelect } from '../components/tag-select';
 
@@ -50,6 +51,10 @@ export function UsersPlansPage() {
   const { t } = useI18n();
   const [tab, setTab] = useState<'users' | 'plans'>('users');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [usersTotal, setUsersTotal] = useState(0);
+  const [plansTotal, setPlansTotal] = useState(0);
   const [groupFilter, setGroupFilter] = useState('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [users, setUsers] = useState<any[]>([]);
@@ -139,17 +144,35 @@ export function UsersPlansPage() {
     default_template_id: 'sub-tpl-mihomo-default',
   });
 
-  async function load() {
+  async function load(
+    targetTab = tab,
+    targetPage = page,
+    targetPageSize = pageSize,
+    targetQ = search
+  ) {
+    const qs = new URLSearchParams({
+      page: String(targetPage),
+      page_size: String(targetPageSize),
+    });
+    if (targetQ.trim()) qs.set('q', targetQ.trim());
+    const qsStr = `?${qs.toString()}`;
+
     const [uRes, pRes, tRes, eRes, iRes, tagRes] = await Promise.all([
-      apiFetch<{ items: any[] }>('/users'),
-      apiFetch<{ items: any[] }>('/plans'),
+      apiFetch<{ items: any[]; total?: number }>(
+        targetTab === 'users' ? `/users${qsStr}` : '/users'
+      ),
+      apiFetch<{ items: any[]; total?: number }>(
+        targetTab === 'plans' ? `/plans${qsStr}` : '/plans'
+      ),
       apiFetch<{ items: any[] }>('/sub-templates'),
       apiFetch<{ items: any[] }>('/external-sources'),
       apiFetch<{ items: any[] }>('/inbounds'),
       apiFetch<{ items: any[] }>('/tags').catch(() => ({ items: [] })),
     ]);
     setUsers(uRes.items || []);
+    setUsersTotal(uRes.total ?? (uRes.items || []).length);
     setPlans(pRes.items || []);
+    setPlansTotal(pRes.total ?? (pRes.items || []).length);
     setTemplates(tRes.items || []);
     setExtSources(eRes.items || []);
     setInbounds(iRes.items || []);
@@ -157,8 +180,8 @@ export function UsersPlansPage() {
   }
 
   useEffect(() => {
-    load();
-  }, []);
+    load(tab, page, pageSize, search);
+  }, [tab, page, pageSize, search]);
 
   async function openActiveIps(u: any) {
     setActiveIpUser(u);
@@ -508,18 +531,21 @@ export function UsersPlansPage() {
 
       <PageTabs
         active={tab}
-        onChange={setTab}
+        onChange={(nextTab) => {
+          setTab(nextTab);
+          setPage(1);
+        }}
         items={[
           {
             id: 'users',
             label: t('成员账号'),
-            count: users.length,
+            count: usersTotal,
             icon: <Users className="h-3.5 w-3.5" />,
           },
           {
             id: 'plans',
             label: t('套餐规则'),
-            count: plans.length,
+            count: plansTotal,
             icon: <Layers className="h-3.5 w-3.5" />,
           },
         ]}
@@ -527,7 +553,10 @@ export function UsersPlansPage() {
 
       <PageToolbar
         search={search}
-        onSearchChange={setSearch}
+        onSearchChange={(val) => {
+          setSearch(val);
+          setPage(1);
+        }}
         searchPlaceholder={
           tab === 'users' ? t('搜索用户名、标签或备注...') : t('搜索套餐名或标签...')
         }
@@ -1002,6 +1031,17 @@ export function UsersPlansPage() {
             ))}
           </div>
         ))}
+
+      <PaginationBar
+        page={page}
+        pageSize={pageSize}
+        total={tab === 'users' ? usersTotal : plansTotal}
+        onPageChange={setPage}
+        onPageSizeChange={(ps) => {
+          setPageSize(ps);
+          setPage(1);
+        }}
+      />
 
       {/* Create User Modal */}
       <Modal

@@ -10,7 +10,7 @@ const DICT: Record<string, string> = {
   '网络与节点': 'Infrastructure',
   '网络': 'Network',
   '节点与探针': 'Nodes & Probe',
-  '出入证与证书': 'Inbounds & Certs',
+  '出入站与证书': 'Inbounds, Outbounds & Certs',
   '转发与链路': 'Forwards & Tunnels',
   '用户与分发': 'Users & Delivery',
   '分发与系统': 'Delivery & System',

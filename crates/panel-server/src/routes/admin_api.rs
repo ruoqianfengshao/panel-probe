@@ -330,15 +330,81 @@ async fn fetch_probe_nodes(state: &AppState) -> Option<Vec<Value>> {
 // 3. Nodes & Kernels
 // ==========================================
 
-pub async fn list_nodes(_admin: AdminUser, State(state): State<AppState>) -> Response {
+pub fn paginate_vec<T>(items: Vec<T>, page: Option<usize>, page_size: Option<usize>) -> (Vec<T>, usize, usize, usize) {
+    let total = items.len();
+    if page.is_none() && page_size.is_none() {
+        return (items, total, 1, total.max(1));
+    }
+    let ps = page_size.unwrap_or(20).clamp(1, 200);
+    let max_page = total.div_ceil(ps).max(1);
+    let p = page.unwrap_or(1).clamp(1, max_page);
+    let start = (p - 1).saturating_mul(ps).min(total);
+    let sliced = items.into_iter().skip(start).take(ps).collect();
+    (sliced, total, p, ps)
+}
+
+pub fn parse_csv_param(raw: Option<&str>) -> Vec<String> {
+    raw.unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+#[derive(Deserialize, Default)]
+pub struct ListPageQuery {
+    pub page: Option<usize>,
+    pub page_size: Option<usize>,
+    pub q: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct StatisticsQuery {
+    pub days: Option<i64>,
+    pub node_id: Option<String>,
+    pub user_id: Option<String>,
+}
+
+pub async fn get_statistics(
+    Query(q): Query<StatisticsQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let days = q.days.unwrap_or(30).clamp(1, 90);
+    match state
+        .db
+        .get_detailed_statistics(days, q.node_id, q.user_id)
+        .await
+    {
+        Ok(data) => Json(data).into_response(),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+pub async fn list_nodes(
+    Query(pq): Query<ListPageQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
     let Ok(nodes) = state.db.list_nodes().await else {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, "db error");
     };
     let sessions = state.hub.sessions.read().await;
     let probe_nodes = fetch_probe_nodes(&state).await;
+    let kw = pq.q.as_deref().unwrap_or("").trim().to_lowercase();
 
     let mut out = Vec::with_capacity(nodes.len());
     for n in nodes {
+        if !kw.is_empty() {
+            let matched = n.name.to_lowercase().contains(&kw)
+                || n.public_host.to_lowercase().contains(&kw)
+                || n.region_code.to_lowercase().contains(&kw)
+                || n.tags.iter().any(|t| t.to_lowercase().contains(&kw));
+            if !matched {
+                continue;
+            }
+        }
         let kernels = state.db.list_node_kernels(&n.id).await.unwrap_or_default();
         let live = sessions.get(&n.id);
         out.push(json!({
@@ -355,8 +421,12 @@ pub async fn list_nodes(_admin: AdminUser, State(state): State<AppState>) -> Res
         }));
     }
 
+    let (items, total, page, page_size) = paginate_vec(out, pq.page, pq.page_size);
     Json(json!({
-        "items": out,
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
         "probe_nodes": probe_nodes.unwrap_or_default()
     }))
     .into_response()
@@ -737,9 +807,23 @@ pub async fn update_node_kernel(
 // 4. Certificates & Reality Keypair Tool
 // ==========================================
 
-pub async fn list_certificates(_admin: AdminUser, State(state): State<AppState>) -> Response {
+pub async fn list_certificates(
+    Query(pq): Query<ListPageQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
     match state.db.list_certificates().await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(mut items) => {
+            let kw = pq.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|c| {
+                    c.domain.to_lowercase().contains(&kw)
+                        || c.provider.to_lowercase().contains(&kw)
+                });
+            }
+            let (paged, total, page, page_size) = paginate_vec(items, pq.page, pq.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
@@ -892,6 +976,9 @@ pub async fn list_inbound_templates(_admin: AdminUser, State(state): State<AppSt
 #[derive(Deserialize)]
 pub struct NodeFilterQuery {
     pub node_id: Option<String>,
+    pub page: Option<usize>,
+    pub page_size: Option<usize>,
+    pub q: Option<String>,
 }
 
 pub async fn list_inbounds(
@@ -900,7 +987,19 @@ pub async fn list_inbounds(
     State(state): State<AppState>,
 ) -> Response {
     match state.db.list_inbounds(q.node_id.as_deref()).await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(mut items) => {
+            let kw = q.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|i| {
+                    i.tag.to_lowercase().contains(&kw)
+                        || i.protocol.to_lowercase().contains(&kw)
+                        || i.kernel_type.to_lowercase().contains(&kw)
+                        || i.listen_port.to_string().contains(&kw)
+                });
+            }
+            let (paged, total, page, page_size) = paginate_vec(items, q.page, q.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
@@ -1117,7 +1216,17 @@ pub async fn list_outbounds(
     State(state): State<AppState>,
 ) -> Response {
     match state.db.list_node_outbounds(q.node_id.as_deref()).await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(mut items) => {
+            let kw = q.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|o| {
+                    o.tag.to_lowercase().contains(&kw)
+                        || o.outbound_type.to_lowercase().contains(&kw)
+                });
+            }
+            let (paged, total, page, page_size) = paginate_vec(items, q.page, q.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
@@ -1177,7 +1286,21 @@ pub async fn list_forwards(
     State(state): State<AppState>,
 ) -> Response {
     match state.db.list_forward_rules(q.node_id.as_deref()).await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(mut items) => {
+            let kw = q.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|f| {
+                    f.name.to_lowercase().contains(&kw)
+                        || f.target_host.to_lowercase().contains(&kw)
+                        || f.protocol.to_lowercase().contains(&kw)
+                        || f.tunnel_mode.to_lowercase().contains(&kw)
+                        || f.listen_port.to_string().contains(&kw)
+                        || f.target_port.to_string().contains(&kw)
+                });
+            }
+            let (paged, total, page, page_size) = paginate_vec(items, q.page, q.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
@@ -1258,16 +1381,38 @@ pub async fn delete_forward(
 // 6. Plans & Users
 // ==========================================
 
-pub async fn list_plans(_admin: AdminUser, State(state): State<AppState>) -> Response {
+pub async fn list_plans(
+    Query(pq): Query<ListPageQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
     match state.db.list_plans().await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(mut items) => {
+            let kw = pq.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|p| p.name.to_lowercase().contains(&kw));
+            }
+            let (paged, total, page, page_size) = paginate_vec(items, pq.page, pq.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
 
-pub async fn list_tags(_admin: AdminUser, State(state): State<AppState>) -> Response {
+pub async fn list_tags(
+    Query(pq): Query<ListPageQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
     match state.db.list_tags().await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(mut items) => {
+            let kw = pq.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|t| t.name.to_lowercase().contains(&kw));
+            }
+            let (paged, total, page, page_size) = paginate_vec(items, pq.page, pq.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
@@ -1356,9 +1501,26 @@ pub async fn delete_plan(
     Json(json!({ "ok": true })).into_response()
 }
 
-pub async fn list_users(_admin: AdminUser, State(state): State<AppState>) -> Response {
+pub async fn list_users(
+    Query(pq): Query<ListPageQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
     match state.db.list_users().await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(mut items) => {
+            let kw = pq.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|u| {
+                    u.username.to_lowercase().contains(&kw)
+                        || u.notes.to_lowercase().contains(&kw)
+                        || u.sub_group.to_lowercase().contains(&kw)
+                        || u.sub_alias.to_lowercase().contains(&kw)
+                        || u.sub_tags.iter().any(|t| t.to_lowercase().contains(&kw))
+                });
+            }
+            let (paged, total, page, page_size) = paginate_vec(items, pq.page, pq.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
@@ -1617,9 +1779,24 @@ pub async fn delete_user(
 // 7. Subscriptions, External Sources, Rules
 // ==========================================
 
-pub async fn list_external_sources(_admin: AdminUser, State(state): State<AppState>) -> Response {
+pub async fn list_external_sources(
+    Query(pq): Query<ListPageQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
     match state.db.list_external_sources().await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(mut items) => {
+            let kw = pq.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|s| {
+                    s.name.to_lowercase().contains(&kw)
+                        || s.source_type.to_lowercase().contains(&kw)
+                        || s.source_url.to_lowercase().contains(&kw)
+                });
+            }
+            let (paged, total, page, page_size) = paginate_vec(items, pq.page, pq.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
@@ -1735,9 +1912,24 @@ pub async fn delete_external_source(
     Json(json!({ "ok": true })).into_response()
 }
 
-pub async fn list_rule_providers(_admin: AdminUser, State(state): State<AppState>) -> Response {
+pub async fn list_rule_providers(
+    Query(pq): Query<ListPageQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
     match state.db.list_rule_providers().await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(mut items) => {
+            let kw = pq.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|r| {
+                    r.name.to_lowercase().contains(&kw)
+                        || r.behavior.to_lowercase().contains(&kw)
+                        || r.upstream_url.to_lowercase().contains(&kw)
+                });
+            }
+            let (paged, total, page, page_size) = paginate_vec(items, pq.page, pq.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
@@ -1806,9 +1998,23 @@ pub async fn delete_rule_provider(
     Json(json!({ "ok": true })).into_response()
 }
 
-pub async fn list_sub_templates(_admin: AdminUser, State(state): State<AppState>) -> Response {
+pub async fn list_sub_templates(
+    Query(pq): Query<ListPageQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
     match state.db.list_sub_templates().await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok(mut items) => {
+            let kw = pq.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|t| {
+                    t.name.to_lowercase().contains(&kw)
+                        || t.target_client.to_lowercase().contains(&kw)
+                });
+            }
+            let (paged, total, page, page_size) = paginate_vec(items, pq.page, pq.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
@@ -1982,9 +2188,39 @@ pub async fn test_notify(_admin: AdminUser, State(state): State<AppState>) -> Re
     Json(json!({ "ok": true })).into_response()
 }
 
-pub async fn list_audit_logs(_admin: AdminUser, State(state): State<AppState>) -> Response {
-    match state.db.list_audit_logs(200).await {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+#[derive(Deserialize, Default)]
+pub struct AuditLogsQuery {
+    pub page: Option<usize>,
+    pub page_size: Option<usize>,
+    pub q: Option<String>,
+    pub actions: Option<String>,
+    pub actors: Option<String>,
+}
+
+pub async fn list_audit_logs(
+    Query(aq): Query<AuditLogsQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let actions = parse_csv_param(aq.actions.as_deref());
+    let actors = parse_csv_param(aq.actors.as_deref());
+    let kw = aq.q.unwrap_or_default();
+    let page = aq.page.unwrap_or(1).max(1);
+    let page_size = aq.page_size.unwrap_or(20).clamp(1, 200);
+    match state
+        .db
+        .query_audit_logs(actions, actors, kw, page, page_size)
+        .await
+    {
+        Ok((items, total, available_actions, available_actors)) => Json(json!({
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "available_actions": available_actions,
+            "available_actors": available_actors,
+        }))
+        .into_response(),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }

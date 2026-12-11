@@ -33,6 +33,7 @@ import {
   PageShell,
   PageTabs,
   PageToolbar,
+  PaginationBar,
 } from '../components/page-kit';
 
 function defaultOutboundSettings(kind: string) {
@@ -317,10 +318,105 @@ function hasPresetRule(rows: any[], field: string, vals: string[]) {
   return rows.some((r) => JSON.stringify(r) === expected);
 }
 
+const OUTBOUND_PRESET_TAGS: {
+  label: string;
+  color: 'primary' | 'secondary' | 'success' | 'warning' | 'default';
+  field: string;
+  vals: string[];
+}[] = [
+  { label: 'AI 全家桶', color: 'primary', field: 'domain_suffix', vals: AI_PRESET_DOMAINS },
+  { label: '流媒体', color: 'secondary', field: 'domain_suffix', vals: STREAMING_PRESET_DOMAINS },
+  { label: 'TikTok', color: 'warning', field: 'domain_suffix', vals: TIKTOK_PRESET_DOMAINS },
+  { label: '国内直连', color: 'success', field: 'geosite', vals: ['cn', 'private'] },
+  { label: '广告拦截', color: 'default', field: 'geosite', vals: ['category-ads-all'] },
+  { label: '全局兜底', color: 'warning', field: 'ip_cidr', vals: ['0.0.0.0/0', '::/0'] },
+];
+
+function getOutboundEndpoint(ob: any): string {
+  const s = ob?.settings || {};
+  const host = s.endpoint || s.server || (ob?.outbound_type === 'warp' ? 'engage.cloudflareclient.com' : '');
+  if (!host) return '';
+  const defaultPort =
+    ob?.outbound_type === 'warp'
+      ? 2408
+      : ob?.outbound_type === 'wireguard'
+      ? 51820
+      : ob?.outbound_type === 'socks'
+      ? 1080
+      : ob?.outbound_type === 'https'
+      ? 443
+      : 8080;
+  const port = s.port || s.server_port || defaultPort;
+  return `${host}:${port}`;
+}
+
+function summarizeOutboundRules(rulesInput: any): {
+  chips: { key: string; label: string; color: 'primary' | 'secondary' | 'success' | 'warning' | 'default' }[];
+  totalRules: number;
+  extraCount: number;
+} {
+  const rules: any[] = Array.isArray(rulesInput) ? rulesInput : [];
+  const chips: { key: string; label: string; color: 'primary' | 'secondary' | 'success' | 'warning' | 'default' }[] = [];
+  const matchedSignatures = new Set<string>();
+
+  for (const preset of OUTBOUND_PRESET_TAGS) {
+    if (hasPresetRule(rules, preset.field, preset.vals)) {
+      chips.push({
+        key: `preset-${preset.label}`,
+        label: preset.label,
+        color: preset.color,
+      });
+      matchedSignatures.add(JSON.stringify({ [preset.field]: preset.vals }));
+    }
+  }
+
+  let extraCount = 0;
+  const maxChips = 6;
+  for (let i = 0; i < rules.length; i++) {
+    const r = rules[i];
+    const sig = JSON.stringify(r);
+    if (matchedSignatures.has(sig)) continue;
+
+    if (chips.length >= maxChips) {
+      extraCount++;
+      continue;
+    }
+
+    if (r && typeof r === 'object' && !Array.isArray(r)) {
+      const entries = Object.entries(r);
+      if (entries.length > 0) {
+        const [field, val] = entries[0];
+        let text = '';
+        if (Array.isArray(val)) {
+          text =
+            val.length <= 2
+              ? `${field}: ${val.join(', ')}`
+              : `${field} (${val.length})`;
+        } else {
+          text = `${field}: ${String(val)}`;
+        }
+        if (entries.length > 1) {
+          text += ` +${entries.length - 1}`;
+        }
+        chips.push({ key: `custom-${i}`, label: text, color: 'default' });
+        continue;
+      }
+    }
+    chips.push({ key: `custom-${i}`, label: `规则 #${i + 1}`, color: 'default' });
+  }
+
+  return { chips, totalRules: rules.length, extraCount };
+}
+
 export function ProxiesPage() {
   const { t } = useI18n();
   const [tab, setTab] = useState<'inbounds' | 'outbounds' | 'certs'>('inbounds');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [inboundsTotal, setInboundsTotal] = useState(0);
+  const [outboundsTotal, setOutboundsTotal] = useState(0);
+  const [certsTotal, setCertsTotal] = useState(0);
   const [nodes, setNodes] = useState<any[]>([]);
   const [templates, setTemplates] = useState<any[]>([]);
   const [inbounds, setInbounds] = useState<any[]>([]);
@@ -566,24 +662,45 @@ export function ProxiesPage() {
     setObForm({ ...obForm, routing_rules: JSON.stringify(rows, null, 2) });
   }
 
-  async function loadAll() {
+  async function loadAll(
+    targetTab = tab,
+    targetPage = page,
+    targetPageSize = pageSize,
+    targetQ = search
+  ) {
+    const qs = new URLSearchParams({
+      page: String(targetPage),
+      page_size: String(targetPageSize),
+    });
+    if (targetQ.trim()) qs.set('q', targetQ.trim());
+    const qsStr = `?${qs.toString()}`;
+
     const [nRes, tRes, iRes, oRes, cRes] = await Promise.all([
       apiFetch<{ items: any[] }>('/nodes'),
       apiFetch<{ items: any[] }>('/inbound-templates'),
-      apiFetch<{ items: any[] }>('/inbounds'),
-      apiFetch<{ items: any[] }>('/outbounds'),
-      apiFetch<{ items: any[] }>('/certificates'),
+      apiFetch<{ items: any[]; total?: number }>(
+        targetTab === 'inbounds' ? `/inbounds${qsStr}` : '/inbounds'
+      ),
+      apiFetch<{ items: any[]; total?: number }>(
+        targetTab === 'outbounds' ? `/outbounds${qsStr}` : '/outbounds'
+      ),
+      apiFetch<{ items: any[]; total?: number }>(
+        targetTab === 'certs' ? `/certificates${qsStr}` : '/certificates'
+      ),
     ]);
     setNodes(nRes.items || []);
     setTemplates(tRes.items || []);
     setInbounds(iRes.items || []);
+    setInboundsTotal(iRes.total ?? (iRes.items || []).length);
     setOutbounds(oRes.items || []);
+    setOutboundsTotal(oRes.total ?? (oRes.items || []).length);
     setCerts(cRes.items || []);
+    setCertsTotal(cRes.total ?? (cRes.items || []).length);
   }
 
   useEffect(() => {
-    loadAll();
-  }, []);
+    loadAll(tab, page, pageSize, search);
+  }, [tab, page, pageSize, search]);
 
   async function submitBatch(e: React.FormEvent) {
     e.preventDefault();
@@ -777,7 +894,7 @@ export function ProxiesPage() {
   return (
     <PageShell>
       <PageHeader
-        title={t('出入证与证书')}
+        title={t('出入站与证书')}
         subtitle={t('统一编排 sing-box · Xray · Snell 入站、WARP 分流出口与 ACME 自动证书')}
         actions={
           <Button size="sm" variant="outline" onClick={() => setShowBatch(true)}>
@@ -789,24 +906,27 @@ export function ProxiesPage() {
 
       <PageTabs
         active={tab}
-        onChange={setTab}
+        onChange={(nextTab) => {
+          setTab(nextTab);
+          setPage(1);
+        }}
         items={[
           {
             id: 'inbounds',
             label: t('代理入站'),
-            count: inbounds.length,
+            count: inboundsTotal,
             icon: <Layers className="h-3.5 w-3.5" />,
           },
           {
             id: 'outbounds',
             label: t('出站与 WARP'),
-            count: outbounds.length,
+            count: outboundsTotal,
             icon: <Globe className="h-3.5 w-3.5" />,
           },
           {
             id: 'certs',
             label: t('SSL/TLS 证书'),
-            count: certs.length,
+            count: certsTotal,
             icon: <ShieldCheck className="h-3.5 w-3.5" />,
           },
         ]}
@@ -814,7 +934,10 @@ export function ProxiesPage() {
 
       <PageToolbar
         search={search}
-        onSearchChange={setSearch}
+        onSearchChange={(val) => {
+          setSearch(val);
+          setPage(1);
+        }}
         searchPlaceholder={
           tab === 'inbounds'
             ? t('搜索节点、Tag 或协议...')
@@ -1035,13 +1158,61 @@ export function ProxiesPage() {
                   </div>
                 }
               >
-                <pre className="overflow-x-auto rounded-lg border border-divider/70 bg-background p-3 font-mono text-[11px] text-default-700">
-                  {JSON.stringify(ob.routing_rules, null, 2)}
-                </pre>
+                {(() => {
+                  const endpoint = getOutboundEndpoint(ob);
+                  const { chips, totalRules, extraCount } = summarizeOutboundRules(
+                    ob.routing_rules
+                  );
+                  return (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-default-500">
+                        <span className="font-mono truncate">
+                          {endpoint ? `${t('出口')}：${endpoint}` : t('未配置出口地址')}
+                        </span>
+                        <span>
+                          {totalRules > 0
+                            ? t('共 {n} 条分流规则', { n: totalRules })
+                            : t('暂无分流规则')}
+                        </span>
+                      </div>
+                      {chips.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {chips.map((c) => (
+                            <Chip key={c.key} color={c.color} variant="flat" size="sm">
+                              {t(c.label)}
+                            </Chip>
+                          ))}
+                          {extraCount > 0 && (
+                            <Chip color="default" variant="bordered" size="sm">
+                              +{extraCount}
+                            </Chip>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </BentoCard>
             ))}
           </div>
         ))}
+
+      <PaginationBar
+        page={page}
+        pageSize={pageSize}
+        total={
+          tab === 'inbounds'
+            ? inboundsTotal
+            : tab === 'outbounds'
+            ? outboundsTotal
+            : certsTotal
+        }
+        onPageChange={setPage}
+        onPageSizeChange={(ps) => {
+          setPageSize(ps);
+          setPage(1);
+        }}
+      />
 
       {tab === 'certs' &&
         (filteredCerts.length === 0 ? (
@@ -1121,6 +1292,23 @@ export function ProxiesPage() {
             ))}
           </div>
         ))}
+
+      <PaginationBar
+        page={page}
+        pageSize={pageSize}
+        total={
+          tab === 'inbounds'
+            ? inboundsTotal
+            : tab === 'outbounds'
+            ? outboundsTotal
+            : certsTotal
+        }
+        onPageChange={setPage}
+        onPageSizeChange={(ps) => {
+          setPageSize(ps);
+          setPage(1);
+        }}
+      />
 
       {/* Batch Deploy Modal */}
       <Modal

@@ -22,11 +22,15 @@ import {
   EmptyHint,
   PageHeader,
   PageShell,
+  PaginationBar,
 } from '../components/page-kit';
 
 export function FederationPage() {
   const { t } = useI18n();
   const [items, setItems] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [nodes, setNodes] = useState<any[]>([]);
   const [showModal, setShowModal] = useState(false);
   const [issuedToken, setIssuedToken] = useState('');
@@ -45,18 +49,23 @@ export function FederationPage() {
     notes: '',
   });
 
-  async function load() {
+  async function load(targetPage = page, targetPageSize = pageSize) {
+    const qs = new URLSearchParams({
+      page: String(targetPage),
+      page_size: String(targetPageSize),
+    });
     const [fRes, nRes] = await Promise.all([
-      apiFetch<{ items: any[] }>('/federation'),
+      apiFetch<{ items: any[]; total?: number }>(`/federation?${qs.toString()}`),
       apiFetch<{ items: any[] }>('/nodes').catch(() => ({ items: [] })),
     ]);
     setItems(fRes.items || []);
+    setTotal(fRes.total ?? (fRes.items || []).length);
     setNodes(nRes.items || []);
   }
 
   useEffect(() => {
-    load();
-  }, []);
+    load(page, pageSize);
+  }, [page, pageSize]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -253,6 +262,17 @@ export function FederationPage() {
           ))}
         </div>
       )}
+
+      <PaginationBar
+        page={page}
+        pageSize={pageSize}
+        total={total}
+        onPageChange={setPage}
+        onPageSizeChange={(ps) => {
+          setPageSize(ps);
+          setPage(1);
+        }}
+      />
 
       {remotePreview && (
         <BentoCard

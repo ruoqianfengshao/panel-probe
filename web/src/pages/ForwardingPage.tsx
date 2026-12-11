@@ -28,11 +28,15 @@ import {
   PageHeader,
   PageShell,
   PageToolbar,
+  PaginationBar,
 } from '../components/page-kit';
 
 export function ForwardingPage() {
   const { t } = useI18n();
   const [rules, setRules] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [nodes, setNodes] = useState<any[]>([]);
   const [inbounds, setInbounds] = useState<any[]>([]);
   const [certs, setCerts] = useState<any[]>([]);
@@ -63,22 +67,28 @@ export function ForwardingPage() {
     insecure_skip_verify: false,
   });
 
-  async function load() {
+  async function load(targetPage = page, targetPageSize = pageSize, targetQ = search) {
+    const qs = new URLSearchParams({
+      page: String(targetPage),
+      page_size: String(targetPageSize),
+    });
+    if (targetQ.trim()) qs.set('q', targetQ.trim());
     const [fRes, nRes, iRes, cRes] = await Promise.all([
-      apiFetch<{ items: any[] }>('/forwards'),
+      apiFetch<{ items: any[]; total?: number }>(`/forwards?${qs.toString()}`),
       apiFetch<{ items: any[] }>('/nodes'),
       apiFetch<{ items: any[] }>('/inbounds'),
       apiFetch<{ items: any[] }>('/certificates').catch(() => ({ items: [] })),
     ]);
     setRules(fRes.items || []);
+    setTotal(fRes.total ?? (fRes.items || []).length);
     setNodes(nRes.items || []);
     setInbounds(iRes.items || []);
     setCerts(cRes.items || []);
   }
 
   useEffect(() => {
-    load();
-  }, []);
+    load(page, pageSize, search);
+  }, [page, pageSize, search]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -245,7 +255,10 @@ export function ForwardingPage() {
 
       <PageToolbar
         search={search}
-        onSearchChange={setSearch}
+        onSearchChange={(val) => {
+          setSearch(val);
+          setPage(1);
+        }}
         searchPlaceholder={t('搜索规则名、入口节点或目标地址...')}
         primaryAction={
           <Button
@@ -470,6 +483,17 @@ export function ForwardingPage() {
           })}
         </ListGroup>
       )}
+
+      <PaginationBar
+        page={page}
+        pageSize={pageSize}
+        total={total}
+        onPageChange={setPage}
+        onPageSizeChange={(ps) => {
+          setPageSize(ps);
+          setPage(1);
+        }}
+      />
 
       <Modal
         open={showModal}

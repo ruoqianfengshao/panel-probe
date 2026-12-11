@@ -1,5 +1,14 @@
 import * as React from 'react';
-import { LayoutGrid, List as ListIcon, Search, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  LayoutGrid,
+  List as ListIcon,
+  Search,
+  X,
+} from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useI18n } from '../lib/i18n';
 
@@ -580,6 +589,303 @@ export function EmptyHint({
         <p className="mt-1 max-w-sm text-xs text-default-500">{description}</p>
       )}
       {action && <div className="mt-4">{action}</div>}
+    </div>
+  );
+}
+
+export function PaginationBar({
+  page,
+  pageSize,
+  total,
+  onPageChange,
+  onPageSizeChange,
+  pageSizeOptions = [10, 20, 50, 100],
+  className,
+}: {
+  page: number;
+  pageSize: number;
+  total: number;
+  onPageChange: (page: number) => void;
+  onPageSizeChange?: (pageSize: number) => void;
+  pageSizeOptions?: number[];
+  className?: string;
+}) {
+  const { t } = useI18n();
+  const totalPages = Math.ceil(total / Math.max(1, pageSize));
+  if (totalPages <= 1) return null;
+
+  const current = Math.min(Math.max(1, page), totalPages);
+  const pages: (number | '...')[] = [];
+  if (totalPages <= 7) {
+    for (let i = 1; i <= totalPages; i++) pages.push(i);
+  } else {
+    pages.push(1);
+    if (current > 3) pages.push('...');
+    const start = Math.max(2, current - 1);
+    const end = Math.min(totalPages - 1, current + 1);
+    for (let i = start; i <= end; i++) pages.push(i);
+    if (current < totalPages - 2) pages.push('...');
+    pages.push(totalPages);
+  }
+
+  return (
+    <div
+      className={cn(
+        'sticky bottom-2 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-divider/90 bg-content1/92 px-3.5 py-2 shadow-lg backdrop-blur-md',
+        className
+      )}
+    >
+      <div className="flex items-center gap-2.5 text-xs text-default-500">
+        <span className="tabular-nums">
+          {t('共 {total} 条 · 第 {page}/{pages} 页', {
+            total,
+            page: current,
+            pages: totalPages,
+          })}
+        </span>
+        {onPageSizeChange && (
+          <select
+            value={pageSize}
+            onChange={(e) => onPageSizeChange(Number(e.target.value))}
+            className="h-7 rounded-md border border-divider bg-background px-2 text-xs text-foreground outline-none focus:border-foreground/50 cursor-pointer"
+          >
+            {pageSizeOptions.map((s) => (
+              <option key={s} value={s}>
+                {t('{n} 条/页', { n: s })}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          disabled={current <= 1}
+          onClick={() => onPageChange(current - 1)}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-divider bg-background text-default-600 transition-colors hover:bg-default-100 disabled:pointer-events-none disabled:opacity-40 cursor-pointer"
+          aria-label={t('上一页')}
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+        </button>
+        {pages.map((p, idx) =>
+          p === '...' ? (
+            <span
+              key={`ellipsis-${idx}`}
+              className="px-1.5 text-xs text-default-400 select-none"
+            >
+              ...
+            </span>
+          ) : (
+            <button
+              key={p}
+              type="button"
+              onClick={() => onPageChange(p)}
+              className={cn(
+                'inline-flex h-7 min-w-[28px] items-center justify-center rounded-md px-2 text-xs font-mono tabular-nums transition-colors cursor-pointer',
+                p === current
+                  ? 'bg-primary text-primary-foreground font-semibold'
+                  : 'border border-divider bg-background text-default-600 hover:bg-default-100'
+              )}
+            >
+              {p}
+            </button>
+          )
+        )}
+        <button
+          type="button"
+          disabled={current >= totalPages}
+          onClick={() => onPageChange(current + 1)}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-divider bg-background text-default-600 transition-colors hover:bg-default-100 disabled:pointer-events-none disabled:opacity-40 cursor-pointer"
+          aria-label={t('下一页')}
+        >
+          <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export interface MultiSelectOption {
+  value: string;
+  label: string;
+  sub?: string;
+}
+
+export function MultiSelectDropdown({
+  label,
+  options,
+  selected,
+  onChange,
+  placeholder,
+  searchable = true,
+  className,
+}: {
+  label: string;
+  options: MultiSelectOption[];
+  selected: string[];
+  onChange: (next: string[]) => void;
+  placeholder?: string;
+  searchable?: boolean;
+  className?: string;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = React.useState(false);
+  const [filterText, setFilterText] = React.useState('');
+  const wrapRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!open) return;
+    function onDocClick(e: MouseEvent) {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [open]);
+
+  const selectedSet = React.useMemo(() => new Set(selected), [selected]);
+  const visibleOptions = React.useMemo(() => {
+    const kw = filterText.trim().toLowerCase();
+    if (!kw) return options;
+    return options.filter(
+      (o) =>
+        o.label.toLowerCase().includes(kw) ||
+        o.value.toLowerCase().includes(kw) ||
+        (o.sub && o.sub.toLowerCase().includes(kw))
+    );
+  }, [options, filterText]);
+
+  const toggleValue = (val: string) => {
+    if (selectedSet.has(val)) {
+      onChange(selected.filter((v) => v !== val));
+    } else {
+      onChange([...selected, val]);
+    }
+  };
+
+  return (
+    <div ref={wrapRef} className={cn('relative', className)}>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className={cn(
+          'flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors cursor-pointer',
+          selected.length > 0
+            ? 'border-primary/50 bg-primary/10 text-primary'
+            : 'border-divider bg-content1 text-default-700 hover:border-default-400'
+        )}
+      >
+        <span className="truncate max-w-[160px]">
+          {selected.length > 0
+            ? `${label} (${selected.length})`
+            : placeholder || label}
+        </span>
+        {selected.length > 0 ? (
+          <span
+            role="button"
+            tabIndex={0}
+            onClick={(e) => {
+              e.stopPropagation();
+              onChange([]);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.stopPropagation();
+                onChange([]);
+              }
+            }}
+            className="rounded-full p-0.5 hover:bg-primary/20"
+            title={t('清空')}
+          >
+            <X className="h-3 w-3" />
+          </span>
+        ) : (
+          <ChevronDown className="h-3.5 w-3.5 text-default-400" />
+        )}
+      </button>
+
+      {open && (
+        <div className="absolute left-0 top-9 z-40 w-64 rounded-xl border border-divider bg-content1 p-2 shadow-xl">
+          {searchable && (
+            <div className="relative mb-1.5">
+              <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-default-400" />
+              <input
+                type="text"
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder={t('筛选...')}
+                className="h-7 w-full rounded-md border border-divider bg-background pl-7 pr-2 text-xs text-foreground outline-none focus:border-primary/50"
+              />
+            </div>
+          )}
+          <div className="mb-1.5 flex items-center justify-between px-1 text-[11px] text-default-500">
+            <span>{t('已选 {n} 项', { n: selected.length })}</span>
+            <div className="flex items-center gap-2">
+              {options.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onChange(options.map((o) => o.value))}
+                  className="hover:text-foreground cursor-pointer"
+                >
+                  {t('全选')}
+                </button>
+              )}
+              {selected.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onChange([])}
+                  className="hover:text-danger cursor-pointer"
+                >
+                  {t('清空')}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="max-h-56 space-y-0.5 overflow-y-auto desktop-scrollbar">
+            {visibleOptions.length === 0 ? (
+              <div className="py-4 text-center text-xs text-default-400">
+                {t('暂无可选项')}
+              </div>
+            ) : (
+              visibleOptions.map((opt) => {
+                const checked = selectedSet.has(opt.value);
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => toggleValue(opt.value)}
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                      checked
+                        ? 'bg-primary/10 text-foreground'
+                        : 'text-default-700 hover:bg-default-100'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border',
+                        checked
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-default-300 bg-background'
+                      )}
+                    >
+                      {checked && <Check className="h-2.5 w-2.5" />}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                    {opt.sub && (
+                      <span className="shrink-0 font-mono text-[10px] text-default-400">
+                        {opt.sub}
+                      </span>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
