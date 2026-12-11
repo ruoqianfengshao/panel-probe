@@ -605,6 +605,7 @@ async fn test_direct_proxy_outbound(
     let client = match reqwest::Client::builder()
         .proxy(proxy)
         .danger_accept_invalid_certs(insecure)
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(timeout_ms))
         .build()
     {
@@ -617,15 +618,23 @@ async fn test_direct_proxy_outbound(
         }
     };
 
+    // Low-traffic mode: prefer HEAD (0-byte body) and avoid downloading response bodies.
     let start = std::time::Instant::now();
-    match client.get(test_url).send().await {
+    let probe_res = match client.head(test_url).send().await {
+        Ok(resp) if resp.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED => {
+            client.get(test_url).send().await
+        }
+        other => other,
+    };
+    match probe_res {
         Ok(resp) => {
+            let status = resp.status().as_u16();
+            drop(resp);
             let rtt = start.elapsed().as_millis();
             CommandResultPayload {
                 ok: true,
                 output: format!(
-                    "直连代理测试成功 ({tag} · {outbound_type}) · HTTP {} · {rtt} ms · {test_url}",
-                    resp.status().as_u16()
+                    "低流量代理测试成功 ({tag} · {outbound_type}) · HTTP {status} · {rtt} ms · {test_url}"
                 ),
             }
         }

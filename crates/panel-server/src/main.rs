@@ -314,6 +314,9 @@ fn spawn_background_maintenance(state: AppState) {
             if round % 2 == 0 {
                 prober::run_periodic_probes(&s3).await;
             }
+            if round % 3 == 0 {
+                prober::probe_all_enabled_outbounds(&s3).await;
+            }
             round = round.wrapping_add(1);
         }
     });

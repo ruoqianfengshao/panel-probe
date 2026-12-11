@@ -1105,6 +1105,24 @@ pub async fn create_inbound(
 
     state.sub_cache.invalidate();
     state.hub.sync_node(&state, &req.node_id).await;
+    if req.enabled {
+        let st = state.clone();
+        let ob_id = id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            if let Ok(list) = st.db.list_node_outbounds(None).await {
+                if let Some(ob) = list.into_iter().find(|o| o.id == ob_id) {
+                    let _ = crate::prober::probe_single_outbound(
+                        &st,
+                        &ob,
+                        "https://cp.cloudflare.com/generate_204",
+                        5000,
+                    )
+                    .await;
+                }
+            }
+        });
+    }
     Json(json!({ "ok": true, "id": id })).into_response()
 }
 
@@ -1224,7 +1242,31 @@ pub async fn list_outbounds(
                         || o.outbound_type.to_lowercase().contains(&kw)
                 });
             }
-            let (paged, total, page, page_size) = paginate_vec(items, q.page, q.page_size);
+            let health_map = state
+                .db
+                .get_latest_probe_map("outbound")
+                .await
+                .unwrap_or_default();
+            let enriched: Vec<Value> = items
+                .into_iter()
+                .map(|o| {
+                    let h = health_map.get(&o.id).map(|row| {
+                        json!({
+                            "ok": row.ok,
+                            "rtt_ms": row.rtt_ms,
+                            "error": row.error,
+                            "target": row.target,
+                            "checked_at": row.checked_at,
+                        })
+                    });
+                    let mut val = serde_json::to_value(&o).unwrap_or_else(|_| json!({}));
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("health".into(), h.unwrap_or(Value::Null));
+                    }
+                    val
+                })
+                .collect();
+            let (paged, total, page, page_size) = paginate_vec(enriched, q.page, q.page_size);
             Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
         }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
@@ -1267,6 +1309,24 @@ pub async fn upsert_outbound(
         return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
     }
     state.hub.sync_node(&state, &req.node_id).await;
+    if req.enabled {
+        let st = state.clone();
+        let ob_id = id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            if let Ok(list) = st.db.list_node_outbounds(None).await {
+                if let Some(ob) = list.into_iter().find(|o| o.id == ob_id) {
+                    let _ = crate::prober::probe_single_outbound(
+                        &st,
+                        &ob,
+                        "https://cp.cloudflare.com/generate_204",
+                        5000,
+                    )
+                    .await;
+                }
+            }
+        });
+    }
     Json(json!({ "ok": true, "id": id })).into_response()
 }
 
@@ -1308,24 +1368,14 @@ pub async fn test_outbound(
         .to_string();
     let timeout_ms = body.timeout_ms.unwrap_or(5000).clamp(1000, 15000);
 
-    match state
-        .hub
-        .exec_node_op(
-            &ob.node_id,
-            "test_outbound",
-            json!({
-                "tag": ob.tag,
-                "outbound_type": ob.outbound_type,
-                "settings": ob.settings,
-                "url": url,
-                "timeout_ms": timeout_ms,
-            }),
-        )
-        .await
-    {
-        Ok(res) => Json(json!(res)).into_response(),
-        Err(e) => err_json(StatusCode::GATEWAY_TIMEOUT, format!("{e:#}")),
-    }
+    let (ok, rtt_ms, output) =
+        crate::prober::probe_single_outbound(&state, &ob, &url, timeout_ms).await;
+    Json(json!({
+        "ok": ok,
+        "rtt_ms": rtt_ms,
+        "output": output,
+    }))
+    .into_response()
 }
 
 pub async fn list_forwards(
@@ -1411,6 +1461,24 @@ pub async fn upsert_forward(
     }
     state.sub_cache.invalidate();
     state.hub.sync_node(&state, &req.node_id).await;
+    if req.enabled {
+        let st = state.clone();
+        let ob_id = id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            if let Ok(list) = st.db.list_node_outbounds(None).await {
+                if let Some(ob) = list.into_iter().find(|o| o.id == ob_id) {
+                    let _ = crate::prober::probe_single_outbound(
+                        &st,
+                        &ob,
+                        "https://cp.cloudflare.com/generate_204",
+                        5000,
+                    )
+                    .await;
+                }
+            }
+        });
+    }
     Json(json!({ "ok": true, "id": id })).into_response()
 }
 

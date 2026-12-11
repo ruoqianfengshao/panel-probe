@@ -16,6 +16,7 @@ import { useI18n } from '../lib/i18n';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
+import { Select } from '../components/ui/input';
 import {
   Table,
   TableBody,
@@ -173,38 +174,45 @@ export function StatisticsPage() {
           <Filter className="h-3.5 w-3.5" />
           <span>{t('维度筛选')}:</span>
         </div>
-        <select
-          value={nodeFilter}
-          onChange={(e) => {
-            setNodeFilter(e.target.value);
-            setPage(1);
-          }}
-          className="h-8 rounded-lg border border-divider bg-content1 px-2.5 text-xs text-foreground outline-none focus:border-primary/60 cursor-pointer"
-        >
-          <option value="">{t('全部节点')}</option>
-          {byNode.map((n) => (
-            <option key={n.node_id} value={n.node_id}>
-              {n.flag_emoji ? `${n.flag_emoji} ` : ''}
-              {n.node_name}
-            </option>
-          ))}
-        </select>
+        <div className="w-48">
+          <Select
+            value={nodeFilter}
+            onValueChange={(val) => {
+              setNodeFilter(val);
+              setPage(1);
+            }}
+            searchable
+            clearable
+            placeholder={t('全部节点')}
+            options={[
+              { value: '', label: t('全部节点') },
+              ...byNode.map((n) => ({
+                value: n.node_id,
+                label: `${n.flag_emoji ? `${n.flag_emoji} ` : ''}${n.node_name}`,
+              })),
+            ]}
+          />
+        </div>
 
-        <select
-          value={userFilter}
-          onChange={(e) => {
-            setUserFilter(e.target.value);
-            setPage(1);
-          }}
-          className="h-8 rounded-lg border border-divider bg-content1 px-2.5 text-xs text-foreground outline-none focus:border-primary/60 cursor-pointer"
-        >
-          <option value="">{t('全部用户')}</option>
-          {byUser.map((u) => (
-            <option key={u.user_id} value={u.user_id}>
-              {u.username}
-            </option>
-          ))}
-        </select>
+        <div className="w-44">
+          <Select
+            value={userFilter}
+            onValueChange={(val) => {
+              setUserFilter(val);
+              setPage(1);
+            }}
+            searchable
+            clearable
+            placeholder={t('全部用户')}
+            options={[
+              { value: '', label: t('全部用户') },
+              ...byUser.map((u) => ({
+                value: u.user_id,
+                label: u.username,
+              })),
+            ]}
+          />
+        </div>
 
         {(nodeFilter || userFilter) && (
           <Button

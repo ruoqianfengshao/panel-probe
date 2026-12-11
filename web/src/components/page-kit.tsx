@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useI18n } from '../lib/i18n';
+import { Select } from './ui/select';
 
 export function PageShell({
   children,
@@ -644,17 +645,17 @@ export function PaginationBar({
           })}
         </span>
         {onPageSizeChange && (
-          <select
-            value={pageSize}
-            onChange={(e) => onPageSizeChange(Number(e.target.value))}
-            className="h-7 rounded-md border border-divider bg-background px-2 text-xs text-foreground outline-none focus:border-foreground/50 cursor-pointer"
-          >
-            {pageSizeOptions.map((s) => (
-              <option key={s} value={s}>
-                {t('{n} 条/页', { n: s })}
-              </option>
-            ))}
-          </select>
+          <div className="w-28">
+            <Select
+              size="sm"
+              value={String(pageSize)}
+              onValueChange={(val) => onPageSizeChange(Number(val))}
+              options={pageSizeOptions.map((s) => ({
+                value: String(s),
+                label: t('{n} 条/页', { n: s }),
+              }))}
+            />
+          </div>
         )}
       </div>
 
@@ -719,6 +720,7 @@ export function MultiSelectDropdown({
   onChange,
   placeholder,
   searchable = true,
+  size = 'md',
   className,
 }: {
   label: string;
@@ -727,6 +729,7 @@ export function MultiSelectDropdown({
   onChange: (next: string[]) => void;
   placeholder?: string;
   searchable?: boolean;
+  size?: 'sm' | 'md';
   className?: string;
 }) {
   const { t } = useI18n();
@@ -771,13 +774,16 @@ export function MultiSelectDropdown({
         type="button"
         onClick={() => setOpen((o) => !o)}
         className={cn(
-          'flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors cursor-pointer',
+          'flex items-center gap-2 rounded-md border px-3 transition-colors cursor-pointer',
+          'focus-visible:outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25',
+          size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-9 text-sm',
+          open && 'border-ring ring-2 ring-ring/25',
           selected.length > 0
             ? 'border-primary/50 bg-primary/10 text-primary'
-            : 'border-divider bg-content1 text-default-700 hover:border-default-400'
+            : 'border-input bg-background text-foreground hover:border-default-300'
         )}
       >
-        <span className="truncate max-w-[160px]">
+        <span className="truncate max-w-[180px]">
           {selected.length > 0
             ? `${label} (${selected.length})`
             : placeholder || label}
@@ -799,7 +805,7 @@ export function MultiSelectDropdown({
             className="rounded-full p-0.5 hover:bg-primary/20"
             title={t('清空')}
           >
-            <X className="h-3 w-3" />
+            <X className="h-3.5 w-3.5" />
           </span>
         ) : (
           <ChevronDown className="h-3.5 w-3.5 text-default-400" />
@@ -807,7 +813,12 @@ export function MultiSelectDropdown({
       </button>
 
       {open && (
-        <div className="absolute left-0 top-9 z-40 w-64 rounded-xl border border-divider bg-content1 p-2 shadow-xl">
+        <div
+          className={cn(
+            'absolute left-0 z-40 w-64 rounded-xl border border-divider bg-content1 p-2 shadow-xl',
+            size === 'sm' ? 'top-9' : 'top-10'
+          )}
+        >
           {searchable && (
             <div className="relative mb-1.5">
               <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-default-400" />

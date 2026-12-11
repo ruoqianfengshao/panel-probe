@@ -676,6 +676,118 @@ pub async fn sync_nodes_from_probe(
     }))
 }
 
+fn parse_ms_from_output(output: &str) -> i64 {
+    // Matches patterns like "延迟 142 ms" or "· 142 ms"
+    let tokens: Vec<&str> = output.split_whitespace().collect();
+    for w in tokens.windows(2) {
+        if w[1].starts_with("ms") {
+            if let Ok(v) = w[0].parse::<i64>() {
+                return v.max(1);
+            }
+        }
+    }
+    0
+}
+
+pub async fn probe_single_outbound(
+    state: &AppState,
+    ob: &crate::db::models::NodeOutboundRow,
+    url: &str,
+    timeout_ms: u64,
+) -> (bool, i64, String) {
+    let start = Instant::now();
+    let res = state
+        .hub
+        .exec_node_op(
+            &ob.node_id,
+            "test_outbound",
+            json!({
+                "tag": ob.tag,
+                "outbound_type": ob.outbound_type,
+                "settings": ob.settings,
+                "url": url,
+                "timeout_ms": timeout_ms,
+            }),
+        )
+        .await;
+
+    let (ok, rtt_ms, message) = match res {
+        Ok(r) => {
+            let rtt = if r.ok {
+                let parsed = parse_ms_from_output(&r.output);
+                if parsed > 0 {
+                    parsed
+                } else {
+                    start.elapsed().as_millis().max(1) as i64
+                }
+            } else {
+                0
+            };
+            let msg = if !r.ok && r.output.contains("unsupported op: test_outbound") {
+                "节点 Agent 版本过旧，请升级节点 Agent 以支持出站探测".to_string()
+            } else {
+                r.output
+            };
+            (r.ok, rtt, msg)
+        }
+        Err(e) => (false, 0, format!("{e:#}")),
+    };
+
+    let _ = state
+        .db
+        .insert_probe_latency_log(
+            "outbound".into(),
+            ob.id.clone(),
+            ob.node_id.clone(),
+            url.to_string(),
+            ok,
+            rtt_ms,
+            if ok { String::new() } else { message.clone() },
+        )
+        .await;
+
+    (ok, rtt_ms, message)
+}
+
+pub async fn probe_all_enabled_outbounds(state: &AppState) {
+    let Ok(outbounds) = state.db.list_node_outbounds(None).await else {
+        return;
+    };
+    let online_nodes: std::collections::HashSet<String> = {
+        let sessions = state.hub.sessions.read().await;
+        sessions.keys().cloned().collect()
+    };
+    let targets: Vec<_> = outbounds
+        .into_iter()
+        .filter(|o| o.enabled && online_nodes.contains(&o.node_id))
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+
+    let sem = Arc::new(Semaphore::new(6));
+    let mut handles = Vec::with_capacity(targets.len());
+    for ob in targets {
+        let st = state.clone();
+        let permit_sem = sem.clone();
+        handles.push(tokio::spawn(async move {
+            let Ok(_permit) = permit_sem.acquire_owned().await else {
+                return;
+            };
+            let _ = probe_single_outbound(
+                &st,
+                &ob,
+                "https://cp.cloudflare.com/generate_204",
+                5000,
+            )
+            .await;
+        }));
+    }
+    for h in handles {
+        let _ = h.await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{extract_probe_host, is_non_public_ip, is_public_ip};

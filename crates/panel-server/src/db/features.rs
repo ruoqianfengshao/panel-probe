@@ -907,4 +907,40 @@ impl Db {
         })
         .await
     }
+
+    pub async fn get_latest_probe_map(
+        &self,
+        scope: &str,
+    ) -> Result<std::collections::HashMap<String, ProbeLatencyLogRow>> {
+        let scope = scope.to_string();
+        self.read(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, scope, ref_id, node_id, target, ok, rtt_ms, error, checked_at
+                 FROM probe_latency_logs
+                 WHERE scope = ?1
+                 ORDER BY id DESC
+                 LIMIT 1000",
+            )?;
+            let rows = stmt.query_map(params![scope], |r| {
+                Ok(ProbeLatencyLogRow {
+                    id: r.get(0)?,
+                    scope: r.get(1)?,
+                    ref_id: r.get(2)?,
+                    node_id: r.get(3)?,
+                    target: r.get(4)?,
+                    ok: r.get::<_, i64>(5)? != 0,
+                    rtt_ms: r.get(6)?,
+                    error: r.get(7)?,
+                    checked_at: r.get(8)?,
+                })
+            })?;
+            let mut map = std::collections::HashMap::new();
+            for r in rows {
+                let row = r?;
+                map.entry(row.ref_id.clone()).or_insert(row);
+            }
+            Ok(map)
+        })
+        .await
+    }
 }

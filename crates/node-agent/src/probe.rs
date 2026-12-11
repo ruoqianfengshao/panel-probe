@@ -253,20 +253,20 @@ async fn run_tcp_ping_task(task: PingTask, tx: mpsc::Sender<Message>) {
         } else {
             format!("{}:443", task.target)
         };
-        let latency_ms = match tokio::time::timeout(
+        let latency_ms: i64 = match tokio::time::timeout(
             Duration::from_secs(5),
             tokio::net::TcpStream::connect(&addr),
         )
         .await
         {
-            Ok(Ok(_)) => Some(t0.elapsed().as_secs_f64() * 1000.0),
-            _ => None,
+            Ok(Ok(_)) => t0.elapsed().as_millis().max(1) as i64,
+            _ => -1,
         };
         let msg = json!({
             "method": "ping.result",
             "params": {
                 "task_id": task.id,
-                "ms": latency_ms
+                "latency_ms": latency_ms
             }
         });
         if tx.send(Message::Text(msg.to_string().into())).await.is_err() {

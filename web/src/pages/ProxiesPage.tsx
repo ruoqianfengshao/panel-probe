@@ -11,7 +11,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { formatDateShort } from '../lib/format';
+import { formatDateShort, formatTime } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
@@ -713,7 +713,7 @@ export function ProxiesPage() {
   async function testOutbound(ob: any) {
     setTestingObId(ob.id);
     try {
-      const res = await apiFetch<{ ok: boolean; output: string }>(
+      const res = await apiFetch<{ ok: boolean; rtt_ms?: number; output: string }>(
         `/outbounds/${ob.id}/test`,
         {
           method: 'POST',
@@ -723,6 +723,7 @@ export function ProxiesPage() {
       setObTestResults((prev) => ({ ...prev, [ob.id]: res }));
       if (res.ok) toast.success(res.output);
       else toast.error(res.output);
+      await loadAll();
     } catch (err: any) {
       const msg = err.message || t('出站连通性测试失败');
       setObTestResults((prev) => ({
@@ -980,23 +981,22 @@ export function ProxiesPage() {
         }
         left={
           tab === 'outbounds' ? (
-            <div className="flex items-center gap-1.5 text-xs text-default-500">
-              <span>{t('测试目标')}:</span>
-              <select
-                value={obTestUrl}
-                onChange={(e) => setObTestUrl(e.target.value)}
-                className="h-8 rounded-lg border border-divider bg-content1 px-2 text-xs text-foreground outline-none focus:border-primary/60 cursor-pointer"
-              >
-                <option value="https://cp.cloudflare.com/generate_204">
-                  Cloudflare 204
-                </option>
-                <option value="https://www.google.com/generate_204">
-                  Google 204
-                </option>
-                <option value="https://chatgpt.com">ChatGPT</option>
-                <option value="https://www.netflix.com">Netflix</option>
-                <option value="https://github.com">GitHub</option>
-              </select>
+            <div className="flex items-center gap-2 text-xs text-default-500">
+              <span className="shrink-0">{t('测试目标')}:</span>
+              <div className="w-40">
+                <Select
+                  size="sm"
+                  value={obTestUrl}
+                  onValueChange={setObTestUrl}
+                  options={[
+                    { value: 'https://cp.cloudflare.com/generate_204', label: 'Cloudflare 204' },
+                    { value: 'https://www.google.com/generate_204', label: 'Google 204' },
+                    { value: 'https://chatgpt.com', label: 'ChatGPT' },
+                    { value: 'https://www.netflix.com', label: 'Netflix' },
+                    { value: 'https://github.com', label: 'GitHub' },
+                  ]}
+                />
+              </div>
             </div>
           ) : undefined
         }
@@ -1165,11 +1165,31 @@ export function ProxiesPage() {
               <BentoCard
                 key={ob.id}
                 title={
-                  <span className="flex items-center gap-2">
+                  <span className="flex flex-wrap items-center gap-2">
                     <Chip color="secondary" size="sm">
                       {ob.outbound_type.toUpperCase()}
                     </Chip>
                     <span>{ob.tag}</span>
+                    {ob.health ? (
+                      <Chip
+                        color={ob.health.ok ? 'success' : 'danger'}
+                        variant="dot"
+                        size="sm"
+                        title={
+                          ob.health.ok
+                            ? `${ob.health.target} · ${formatTime(ob.health.checked_at)}`
+                            : ob.health.error
+                        }
+                      >
+                        {ob.health.ok
+                          ? t('连通 · {ms}ms', { ms: ob.health.rtt_ms || 1 })
+                          : t('异常')}
+                      </Chip>
+                    ) : (
+                      <Chip color="default" variant="dot" size="sm">
+                        {t('待检测')}
+                      </Chip>
+                    )}
                   </span>
                 }
                 subtitle={t('所在节点：{name}', { name: nodeName(ob.node_id) })}
@@ -1180,7 +1200,7 @@ export function ProxiesPage() {
                       variant="outline"
                       disabled={testingObId === ob.id}
                       onClick={() => testOutbound(ob)}
-                      title={t('通过节点检测该出站连通性')}
+                      title={t('立即手动检测连通性')}
                     >
                       <Activity
                         className={cn(
@@ -1261,16 +1281,16 @@ export function ProxiesPage() {
                           )}
                         </div>
                       )}
-                      {obTestResults[ob.id] && (
+                      {(obTestResults[ob.id] || (ob.health && !ob.health.ok && ob.health.error)) && (
                         <div
                           className={cn(
                             'rounded-lg border px-2.5 py-1.5 font-mono text-[11px]',
-                            obTestResults[ob.id].ok
+                            (obTestResults[ob.id]?.ok ?? ob.health?.ok)
                               ? 'border-success/30 bg-success/10 text-success-700 dark:text-success-400'
                               : 'border-danger/30 bg-danger/10 text-danger-700 dark:text-danger-400'
                           )}
                         >
-                          {obTestResults[ob.id].output}
+                          {obTestResults[ob.id]?.output || ob.health?.error}
                         </div>
                       )}
                     </div>
