@@ -1578,6 +1578,10 @@ pub struct UpsertPlanReq {
     pub allowed_inbound_ids: Vec<String>,
     #[serde(default)]
     pub default_template_id: Option<String>,
+    #[serde(default)]
+    pub sub_title: String,
+    #[serde(default)]
+    pub sub_show_userinfo: Option<bool>,
 }
 
 pub async fn upsert_plan(
@@ -1597,6 +1601,8 @@ pub async fn upsert_plan(
             req.allowed_tags,
             req.allowed_inbound_ids,
             req.default_template_id,
+            req.sub_title,
+            req.sub_show_userinfo,
         )
         .await
     {

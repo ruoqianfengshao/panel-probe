@@ -193,6 +193,8 @@ pub async fn import_json_backup(
                     allowed_tags,
                     allowed_inbounds,
                     p["default_template_id"].as_str().map(ToOwned::to_owned),
+                    p["sub_title"].as_str().unwrap_or("").to_string(),
+                    p["sub_show_userinfo"].as_bool(),
                 )
                 .await?;
                 sum.plans_imported += 1;

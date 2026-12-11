@@ -273,6 +273,8 @@ mod tests {
             vec!["streaming".into()],
             vec![],
             None,
+            String::new(),
+            None,
         )
         .await
         .unwrap();

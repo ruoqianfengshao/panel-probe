@@ -16,6 +16,8 @@ const CONFIG_SETTING_KEYS = [
   'monitor_retention_days',
   'monitor_admin_password',
   'sub_filter_offline',
+  'sub_title',
+  'sub_show_userinfo',
   'notify_enabled',
   'notify_events',
   'telegram_bot_token',
@@ -216,6 +218,37 @@ export function SettingsConfigPage() {
                   checked={Boolean(settings.sub_filter_offline)}
                   onCheckedChange={(v) =>
                     setSettings({ ...settings, sub_filter_offline: v })
+                  }
+                />
+              </div>
+
+              <div className="border-t border-divider/60 pt-3">
+                <Input
+                  label={t('订阅显示名称（Content-Disposition / profile-title）')}
+                  placeholder={settings.app_name || 'Panel-Probe'}
+                  value={settings.sub_title || ''}
+                  onChange={(e) =>
+                    setSettings({ ...settings, sub_title: e.target.value })
+                  }
+                />
+                <div className="mt-1 text-[11px] text-default-400">
+                  {t('留空则使用面板品牌名称；支持 {username} 变量（如：我的节点-{username}）')}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between border-t border-divider/60 pt-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">
+                    {t('在订阅中展示用户流量与到期信息')}
+                  </div>
+                  <div className="text-[11px] text-default-400">
+                    {t('关闭后订阅响应不再下发 subscription-userinfo 请求头，客户端将隐藏已用/剩余流量及到期时间')}
+                  </div>
+                </div>
+                <Switch
+                  checked={settings.sub_show_userinfo !== false}
+                  onCheckedChange={(v) =>
+                    setSettings({ ...settings, sub_show_userinfo: v })
                   }
                 />
               </div>

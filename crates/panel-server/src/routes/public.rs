@@ -5,6 +5,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     Json,
 };
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
@@ -21,6 +22,61 @@ use crate::AppState;
 #[derive(Debug, Deserialize)]
 pub struct SubQuery {
     pub client: Option<String>,
+}
+
+fn percent_encode_rfc5987(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => {
+                use std::fmt::Write;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+async fn effective_sub_title(
+    state: &AppState,
+    username: &str,
+    user_title: Option<&str>,
+    plan_title: Option<&str>,
+) -> String {
+    let pick = |s: Option<&str>| {
+        s.map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    let raw = if let Some(t) = pick(user_title) {
+        t
+    } else if let Some(t) = pick(plan_title) {
+        t
+    } else if let Some(t) = state
+        .db
+        .get_setting("sub_title")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+    {
+        t
+    } else {
+        state
+            .db
+            .get_setting("app_name")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Panel-Probe".to_string())
+    };
+    raw.replace("{username}", username)
 }
 
 async fn effective_sub_base_url(state: &AppState, headers: &HeaderMap) -> String {
@@ -205,24 +261,35 @@ pub async fn subscription_handler(
         }
     }
 
-    let plan_limit = if let Some(pid) = &user.plan_id {
-        state
-            .db
-            .get_plan(pid)
-            .await
-            .ok()
-            .flatten()
-            .map(|p| p.traffic_limit_bytes)
-            .unwrap_or(0)
-    } else {
-        0
+    let plan = match &user.plan_id {
+        Some(pid) => state.db.get_plan(pid).await.ok().flatten(),
+        None => None,
     };
-    let total = user.traffic_limit_bytes.unwrap_or(plan_limit).max(0);
-    let expire = user.expires_at.unwrap_or(0);
-    let userinfo = format!(
-        "upload={}; download={}; total={}; expire={}",
-        user.traffic_used_up, user.traffic_used_down, total, expire
-    );
+    let user_cfg = state.db.get_user_sub_config(&user.id).await.ok();
+
+    let sys_show_userinfo = state
+        .db
+        .get_setting("sub_show_userinfo")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let show_userinfo = user_cfg
+        .as_ref()
+        .and_then(|c| c.sub_show_userinfo)
+        .or_else(|| plan.as_ref().and_then(|p| p.sub_show_userinfo))
+        .unwrap_or(sys_show_userinfo);
+
+    let sub_title = effective_sub_title(
+        &state,
+        &user.username,
+        user_cfg.as_ref().map(|c| c.sub_title.as_str()),
+        plan.as_ref().map(|p| p.sub_title.as_str()),
+    )
+    .await;
+    let encoded_title = percent_encode_rfc5987(&sub_title);
+    let b64_title = format!("base64:{}", B64.encode(sub_title.as_bytes()));
 
     let mut resp = Response::new(Body::from(body));
     *resp.status_mut() = StatusCode::OK;
@@ -231,8 +298,23 @@ pub async fn subscription_handler(
     if let Ok(ev) = HeaderValue::from_str(&etag) {
         h.insert(header::ETAG, ev);
     }
-    if let Ok(ui) = HeaderValue::from_str(&userinfo) {
-        h.insert("subscription-userinfo", ui);
+    if let Ok(cd) = HeaderValue::from_str(&format!("attachment; filename*=UTF-8''{encoded_title}")) {
+        h.insert(header::CONTENT_DISPOSITION, cd);
+    }
+    if let Ok(pt) = HeaderValue::from_str(&b64_title) {
+        h.insert("profile-title", pt);
+    }
+    if show_userinfo {
+        let plan_limit = plan.as_ref().map(|p| p.traffic_limit_bytes).unwrap_or(0);
+        let total = user.traffic_limit_bytes.unwrap_or(plan_limit).max(0);
+        let expire = user.expires_at.unwrap_or(0);
+        let userinfo = format!(
+            "upload={}; download={}; total={}; expire={}",
+            user.traffic_used_up, user.traffic_used_down, total, expire
+        );
+        if let Ok(ui) = HeaderValue::from_str(&userinfo) {
+            h.insert("subscription-userinfo", ui);
+        }
     }
     h.insert(
         "profile-update-interval",

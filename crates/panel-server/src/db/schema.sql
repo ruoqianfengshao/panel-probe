@@ -126,6 +126,8 @@ CREATE TABLE IF NOT EXISTS plans (
     allowed_tags_json   TEXT NOT NULL DEFAULT '[]',
     allowed_inbound_ids TEXT NOT NULL DEFAULT '[]',
     default_template_id TEXT,
+    sub_title           TEXT NOT NULL DEFAULT '',
+    sub_show_userinfo   INTEGER,
     created_at          INTEGER NOT NULL
 );
 
@@ -224,7 +226,9 @@ CREATE TABLE IF NOT EXISTS user_sub_configs (
     user_id             TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     external_source_ids TEXT NOT NULL DEFAULT '[]',
     hidden_inbound_ids  TEXT NOT NULL DEFAULT '[]',
-    sub_template_id     TEXT REFERENCES sub_templates(id) ON DELETE SET NULL
+    sub_template_id     TEXT REFERENCES sub_templates(id) ON DELETE SET NULL,
+    sub_title           TEXT NOT NULL DEFAULT '',
+    sub_show_userinfo   INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS traffic_daily_stats (

@@ -343,17 +343,21 @@ impl Db {
         self.read(move |conn| {
             let row = conn
                 .query_row(
-                    "SELECT user_id, external_source_ids, hidden_inbound_ids, sub_template_id
+                    "SELECT user_id, external_source_ids, hidden_inbound_ids, sub_template_id,
+                            sub_title, sub_show_userinfo
                      FROM user_sub_configs WHERE user_id = ?1",
                     params![uid],
                     |r| {
                         let ext_str: String = r.get(1)?;
                         let hid_str: String = r.get(2)?;
+                        let show_ui_int: Option<i64> = r.get(5)?;
                         Ok(UserSubConfigRow {
                             user_id: r.get(0)?,
                             external_source_ids: serde_json::from_str(&ext_str).unwrap_or_default(),
                             hidden_inbound_ids: serde_json::from_str(&hid_str).unwrap_or_default(),
                             sub_template_id: r.get(3)?,
+                            sub_title: r.get(4)?,
+                            sub_show_userinfo: show_ui_int.map(|v| v != 0),
                         })
                     },
                 )
@@ -363,6 +367,8 @@ impl Db {
                 external_source_ids: Vec::new(),
                 hidden_inbound_ids: Vec::new(),
                 sub_template_id: None,
+                sub_title: String::new(),
+                sub_show_userinfo: None,
             }))
         })
         .await
@@ -371,15 +377,18 @@ impl Db {
     pub async fn upsert_user_sub_config(&self, cfg: UserSubConfigRow) -> Result<()> {
         let ext_str = serde_json::to_string(&cfg.external_source_ids)?;
         let hid_str = serde_json::to_string(&cfg.hidden_inbound_ids)?;
+        let show_ui_int = cfg.sub_show_userinfo.map(|b| if b { 1i64 } else { 0i64 });
         self.write(move |conn| {
             conn.execute(
-                "INSERT INTO user_sub_configs (user_id, external_source_ids, hidden_inbound_ids, sub_template_id)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO user_sub_configs (user_id, external_source_ids, hidden_inbound_ids, sub_template_id, sub_title, sub_show_userinfo)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(user_id) DO UPDATE SET
                    external_source_ids=excluded.external_source_ids,
                    hidden_inbound_ids=excluded.hidden_inbound_ids,
-                   sub_template_id=excluded.sub_template_id",
-                params![cfg.user_id, ext_str, hid_str, cfg.sub_template_id],
+                   sub_template_id=excluded.sub_template_id,
+                   sub_title=excluded.sub_title,
+                   sub_show_userinfo=excluded.sub_show_userinfo",
+                params![cfg.user_id, ext_str, hid_str, cfg.sub_template_id, cfg.sub_title, show_ui_int],
             )?;
             Ok(())
         })

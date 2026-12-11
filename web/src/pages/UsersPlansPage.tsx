@@ -99,6 +99,11 @@ export function UsersPlansPage() {
     max_forward_rules: number;
     sub_alias: string;
     speed_limit_mbps: number;
+    sub_title: string;
+    sub_show_userinfo: '' | 'true' | 'false';
+    plan_id: string;
+    traffic_gb: string;
+    max_concurrent_ips: string;
   }>({
     external_source_ids: [],
     hidden_inbound_ids: [],
@@ -111,6 +116,11 @@ export function UsersPlansPage() {
     max_forward_rules: 5,
     sub_alias: '',
     speed_limit_mbps: 0,
+    sub_title: '',
+    sub_show_userinfo: '',
+    plan_id: '',
+    traffic_gb: '',
+    max_concurrent_ips: '',
   });
 
   const [showUser, setShowUser] = useState(false);
@@ -142,6 +152,8 @@ export function UsersPlansPage() {
     allowed_tags: [] as string[],
     allowed_inbound_ids: [] as string[],
     default_template_id: 'sub-tpl-mihomo-default',
+    sub_title: '',
+    sub_show_userinfo: '' as '' | 'true' | 'false',
   });
 
   async function load(
@@ -245,6 +257,24 @@ export function UsersPlansPage() {
         max_forward_rules: u.max_forward_rules ?? 5,
         sub_alias: u.sub_alias || '',
         speed_limit_mbps: u.speed_limit_mbps ?? 0,
+        sub_title: cfg.sub_title || '',
+        sub_show_userinfo:
+          cfg.sub_show_userinfo === true
+            ? 'true'
+            : cfg.sub_show_userinfo === false
+              ? 'false'
+              : '',
+        plan_id: u.plan_id || '',
+        traffic_gb:
+          u.traffic_limit_bytes != null
+            ? String(
+                Math.round(
+                  (u.traffic_limit_bytes / (1024 * 1024 * 1024)) * 100
+                ) / 100
+              )
+            : '',
+        max_concurrent_ips:
+          u.max_concurrent_ips != null ? String(u.max_concurrent_ips) : '',
       });
       setSubCfgUser(u);
     } catch (err: any) {
@@ -264,6 +294,11 @@ export function UsersPlansPage() {
             external_source_ids: subCfgForm.external_source_ids,
             hidden_inbound_ids: subCfgForm.hidden_inbound_ids,
             sub_template_id: subCfgForm.sub_template_id || null,
+            sub_title: subCfgForm.sub_title,
+            sub_show_userinfo:
+              subCfgForm.sub_show_userinfo === ''
+                ? null
+                : subCfgForm.sub_show_userinfo === 'true',
           }),
         }),
         apiFetch(`/users/${subCfgUser.id}/sub-meta`, {
@@ -284,12 +319,20 @@ export function UsersPlansPage() {
         apiFetch(`/users/${subCfgUser.id}`, {
           method: 'PUT',
           body: JSON.stringify({
-            plan_id: subCfgUser.plan_id,
+            plan_id: subCfgForm.plan_id || null,
             sub_enabled: subCfgUser.sub_enabled,
             sub_open_until: subCfgUser.sub_open_until,
-            traffic_limit_bytes: subCfgUser.traffic_limit_bytes,
+            traffic_limit_bytes:
+              subCfgForm.traffic_gb !== ''
+                ? Math.round(
+                    Number(subCfgForm.traffic_gb) * 1024 * 1024 * 1024
+                  )
+                : null,
             expires_at: subCfgUser.expires_at,
-            max_concurrent_ips: subCfgUser.max_concurrent_ips,
+            max_concurrent_ips:
+              subCfgForm.max_concurrent_ips !== ''
+                ? Number(subCfgForm.max_concurrent_ips)
+                : null,
             status: subCfgUser.status,
             notes: subCfgUser.notes,
             sub_alias: subCfgForm.sub_alias,
@@ -425,6 +468,11 @@ export function UsersPlansPage() {
           allowed_tags: pForm.allowed_tags,
           allowed_inbound_ids: pForm.allowed_inbound_ids,
           default_template_id: pForm.default_template_id || null,
+          sub_title: pForm.sub_title,
+          sub_show_userinfo:
+            pForm.sub_show_userinfo === ''
+              ? null
+              : pForm.sub_show_userinfo === 'true',
         }),
       });
       setShowPlan(false);
@@ -597,6 +645,8 @@ export function UsersPlansPage() {
                   allowed_inbound_ids: [],
                   default_template_id:
                     templates[0]?.id || 'sub-tpl-mihomo-default',
+                  sub_title: '',
+                  sub_show_userinfo: '',
                 });
                 setShowPlan(true);
               }}
@@ -980,6 +1030,13 @@ export function UsersPlansPage() {
                             p.default_template_id ||
                             templates[0]?.id ||
                             'sub-tpl-mihomo-default',
+                          sub_title: p.sub_title || '',
+                          sub_show_userinfo:
+                            p.sub_show_userinfo === true
+                              ? 'true'
+                              : p.sub_show_userinfo === false
+                                ? 'false'
+                                : '',
                         });
                         setShowPlan(true);
                       }}
@@ -1300,6 +1357,28 @@ export function UsersPlansPage() {
             </option>
           ))}
         </Select>
+        <div className="grid grid-cols-2 gap-3">
+          <Input
+            label={t('套餐订阅名称（留空继承系统默认）')}
+            placeholder={t('支持 {username} 变量')}
+            value={pForm.sub_title}
+            onChange={(e) => setPForm({ ...pForm, sub_title: e.target.value })}
+          />
+          <Select
+            label={t('套餐展示流量与到期信息')}
+            value={pForm.sub_show_userinfo}
+            onChange={(e) =>
+              setPForm({
+                ...pForm,
+                sub_show_userinfo: e.target.value as '' | 'true' | 'false',
+              })
+            }
+          >
+            <option value="">{t('继承系统默认')}</option>
+            <option value="true">{t('展示')}</option>
+            <option value="false">{t('隐藏')}</option>
+          </Select>
+        </div>
       </Modal>
 
       {/* Per-user Sub Config & Quota Meta Modal */}
@@ -1323,6 +1402,42 @@ export function UsersPlansPage() {
           </>
         }
       >
+        <div className="grid grid-cols-3 gap-3">
+          <Select
+            label={t('绑定套餐')}
+            value={subCfgForm.plan_id}
+            onChange={(e) =>
+              setSubCfgForm({ ...subCfgForm, plan_id: e.target.value })
+            }
+          >
+            <option value="">{t('不绑套餐（全节点）')}</option>
+            {plans.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+          <Input
+            label={t('代理配额 GB (留空继承)')}
+            type="number"
+            value={subCfgForm.traffic_gb}
+            onChange={(e) =>
+              setSubCfgForm({ ...subCfgForm, traffic_gb: e.target.value })
+            }
+          />
+          <Input
+            label={t('节点并发 IP 上限')}
+            type="number"
+            value={subCfgForm.max_concurrent_ips}
+            onChange={(e) =>
+              setSubCfgForm({
+                ...subCfgForm,
+                max_concurrent_ips: e.target.value,
+              })
+            }
+          />
+        </div>
+
         <div className="grid grid-cols-2 gap-3">
           <Select
             label={t('专属订阅模板（留空继承套餐）')}
@@ -1345,6 +1460,31 @@ export function UsersPlansPage() {
               setSubCfgForm({ ...subCfgForm, sub_group: e.target.value })
             }
           />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Input
+            label={t('专属订阅名称（留空继承套餐/系统）')}
+            placeholder={t('支持 {username} 变量')}
+            value={subCfgForm.sub_title}
+            onChange={(e) =>
+              setSubCfgForm({ ...subCfgForm, sub_title: e.target.value })
+            }
+          />
+          <Select
+            label={t('订阅展示流量与到期信息')}
+            value={subCfgForm.sub_show_userinfo}
+            onChange={(e) =>
+              setSubCfgForm({
+                ...subCfgForm,
+                sub_show_userinfo: e.target.value as '' | 'true' | 'false',
+              })
+            }
+          >
+            <option value="">{t('继承套餐 / 系统默认')}</option>
+            <option value="true">{t('强制展示')}</option>
+            <option value="false">{t('强制隐藏')}</option>
+          </Select>
         </div>
 
         <div className="grid grid-cols-3 gap-3">

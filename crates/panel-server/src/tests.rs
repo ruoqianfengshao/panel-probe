@@ -196,6 +196,156 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(resp.headers().contains_key("subscription-userinfo"));
+        assert!(resp.headers().contains_key(header::CONTENT_DISPOSITION));
+        assert!(resp.headers().contains_key("profile-title"));
+
+        // 5b. Verify sub_title supports {username} and sub_show_userinfo=false omits subscription-userinfo
+        state
+            .db
+            .set_setting("sub_title", serde_json::json!("MySub-{username}"))
+            .await
+            .unwrap();
+        state
+            .db
+            .set_setting("sub_show_userinfo", serde_json::json!(false))
+            .await
+            .unwrap();
+        let resp_hidden = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/s/{sub_tok}"))
+                    .header(header::USER_AGENT, "Shadowrocket/2100")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_hidden.status(), StatusCode::OK);
+        assert!(!resp_hidden.headers().contains_key("subscription-userinfo"));
+        let cd = resp_hidden
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert_eq!(cd, "attachment; filename*=UTF-8''MySub-zhangsan");
+
+        // 5c. Verify Plan-level overrides System, and User-level overrides Plan
+        state
+            .db
+            .upsert_plan(
+                "plan-friends-default".into(),
+                "Default".into(),
+                10 * 1024 * 1024 * 1024,
+                Some(1),
+                5,
+                vec![],
+                vec![],
+                None,
+                "PlanSub-{username}".into(),
+                Some(true),
+            )
+            .await
+            .unwrap();
+        let resp_plan = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/s/{sub_tok}"))
+                    .header(header::USER_AGENT, "Shadowrocket/2100")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_plan.status(), StatusCode::OK);
+        assert!(resp_plan.headers().contains_key("subscription-userinfo"));
+        assert_eq!(
+            resp_plan
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "attachment; filename*=UTF-8''PlanSub-zhangsan"
+        );
+
+        state
+            .db
+            .upsert_user_sub_config(crate::db::models::UserSubConfigRow {
+                user_id: user.id.clone(),
+                external_source_ids: vec![],
+                hidden_inbound_ids: vec![],
+                sub_template_id: None,
+                sub_title: "UserVIP".into(),
+                sub_show_userinfo: Some(false),
+            })
+            .await
+            .unwrap();
+        let resp_user = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/s/{sub_tok}"))
+                    .header(header::USER_AGENT, "Shadowrocket/2100")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_user.status(), StatusCode::OK);
+        assert!(!resp_user.headers().contains_key("subscription-userinfo"));
+        assert_eq!(
+            resp_user
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "attachment; filename*=UTF-8''UserVIP"
+        );
+
+        // Restore defaults for subsequent assertions
+        state
+            .db
+            .upsert_user_sub_config(crate::db::models::UserSubConfigRow {
+                user_id: user.id.clone(),
+                external_source_ids: vec![],
+                hidden_inbound_ids: vec![],
+                sub_template_id: None,
+                sub_title: String::new(),
+                sub_show_userinfo: None,
+            })
+            .await
+            .unwrap();
+        state
+            .db
+            .upsert_plan(
+                "plan-friends-default".into(),
+                "Default".into(),
+                10 * 1024 * 1024 * 1024,
+                Some(1),
+                5,
+                vec![],
+                vec![],
+                None,
+                String::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        // Restore defaults for subsequent assertions
+        state
+            .db
+            .set_setting("sub_title", serde_json::json!(""))
+            .await
+            .unwrap();
+        state
+            .db
+            .set_setting("sub_show_userinfo", serde_json::json!(true))
+            .await
+            .unwrap();
 
         // 6. Verify locking subscription blocks client pull with 403
         state

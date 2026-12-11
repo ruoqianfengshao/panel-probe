@@ -8,6 +8,7 @@ use super::Db;
 fn map_plan(r: &Row) -> rusqlite::Result<PlanRow> {
     let tags_str: String = r.get(5)?;
     let inb_str: String = r.get(6)?;
+    let show_ui_int: Option<i64> = r.get(9)?;
     Ok(PlanRow {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -17,7 +18,9 @@ fn map_plan(r: &Row) -> rusqlite::Result<PlanRow> {
         allowed_tags: serde_json::from_str(&tags_str).unwrap_or_default(),
         allowed_inbound_ids: serde_json::from_str(&inb_str).unwrap_or_default(),
         default_template_id: r.get(7)?,
-        created_at: r.get(8)?,
+        sub_title: r.get(8)?,
+        sub_show_userinfo: show_ui_int.map(|v| v != 0),
+        created_at: r.get(10)?,
     })
 }
 
@@ -80,7 +83,8 @@ impl Db {
         self.read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, name, traffic_limit_bytes, reset_day, max_concurrent_ips,
-                        allowed_tags_json, allowed_inbound_ids, default_template_id, created_at
+                        allowed_tags_json, allowed_inbound_ids, default_template_id,
+                        sub_title, sub_show_userinfo, created_at
                  FROM plans ORDER BY created_at ASC",
             )?;
             let rows = stmt.query_map([], map_plan)?;
@@ -98,7 +102,8 @@ impl Db {
         self.read(move |conn| {
             conn.query_row(
                 "SELECT id, name, traffic_limit_bytes, reset_day, max_concurrent_ips,
-                        allowed_tags_json, allowed_inbound_ids, default_template_id, created_at
+                        allowed_tags_json, allowed_inbound_ids, default_template_id,
+                        sub_title, sub_show_userinfo, created_at
                  FROM plans WHERE id = ?1",
                 params![id],
                 map_plan,
@@ -120,20 +125,25 @@ impl Db {
         allowed_tags: Vec<String>,
         allowed_inbound_ids: Vec<String>,
         default_template_id: Option<String>,
+        sub_title: String,
+        sub_show_userinfo: Option<bool>,
     ) -> Result<()> {
         let now = Utc::now().timestamp();
         let tags_json = serde_json::to_string(&allowed_tags)?;
         let inb_json = serde_json::to_string(&allowed_inbound_ids)?;
+        let show_ui_int = sub_show_userinfo.map(|b| if b { 1i64 } else { 0i64 });
         self.write(move |conn| {
             conn.execute(
-                "INSERT INTO plans (id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, allowed_tags_json, allowed_inbound_ids, default_template_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO plans (id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, allowed_tags_json, allowed_inbound_ids, default_template_id, sub_title, sub_show_userinfo, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(id) DO UPDATE SET
                    name=excluded.name, traffic_limit_bytes=excluded.traffic_limit_bytes,
                    reset_day=excluded.reset_day, max_concurrent_ips=excluded.max_concurrent_ips,
                    allowed_tags_json=excluded.allowed_tags_json, allowed_inbound_ids=excluded.allowed_inbound_ids,
-                   default_template_id=excluded.default_template_id",
-                params![id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, tags_json, inb_json, default_template_id, now],
+                   default_template_id=excluded.default_template_id,
+                   sub_title=excluded.sub_title,
+                   sub_show_userinfo=excluded.sub_show_userinfo",
+                params![id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, tags_json, inb_json, default_template_id, sub_title, show_ui_int, now],
             )?;
             Ok(())
         })

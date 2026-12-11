@@ -138,6 +138,10 @@ pub struct PlanRow {
     pub allowed_tags: Vec<String>,
     pub allowed_inbound_ids: Vec<String>,
     pub default_template_id: Option<String>,
+    #[serde(default)]
+    pub sub_title: String,
+    #[serde(default)]
+    pub sub_show_userinfo: Option<bool>,
     pub created_at: i64,
 }
 
@@ -230,6 +234,10 @@ pub struct UserSubConfigRow {
     pub external_source_ids: Vec<String>,
     pub hidden_inbound_ids: Vec<String>,
     pub sub_template_id: Option<String>,
+    #[serde(default)]
+    pub sub_title: String,
+    #[serde(default)]
+    pub sub_show_userinfo: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
