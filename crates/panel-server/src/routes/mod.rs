@@ -81,6 +81,7 @@ pub fn build_admin_api_router() -> Router<AppState> {
             get(admin_api::list_outbounds).post(admin_api::upsert_outbound),
         )
         .route("/outbounds/{id}", delete(admin_api::delete_outbound))
+        .route("/outbounds/{id}/test", post(admin_api::test_outbound))
         .route(
             "/forwards",
             get(admin_api::list_forwards).post(admin_api::upsert_forward),

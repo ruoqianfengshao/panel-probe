@@ -405,6 +405,90 @@ async fn execute_op(
                 ),
             }
         }
+        "test_outbound" => {
+            let tag = op.params["tag"].as_str().unwrap_or("").trim();
+            let outbound_type = op.params["outbound_type"].as_str().unwrap_or("");
+            let settings = &op.params["settings"];
+            let test_url = op.params["url"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("https://cp.cloudflare.com/generate_204");
+            let timeout_ms = op.params["timeout_ms"].as_u64().unwrap_or(5000).clamp(1000, 15000);
+
+            if tag.is_empty() {
+                return (
+                    CommandResultPayload {
+                        ok: false,
+                        output: "missing outbound tag".into(),
+                    },
+                    false,
+                );
+            }
+
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_millis(timeout_ms + 1500))
+                .build()
+                .unwrap_or_default();
+
+            let encoded_tag = url_encode_component(tag);
+            let encoded_url = url_encode_component(test_url);
+            let clash_url = format!(
+                "http://127.0.0.1:9090/proxies/{encoded_tag}/delay?timeout={timeout_ms}&url={encoded_url}"
+            );
+
+            let mut clash_unavailable = false;
+            match client.get(&clash_url).send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status == reqwest::StatusCode::NOT_FOUND {
+                        clash_unavailable = true;
+                    } else {
+                        let body: serde_json::Value = resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
+                        if status.is_success() {
+                            let delay = body["delay"].as_u64().unwrap_or(0);
+                            return (
+                                CommandResultPayload {
+                                    ok: true,
+                                    output: format!("出站连通正常 ({tag}) · 延迟 {delay} ms · {test_url}"),
+                                },
+                                false,
+                            );
+                        } else {
+                            let msg = body["message"]
+                                .as_str()
+                                .unwrap_or("request failed");
+                            return (
+                                CommandResultPayload {
+                                    ok: false,
+                                    output: format!("出站测试失败 ({tag}, HTTP {}): {msg}", status.as_u16()),
+                                },
+                                false,
+                            );
+                        }
+                    }
+                }
+                Err(_) => {
+                    clash_unavailable = true;
+                }
+            }
+
+            if clash_unavailable && matches!(outbound_type, "socks" | "http" | "https") {
+                return (
+                    test_direct_proxy_outbound(tag, outbound_type, settings, test_url, timeout_ms).await,
+                    false,
+                );
+            }
+
+            (
+                CommandResultPayload {
+                    ok: false,
+                    output: format!(
+                        "无法连接本机 sing-box Clash API (127.0.0.1:9090) 测试 {outbound_type} 出站 ({tag})，请确认 sing-box 内核已启用并运行"
+                    ),
+                },
+                false,
+            )
+        }
         "probe_latency" => {
             let targets = op.params["targets"].as_array().cloned().unwrap_or_default();
             let timeout_ms = op.params["timeout_ms"].as_u64().unwrap_or(3500);
@@ -452,5 +536,102 @@ async fn execute_op(
             },
             false,
         ),
+    }
+}
+
+fn url_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+async fn test_direct_proxy_outbound(
+    tag: &str,
+    outbound_type: &str,
+    settings: &serde_json::Value,
+    test_url: &str,
+    timeout_ms: u64,
+) -> CommandResultPayload {
+    let server = settings["server"].as_str().unwrap_or("").trim();
+    let default_port: u64 = match outbound_type {
+        "socks" => 1080,
+        "https" => 443,
+        _ => 8080,
+    };
+    let port = settings["port"]
+        .as_u64()
+        .or_else(|| settings["server_port"].as_u64())
+        .unwrap_or(default_port);
+
+    if server.is_empty() {
+        return CommandResultPayload {
+            ok: false,
+            output: format!("出站 ({tag}) 未配置 server 地址"),
+        };
+    }
+
+    let scheme = if outbound_type == "socks" {
+        "socks5h"
+    } else if outbound_type == "https" {
+        "https"
+    } else {
+        "http"
+    };
+    let proxy_url = format!("{scheme}://{server}:{port}");
+    let mut proxy = match reqwest::Proxy::all(&proxy_url) {
+        Ok(p) => p,
+        Err(e) => {
+            return CommandResultPayload {
+                ok: false,
+                output: format!("构造代理参数失败 ({proxy_url}): {e}"),
+            };
+        }
+    };
+
+    let username = settings["username"].as_str().unwrap_or("");
+    let password = settings["password"].as_str().unwrap_or("");
+    if !username.is_empty() {
+        proxy = proxy.basic_auth(username, password);
+    }
+
+    let insecure = settings["skip_cert_verify"].as_bool().unwrap_or(false);
+    let client = match reqwest::Client::builder()
+        .proxy(proxy)
+        .danger_accept_invalid_certs(insecure)
+        .timeout(Duration::from_millis(timeout_ms))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return CommandResultPayload {
+                ok: false,
+                output: format!("创建探测客户端失败: {e}"),
+            };
+        }
+    };
+
+    let start = std::time::Instant::now();
+    match client.get(test_url).send().await {
+        Ok(resp) => {
+            let rtt = start.elapsed().as_millis();
+            CommandResultPayload {
+                ok: true,
+                output: format!(
+                    "直连代理测试成功 ({tag} · {outbound_type}) · HTTP {} · {rtt} ms · {test_url}",
+                    resp.status().as_u16()
+                ),
+            }
+        }
+        Err(e) => CommandResultPayload {
+            ok: false,
+            output: format!("直连代理测试失败 ({tag} · {server}:{port}): {e}"),
+        },
     }
 }

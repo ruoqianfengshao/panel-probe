@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   Globe,
   KeyRound,
   Layers,
@@ -417,6 +418,13 @@ export function ProxiesPage() {
   const [inboundsTotal, setInboundsTotal] = useState(0);
   const [outboundsTotal, setOutboundsTotal] = useState(0);
   const [certsTotal, setCertsTotal] = useState(0);
+  const [testingObId, setTestingObId] = useState<string | null>(null);
+  const [obTestUrl, setObTestUrl] = useState(
+    'https://cp.cloudflare.com/generate_204'
+  );
+  const [obTestResults, setObTestResults] = useState<
+    Record<string, { ok: boolean; output: string }>
+  >({});
   const [nodes, setNodes] = useState<any[]>([]);
   const [templates, setTemplates] = useState<any[]>([]);
   const [inbounds, setInbounds] = useState<any[]>([]);
@@ -702,6 +710,31 @@ export function ProxiesPage() {
     loadAll(tab, page, pageSize, search);
   }, [tab, page, pageSize, search]);
 
+  async function testOutbound(ob: any) {
+    setTestingObId(ob.id);
+    try {
+      const res = await apiFetch<{ ok: boolean; output: string }>(
+        `/outbounds/${ob.id}/test`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ url: obTestUrl, timeout_ms: 5000 }),
+        }
+      );
+      setObTestResults((prev) => ({ ...prev, [ob.id]: res }));
+      if (res.ok) toast.success(res.output);
+      else toast.error(res.output);
+    } catch (err: any) {
+      const msg = err.message || t('出站连通性测试失败');
+      setObTestResults((prev) => ({
+        ...prev,
+        [ob.id]: { ok: false, output: msg },
+      }));
+      toast.error(msg);
+    } finally {
+      setTestingObId(null);
+    }
+  }
+
   async function submitBatch(e: React.FormEvent) {
     e.preventDefault();
     try {
@@ -945,6 +978,28 @@ export function ProxiesPage() {
             ? t('搜索节点或出站 Tag...')
             : t('搜索证书域名或 DNS 提供方...')
         }
+        left={
+          tab === 'outbounds' ? (
+            <div className="flex items-center gap-1.5 text-xs text-default-500">
+              <span>{t('测试目标')}:</span>
+              <select
+                value={obTestUrl}
+                onChange={(e) => setObTestUrl(e.target.value)}
+                className="h-8 rounded-lg border border-divider bg-content1 px-2 text-xs text-foreground outline-none focus:border-primary/60 cursor-pointer"
+              >
+                <option value="https://cp.cloudflare.com/generate_204">
+                  Cloudflare 204
+                </option>
+                <option value="https://www.google.com/generate_204">
+                  Google 204
+                </option>
+                <option value="https://chatgpt.com">ChatGPT</option>
+                <option value="https://www.netflix.com">Netflix</option>
+                <option value="https://github.com">GitHub</option>
+              </select>
+            </div>
+          ) : undefined
+        }
         primaryAction={
           tab === 'inbounds' ? (
             <Button
@@ -1122,6 +1177,23 @@ export function ProxiesPage() {
                   <div className="flex items-center gap-1">
                     <Button
                       size="xs"
+                      variant="outline"
+                      disabled={testingObId === ob.id}
+                      onClick={() => testOutbound(ob)}
+                      title={t('通过节点检测该出站连通性')}
+                    >
+                      <Activity
+                        className={cn(
+                          'h-3.5 w-3.5',
+                          testingObId === ob.id && 'animate-pulse text-primary'
+                        )}
+                      />
+                      <span>
+                        {testingObId === ob.id ? t('测试中') : t('测试')}
+                      </span>
+                    </Button>
+                    <Button
+                      size="xs"
                       variant="ghost"
                       onClick={() => {
                         setObImportText('');
@@ -1187,6 +1259,18 @@ export function ProxiesPage() {
                               +{extraCount}
                             </Chip>
                           )}
+                        </div>
+                      )}
+                      {obTestResults[ob.id] && (
+                        <div
+                          className={cn(
+                            'rounded-lg border px-2.5 py-1.5 font-mono text-[11px]',
+                            obTestResults[ob.id].ok
+                              ? 'border-success/30 bg-success/10 text-success-700 dark:text-success-400'
+                              : 'border-danger/30 bg-danger/10 text-danger-700 dark:text-danger-400'
+                          )}
+                        >
+                          {obTestResults[ob.id].output}
                         </div>
                       )}
                     </div>

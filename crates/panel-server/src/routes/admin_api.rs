@@ -1280,6 +1280,54 @@ pub async fn delete_outbound(
     Json(json!({ "ok": true })).into_response()
 }
 
+#[derive(Deserialize, Default)]
+pub struct TestOutboundReq {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+pub async fn test_outbound(
+    Path(id): Path<String>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    req: Option<Json<TestOutboundReq>>,
+) -> Response {
+    let outbounds = state.db.list_node_outbounds(None).await.unwrap_or_default();
+    let Some(ob) = outbounds.into_iter().find(|o| o.id == id) else {
+        return err_json(StatusCode::NOT_FOUND, "outbound not found");
+    };
+    let body = req.map(|Json(v)| v).unwrap_or_default();
+    let url = body
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+        .unwrap_or("https://cp.cloudflare.com/generate_204")
+        .to_string();
+    let timeout_ms = body.timeout_ms.unwrap_or(5000).clamp(1000, 15000);
+
+    match state
+        .hub
+        .exec_node_op(
+            &ob.node_id,
+            "test_outbound",
+            json!({
+                "tag": ob.tag,
+                "outbound_type": ob.outbound_type,
+                "settings": ob.settings,
+                "url": url,
+                "timeout_ms": timeout_ms,
+            }),
+        )
+        .await
+    {
+        Ok(res) => Json(json!(res)).into_response(),
+        Err(e) => err_json(StatusCode::GATEWAY_TIMEOUT, format!("{e:#}")),
+    }
+}
+
 pub async fn list_forwards(
     Query(q): Query<NodeFilterQuery>,
     _admin: AdminUser,
