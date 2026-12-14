@@ -409,6 +409,85 @@ function summarizeOutboundRules(rulesInput: any): {
   return { chips, totalRules: rules.length, extraCount };
 }
 
+function randomBase64Key(byteLen = 16): string {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+function protocolDefaultPreset(protocol: string): {
+  settings: Record<string, any>;
+  kernel?: string;
+} {
+  switch (protocol) {
+    case 'vless-reality':
+      return {
+        settings: {
+          server_name: 'www.tesla.com',
+          flow: 'xtls-rprx-vision',
+        },
+      };
+    case 'vless-xhttp':
+      return {
+        kernel: 'xray',
+        settings: { path: '/xhttp', host: '', mode: 'auto' },
+      };
+    case 'vless-ws':
+      return { settings: { path: '/ws', host: '' } };
+    case 'vless-grpc':
+      return { settings: { path: 'grpc' } };
+    case 'hy2':
+      return {
+        settings: {
+          up_mbps: 100,
+          down_mbps: 100,
+          obfs: '',
+          obfs_password: '',
+          masquerade: 'https://www.bing.com',
+        },
+      };
+    case 'tuic':
+      return { settings: { congestion_control: 'bbr' } };
+    case 'ss2022':
+      return {
+        settings: {
+          method: '2022-blake3-aes-128-gcm',
+          server_password: randomBase64Key(16),
+        },
+      };
+    case 'shadowtls':
+      return {
+        settings: {
+          version: 3,
+          handshake_server: 'www.microsoft.com',
+          handshake_port: 443,
+        },
+      };
+    case 'naive':
+      return { settings: {} };
+    case 'anytls':
+      return { settings: {} };
+    case 'trojan':
+      return { settings: {} };
+    case 'vmess':
+      return { settings: { network: 'ws', path: '/vmess', host: '' } };
+    case 'snell':
+      return { kernel: 'snell', settings: { psk: randomBase64Key(16) } };
+    case 'mieru':
+      return {
+        kernel: 'mieru',
+        settings: {
+          port_bindings: [{ port: 8443, protocol: 'TCP' }],
+          mtu: 1400,
+        },
+      };
+    default:
+      return { settings: {} };
+  }
+}
+
 export function ProxiesPage() {
   const { t } = useI18n();
   const [tab, setTab] = useState<'inbounds' | 'outbounds' | 'certs'>('inbounds');
@@ -1568,9 +1647,22 @@ export function ProxiesPage() {
             label={t('协议')}
             value={inbForm.protocol}
             disabled={!!inbForm.id}
-            onChange={(e) =>
-              setInbForm({ ...inbForm, protocol: e.target.value })
-            }
+            onChange={(e) => {
+              const nextProto = e.target.value;
+              const preset = protocolDefaultPreset(nextProto);
+              const isAutoTag =
+                !inbForm.tag ||
+                inbForm.tag === `${inbForm.protocol}-${inbForm.listen_port}`;
+              setInbForm({
+                ...inbForm,
+                protocol: nextProto,
+                kernel_type: preset.kernel ?? inbForm.kernel_type,
+                tag: isAutoTag
+                  ? `${nextProto}-${inbForm.listen_port}`
+                  : inbForm.tag,
+                settings: JSON.stringify(preset.settings, null, 2),
+              });
+            }}
           >
             <option value="vless-reality">VLESS Reality</option>
             <option value="vless-xhttp">VLESS xHTTP (Xray)</option>

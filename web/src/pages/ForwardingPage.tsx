@@ -654,7 +654,9 @@ export function ForwardingPage() {
                 setForm({
                   ...form,
                   target_inbound_id: e.target.value,
-                  target_host: targetNode?.public_host || form.target_host,
+                  target_host: form.target_host.trim()
+                    ? form.target_host
+                    : targetNode?.public_host || '',
                   target_port: inb?.listen_port || form.target_port,
                 });
               }}

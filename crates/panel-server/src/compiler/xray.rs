@@ -114,6 +114,7 @@ pub fn compile_xray_config(
             "ss2022" | "shadowsocks" => {
                 let method = s.get("method").and_then(|v| v.as_str()).unwrap_or("2022-blake3-aes-128-gcm");
                 let key_len = if method.contains("256") || method.contains("chacha20") { 32 } else { 16 };
+                let server_pw = s.get("server_password").and_then(|v| v.as_str()).unwrap_or("");
                 let clients: Vec<Value> = users
                     .iter()
                     .map(|u| {
@@ -128,16 +129,20 @@ pub fn compile_xray_config(
                         })
                     })
                     .collect();
+                let mut ss_settings = json!({
+                    "method": method,
+                    "clients": clients,
+                    "network": "tcp,udp"
+                });
+                if method.starts_with("2022-") && !server_pw.is_empty() {
+                    ss_settings["password"] = json!(server_pw);
+                }
                 json!({
                     "tag": inb.tag,
                     "listen": "::",
                     "port": inb.listen_port,
                     "protocol": "shadowsocks",
-                    "settings": {
-                        "method": method,
-                        "clients": clients,
-                        "network": "tcp,udp"
-                    }
+                    "settings": ss_settings
                 })
             }
             "vmess" => {
