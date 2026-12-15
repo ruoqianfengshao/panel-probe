@@ -5,7 +5,6 @@ import {
   ArrowRight,
   ArrowUp,
   Download,
-  GitBranch,
   Pencil,
   Plus,
   Trash2,
@@ -21,7 +20,6 @@ import { Modal } from '../components/ui/dialog';
 import { Input, Select, Switch, Textarea } from '../components/ui/input';
 import { toast } from '../components/ui/toast';
 import {
-  BentoCard,
   EmptyHint,
   ListGroup,
   ListRow,
@@ -290,58 +288,6 @@ export function ForwardingPage() {
         }
       />
 
-      {filtered.length > 0 && (
-        <BentoCard
-          title={
-            <span className="inline-flex items-center gap-1.5">
-              <GitBranch className="h-3.5 w-3.5 text-default-500" />
-              <span>{t('链路拓扑视图')}</span>
-            </span>
-          }
-          subtitle={t('入口节点 → 隧道传输模式 → 目标落地')}
-          contentClassName="p-0"
-        >
-          <div className="divide-y divide-divider/60">
-            {filtered.map((r) => {
-              const targetInb = inboundById(r.target_inbound_id);
-              const landingNode = targetInb
-                ? nodeName(targetInb.node_id)
-                : null;
-              return (
-                <div
-                  key={`topo-${r.id}`}
-                  className="flex flex-wrap items-center gap-2 px-4 py-3 text-xs"
-                >
-                  <Chip color="success" variant="flat" size="sm">
-                    {t('入口 {node}:{port}', { node: nodeName(r.node_id), port: r.listen_port })}
-                  </Chip>
-                  <ArrowRight className="h-3.5 w-3.5 text-default-400" />
-                  <span className="rounded-md border border-divider bg-background px-2 py-0.5 font-mono text-[11px] text-foreground">
-                    {(r.tunnel_mode || 'direct').toUpperCase()} ({r.protocol}) →{' '}
-                    {r.target_host}:{r.target_port}
-                  </span>
-                  {targetInb && (
-                    <>
-                      <ArrowRight className="h-3.5 w-3.5 text-default-400" />
-                      <Chip color="secondary" variant="flat" size="sm">
-                        {t('落地 {node} / {tag} ({protocol})', {
-                          node: landingNode,
-                          tag: targetInb.tag,
-                          protocol: targetInb.protocol,
-                        })}
-                      </Chip>
-                    </>
-                  )}
-                  <span className="ml-auto font-mono text-[11px] tabular-nums text-default-500">
-                    ↑ {formatBytes(r.up_bytes)} · ↓ {formatBytes(r.down_bytes)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </BentoCard>
-      )}
-
       {filtered.length === 0 ? (
         <EmptyHint
           icon={<Zap className="h-4 w-4" />}
@@ -352,6 +298,8 @@ export function ForwardingPage() {
         <ListGroup title={t('转发规则列表')} count={filtered.length}>
           {filtered.map((r, idx) => {
             const diag = diagMap[r.id];
+            const targetInb = inboundById(r.target_inbound_id);
+            const landingNode = targetInb ? nodeName(targetInb.node_id) : null;
             return (
               <ListRow
                 key={r.id}
@@ -386,9 +334,26 @@ export function ForwardingPage() {
                 }
                 meta={
                   <>
-                    <span className="font-mono text-foreground/80">
-                      {nodeName(r.node_id)}:{r.listen_port} → {r.target_host}:
-                      {r.target_port}
+                    <span className="inline-flex flex-wrap items-center gap-1.5">
+                      <Chip color="success" variant="flat" size="sm">
+                        {t('入口 {node}:{port}', { node: nodeName(r.node_id), port: r.listen_port })}
+                      </Chip>
+                      <ArrowRight className="h-3 w-3 text-default-400" />
+                      <span className="rounded border border-divider bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground/85">
+                        {(r.tunnel_mode || 'direct').toUpperCase()} ({r.protocol}) → {r.target_host}:{r.target_port}
+                      </span>
+                      {targetInb && (
+                        <>
+                          <ArrowRight className="h-3 w-3 text-default-400" />
+                          <Chip color="secondary" variant="flat" size="sm">
+                            {t('落地 {node} / {tag} ({protocol})', {
+                              node: landingNode,
+                              tag: targetInb.tag,
+                              protocol: targetInb.protocol,
+                            })}
+                          </Chip>
+                        </>
+                      )}
                     </span>
                     <span className="font-mono tabular-nums">
                       ↑ {formatBytes(r.up_bytes)} · ↓ {formatBytes(r.down_bytes)}

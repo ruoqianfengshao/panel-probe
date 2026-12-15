@@ -795,15 +795,6 @@ export function UsersPlansPage() {
                               </Chip>
                             )}
                           </div>
-                          <div className="mt-1 text-xs text-default-500">
-                            {t('套餐：{plan} · 到期：{date}', {
-                              plan: p?.name || t('自定义'),
-                              date: formatDateShort(u.expires_at),
-                            })}
-                            {u.max_pull_ips > 0
-                              ? t(' · 24h拉取≤{count}IP', { count: u.max_pull_ips })
-                              : ''}
-                          </div>
                         </div>
                       </div>
 
@@ -875,6 +866,16 @@ export function UsersPlansPage() {
                           <span>{t('分享')}</span>
                         </Button>
                       </div>
+                    </div>
+
+                    <div className="text-xs text-default-500">
+                      {t('套餐：{plan} · 到期：{date}', {
+                        plan: p?.name || t('自定义'),
+                        date: formatDateShort(u.expires_at),
+                      })}
+                      {u.max_pull_ips > 0
+                        ? t(' · 24h拉取≤{count}IP', { count: u.max_pull_ips })
+                        : ''}
                     </div>
 
                     <div className="space-y-1.5">
