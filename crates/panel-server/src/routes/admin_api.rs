@@ -1582,6 +1582,8 @@ pub struct UpsertPlanReq {
     pub sub_title: String,
     #[serde(default)]
     pub sub_show_userinfo: Option<bool>,
+    #[serde(default)]
+    pub sub_expire_notice: Option<bool>,
 }
 
 pub async fn upsert_plan(
@@ -1603,6 +1605,7 @@ pub async fn upsert_plan(
             req.default_template_id,
             req.sub_title,
             req.sub_show_userinfo,
+            req.sub_expire_notice,
         )
         .await
     {
@@ -1771,6 +1774,8 @@ pub struct UpdateMemberReq {
     pub sub_alias: Option<String>,
     #[serde(default)]
     pub speed_limit_mbps: Option<i64>,
+    #[serde(default)]
+    pub tg_chat_id: Option<String>,
 }
 fn default_active() -> String { "active".into() }
 
@@ -1808,6 +1813,9 @@ pub async fn update_user(
         if let Err(e) = state.db.update_user_alias_and_speed(&id, alias, speed).await {
             return err_json(StatusCode::BAD_REQUEST, format!("alias conflict or invalid: {e:#}"));
         }
+    }
+    if let Some(tg) = req.tg_chat_id {
+        let _ = state.db.update_user_tg_chat_id(&id, &tg).await;
     }
     state.sub_cache.invalidate();
     state.hub.sync_all_online(&state).await;

@@ -19,6 +19,8 @@ import {
 import { useI18n } from '../lib/i18n';
 import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
+import { Input } from '../components/ui/input';
+import { toast } from '../components/ui/toast';
 import { ProgressBar } from '../components/ui/primitives';
 import { BentoCard, EmptyHint, ListGroup, ListRow } from '../components/page-kit';
 
@@ -35,6 +37,8 @@ interface PortalData {
   pull_allowed: boolean;
   sub_open_until?: number | null;
   sub_url: string;
+  sub_notice_days?: number;
+  tg_chat_id?: string;
   nodes: { name: string; protocol: string; uri: string }[];
 }
 
@@ -43,12 +47,35 @@ export function PortalPage({ token }: { token: string }) {
   const [data, setData] = useState<PortalData | null>(null);
   const [err, setErr] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
+  const [tgInput, setTgInput] = useState('');
+  const [savingTg, setSavingTg] = useState(false);
 
   useEffect(() => {
     apiFetch<PortalData>(`/api/portal/${token}`, {}, true)
-      .then(setData)
+      .then((res) => {
+        setData(res);
+        setTgInput(res.tg_chat_id || '');
+      })
       .catch((e) => setErr(e.message || t('订阅不存在或已失效')));
   }, [token]);
+
+  async function saveTg(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingTg(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; tg_chat_id: string }>(
+        `/api/portal/${encodeURIComponent(token)}/tg`,
+        { method: 'POST', body: JSON.stringify({ tg_chat_id: tgInput }) },
+        true
+      );
+      setTgInput(res.tg_chat_id || '');
+      toast.success(t('Telegram 提醒已保存'));
+    } catch (err: any) {
+      toast.error(err.message || t('保存失败'));
+    } finally {
+      setSavingTg(false);
+    }
+  }
 
   async function handleCopy(key: string, value: string) {
     if (await copyText(value)) {
@@ -171,6 +198,52 @@ export function PortalPage({ token }: { token: string }) {
           </div>
         </BentoCard>
 
+        {/* Alert Banner when exhausted / near limit / expiring */}
+        {(() => {
+          const noticeDays = data.sub_notice_days ?? 15;
+          const nowSec = Math.floor(Date.now() / 1000);
+          const usedTotal = (data.traffic_used_up || 0) + (data.traffic_used_down || 0);
+          const isExhausted =
+            data.status === 'exhausted' ||
+            (data.traffic_limit_bytes > 0 && usedTotal >= data.traffic_limit_bytes);
+          const nearLimit =
+            !isExhausted &&
+            data.traffic_limit_bytes > 0 &&
+            usedTotal / data.traffic_limit_bytes >= 0.9;
+          const isExpired =
+            data.status === 'expired' ||
+            (!!data.expires_at && data.expires_at > 0 && data.expires_at <= nowSec);
+          const expDays =
+            !isExpired && data.expires_at && data.expires_at > nowSec
+              ? Math.ceil((data.expires_at - nowSec) / 86400)
+              : null;
+          const nearExpire = expDays !== null && expDays <= noticeDays;
+
+          if (!isExhausted && !nearLimit && !isExpired && !nearExpire) {
+            return null;
+          }
+          const isDanger = isExhausted || isExpired;
+          const msgs: string[] = [];
+          if (isExhausted) msgs.push(t('流量已耗尽，请联系管理员续费或重置流量'));
+          else if (nearLimit) msgs.push(t('流量已使用超过 90%，请注意余量'));
+          if (isExpired) msgs.push(t('套餐已到期，请联系管理员续期'));
+          else if (nearExpire && expDays !== null) {
+            msgs.push(t('套餐将于 {days} 天后到期，请及时续期', { days: expDays }));
+          }
+
+          return (
+            <div
+              className={`rounded-xl border px-4 py-3 text-xs font-medium ${
+                isDanger
+                  ? 'border-danger/40 bg-danger/10 text-danger'
+                  : 'border-warning/40 bg-warning/10 text-warning-700 dark:text-warning-400'
+              }`}
+            >
+              {msgs.join(' · ')}
+            </div>
+          );
+        })()}
+
         {/* Subscription Link & QR */}
         <BentoCard
           title={t('自适应订阅地址')}
@@ -281,6 +354,26 @@ export function PortalPage({ token }: { token: string }) {
               </span>
             </div>
           </div>
+        </BentoCard>
+
+        {/* Self-service Telegram Alert Binding */}
+        <BentoCard
+          title={t('Telegram 到期与流量提醒')}
+          subtitle={t('填写你的 Telegram Chat ID（可向 @userinfobot 发消息获取），流量耗尽或临近到期时 Bot 将私信通知')}
+        >
+          <form onSubmit={saveTg} className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
+            <div className="flex-1">
+              <Input
+                label={t('Telegram Chat ID')}
+                placeholder="123456789"
+                value={tgInput}
+                onChange={(e) => setTgInput(e.target.value)}
+              />
+            </div>
+            <Button type="submit" size="sm" disabled={savingTg}>
+              {savingTg ? t('保存中...') : t('保存提醒设置')}
+            </Button>
+          </form>
         </BentoCard>
 
         {/* Nodes List */}

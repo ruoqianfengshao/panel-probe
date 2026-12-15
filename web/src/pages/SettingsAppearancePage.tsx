@@ -29,6 +29,7 @@ export function SettingsAppearancePage({
   onSetCompactMode,
   collapsed,
   onSetCollapsed,
+  embedded = false,
 }: {
   themeMode: ThemeMode;
   onSetThemeMode: (v: ThemeMode) => void;
@@ -38,6 +39,7 @@ export function SettingsAppearancePage({
   onSetCompactMode: (v: boolean) => void;
   collapsed: boolean;
   onSetCollapsed: (v: boolean) => void;
+  embedded?: boolean;
 }) {
   const { lang, setLang, t } = useI18n();
 
@@ -49,19 +51,19 @@ export function SettingsAppearancePage({
     toast.success(t('已恢复默认外观设置'));
   }
 
-  return (
-    <PageShell>
-      <PageHeader
-        title={t('主题外观')}
-        subtitle={t('参考 flyx 主题体系：切换亮色/暗色/跟随系统、主题色系与界面密度（即时保存于浏览器）')}
-        actions={
-          <Button size="sm" variant="outline" onClick={resetAll}>
+  const body = (
+    <>
+      {embedded && (
+        <div className="mb-3 flex items-center justify-between">
+          <span className="text-xs text-default-500">
+            {t('切换亮色/暗色/跟随系统、主题色系与界面密度（即时保存于浏览器）')}
+          </span>
+          <Button size="xs" variant="outline" onClick={resetAll}>
             <RotateCcw className="h-3.5 w-3.5" />
             <span>{t('恢复默认')}</span>
           </Button>
-        }
-      />
-
+        </div>
+      )}
       <div className="grid gap-4 lg:grid-cols-2">
         <BentoCard
           title={
@@ -284,6 +286,24 @@ export function SettingsAppearancePage({
           </div>
         </BentoCard>
       </div>
+    </>
+  );
+
+  if (embedded) return body;
+
+  return (
+    <PageShell>
+      <PageHeader
+        title={t('主题外观')}
+        subtitle={t('参考 flyx 主题体系：切换亮色/暗色/跟随系统、主题色系与界面密度（即时保存于浏览器）')}
+        actions={
+          <Button size="sm" variant="outline" onClick={resetAll}>
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>{t('恢复默认')}</span>
+          </Button>
+        }
+      />
+      {body}
     </PageShell>
   );
 }

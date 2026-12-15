@@ -457,12 +457,36 @@ pub async fn portal_overview(SessionUser(user): SessionUser, State(state): State
             "forward_limit_bytes": user.forward_limit_bytes.unwrap_or(0),
             "max_forward_rules": user.max_forward_rules,
             "expires_at": user.expires_at,
+            "tg_chat_id": user.tg_chat_id,
         },
         "forwards": forwards,
         "available_nodes": available_nodes,
         "sub_nodes": sub_nodes,
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct MemberUpdateTgReq {
+    #[serde(default)]
+    pub tg_chat_id: String,
+}
+
+pub async fn member_update_tg(
+    SessionUser(user): SessionUser,
+    State(state): State<AppState>,
+    Json(req): Json<MemberUpdateTgReq>,
+) -> Response {
+    let clean = req.tg_chat_id.trim();
+    if !clean.is_empty()
+        && (clean.len() > 64 || !clean.chars().all(|c| c.is_ascii_digit() || c == '-'))
+    {
+        return err_json(StatusCode::BAD_REQUEST, "invalid Telegram Chat ID");
+    }
+    if let Err(e) = state.db.update_user_tg_chat_id(&user.id, clean).await {
+        return err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
+    }
+    Json(json!({ "ok": true, "tg_chat_id": clean })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1157,6 +1181,7 @@ pub async fn site_info(State(state): State<AppState>) -> Response {
     Json(json!({
         "app_name": str_or("app_name", "Panel-Probe"),
         "app_subtitle": str_or("app_subtitle", "multi-core admin"),
+        "app_favicon": str_or("app_favicon", ""),
         "hide_footer_brand": bool_or("hide_footer_brand", false),
         "github_login_enabled": github_login_enabled,
         "disable_password_login": bool_or("disable_password_login", false),

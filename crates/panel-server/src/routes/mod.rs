@@ -31,6 +31,7 @@ pub fn build_admin_api_router() -> Router<AppState> {
         .route("/auth/totp/enable", post(ext_api::totp_enable))
         .route("/auth/totp/disable", post(ext_api::totp_disable))
         .route("/portal/overview", get(ext_api::portal_overview))
+        .route("/portal/tg", post(ext_api::member_update_tg))
         .route(
             "/portal/forwards",
             post(ext_api::member_upsert_forward),
@@ -193,6 +194,7 @@ pub fn build_main_router(state: AppState, include_admin: bool) -> Router {
         // Public subscription & friend portal
         .route("/s/{token}", get(public::subscription_handler))
         .route("/api/portal/{token}", get(public::portal_info_handler))
+        .route("/api/portal/{token}/tg", post(public::portal_update_tg_handler))
         .route("/api/site-info", get(ext_api::site_info))
         .route("/.well-known/acme-challenge/{token}", get(public::acme_http01_challenge))
         .route("/api/federation/v1/nodes", get(ext_api::federation_gateway_nodes))

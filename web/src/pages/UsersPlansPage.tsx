@@ -102,6 +102,8 @@ export function UsersPlansPage() {
     speed_limit_mbps: number;
     sub_title: string;
     sub_show_userinfo: '' | 'true' | 'false';
+    sub_expire_notice: '' | 'true' | 'false';
+    tg_chat_id: string;
     plan_id: string;
     traffic_gb: string;
     max_concurrent_ips: string;
@@ -119,6 +121,8 @@ export function UsersPlansPage() {
     speed_limit_mbps: 0,
     sub_title: '',
     sub_show_userinfo: '',
+    sub_expire_notice: '',
+    tg_chat_id: '',
     plan_id: '',
     traffic_gb: '',
     max_concurrent_ips: '',
@@ -155,6 +159,7 @@ export function UsersPlansPage() {
     default_template_id: 'sub-tpl-mihomo-default',
     sub_title: '',
     sub_show_userinfo: '' as '' | 'true' | 'false',
+    sub_expire_notice: '' as '' | 'true' | 'false',
   });
 
   async function load(
@@ -265,6 +270,13 @@ export function UsersPlansPage() {
             : cfg.sub_show_userinfo === false
               ? 'false'
               : '',
+        sub_expire_notice:
+          cfg.sub_expire_notice === true
+            ? 'true'
+            : cfg.sub_expire_notice === false
+              ? 'false'
+              : '',
+        tg_chat_id: u.tg_chat_id || '',
         plan_id: u.plan_id || '',
         traffic_gb:
           u.traffic_limit_bytes != null
@@ -300,6 +312,10 @@ export function UsersPlansPage() {
               subCfgForm.sub_show_userinfo === ''
                 ? null
                 : subCfgForm.sub_show_userinfo === 'true',
+            sub_expire_notice:
+              subCfgForm.sub_expire_notice === ''
+                ? null
+                : subCfgForm.sub_expire_notice === 'true',
           }),
         }),
         apiFetch(`/users/${subCfgUser.id}/sub-meta`, {
@@ -338,6 +354,7 @@ export function UsersPlansPage() {
             notes: subCfgUser.notes,
             sub_alias: subCfgForm.sub_alias,
             speed_limit_mbps: Number(subCfgForm.speed_limit_mbps || 0),
+            tg_chat_id: subCfgForm.tg_chat_id,
           }),
         }),
       ]);
@@ -481,6 +498,10 @@ export function UsersPlansPage() {
             pForm.sub_show_userinfo === ''
               ? null
               : pForm.sub_show_userinfo === 'true',
+          sub_expire_notice:
+            pForm.sub_expire_notice === ''
+              ? null
+              : pForm.sub_expire_notice === 'true',
         }),
       });
       setShowPlan(false);
@@ -655,6 +676,7 @@ export function UsersPlansPage() {
                     templates[0]?.id || 'sub-tpl-mihomo-default',
                   sub_title: '',
                   sub_show_userinfo: '',
+                  sub_expire_notice: '',
                 });
                 setShowPlan(true);
               }}
@@ -1046,6 +1068,12 @@ export function UsersPlansPage() {
                               : p.sub_show_userinfo === false
                                 ? 'false'
                                 : '',
+                          sub_expire_notice:
+                            p.sub_expire_notice === true
+                              ? 'true'
+                              : p.sub_expire_notice === false
+                                ? 'false'
+                                : '',
                         });
                         setShowPlan(true);
                       }}
@@ -1366,7 +1394,7 @@ export function UsersPlansPage() {
             </option>
           ))}
         </Select>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-3 gap-3">
           <Input
             label={t('套餐订阅名称（留空继承系统默认）')}
             placeholder={t('支持 {username} 变量')}
@@ -1386,6 +1414,20 @@ export function UsersPlansPage() {
             <option value="">{t('继承系统默认')}</option>
             <option value="true">{t('展示')}</option>
             <option value="false">{t('隐藏')}</option>
+          </Select>
+          <Select
+            label={t('订阅到期/耗尽提醒节点')}
+            value={pForm.sub_expire_notice}
+            onChange={(e) =>
+              setPForm({
+                ...pForm,
+                sub_expire_notice: e.target.value as '' | 'true' | 'false',
+              })
+            }
+          >
+            <option value="">{t('继承系统默认')}</option>
+            <option value="true">{t('开启')}</option>
+            <option value="false">{t('关闭')}</option>
           </Select>
         </div>
       </Modal>
@@ -1494,6 +1536,31 @@ export function UsersPlansPage() {
             <option value="true">{t('强制展示')}</option>
             <option value="false">{t('强制隐藏')}</option>
           </Select>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Select
+            label={t('订阅到期/耗尽提醒节点')}
+            value={subCfgForm.sub_expire_notice}
+            onChange={(e) =>
+              setSubCfgForm({
+                ...subCfgForm,
+                sub_expire_notice: e.target.value as '' | 'true' | 'false',
+              })
+            }
+          >
+            <option value="">{t('继承套餐 / 系统默认')}</option>
+            <option value="true">{t('强制开启')}</option>
+            <option value="false">{t('强制关闭')}</option>
+          </Select>
+          <Input
+            label={t('用户 Telegram Chat ID（用于到期/耗尽私信提醒）')}
+            placeholder="123456789"
+            value={subCfgForm.tg_chat_id}
+            onChange={(e) =>
+              setSubCfgForm({ ...subCfgForm, tg_chat_id: e.target.value })
+            }
+          />
         </div>
 
         <div className="grid grid-cols-3 gap-3">

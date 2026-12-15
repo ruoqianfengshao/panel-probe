@@ -8,6 +8,7 @@ export type AccentThemeId = 'default' | 'ocean' | 'emerald' | 'violet' | 'amber'
 export interface SiteInfo {
   app_name: string;
   app_subtitle: string;
+  app_favicon?: string;
   hide_footer_brand: boolean;
   github_login_enabled: boolean;
   disable_password_login: boolean;

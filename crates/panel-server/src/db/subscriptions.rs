@@ -344,13 +344,14 @@ impl Db {
             let row = conn
                 .query_row(
                     "SELECT user_id, external_source_ids, hidden_inbound_ids, sub_template_id,
-                            sub_title, sub_show_userinfo
+                            sub_title, sub_show_userinfo, sub_expire_notice
                      FROM user_sub_configs WHERE user_id = ?1",
                     params![uid],
                     |r| {
                         let ext_str: String = r.get(1)?;
                         let hid_str: String = r.get(2)?;
                         let show_ui_int: Option<i64> = r.get(5)?;
+                        let exp_notice_int: Option<i64> = r.get(6)?;
                         Ok(UserSubConfigRow {
                             user_id: r.get(0)?,
                             external_source_ids: serde_json::from_str(&ext_str).unwrap_or_default(),
@@ -358,6 +359,7 @@ impl Db {
                             sub_template_id: r.get(3)?,
                             sub_title: r.get(4)?,
                             sub_show_userinfo: show_ui_int.map(|v| v != 0),
+                            sub_expire_notice: exp_notice_int.map(|v| v != 0),
                         })
                     },
                 )
@@ -369,6 +371,7 @@ impl Db {
                 sub_template_id: None,
                 sub_title: String::new(),
                 sub_show_userinfo: None,
+                sub_expire_notice: None,
             }))
         })
         .await
@@ -378,17 +381,19 @@ impl Db {
         let ext_str = serde_json::to_string(&cfg.external_source_ids)?;
         let hid_str = serde_json::to_string(&cfg.hidden_inbound_ids)?;
         let show_ui_int = cfg.sub_show_userinfo.map(|b| if b { 1i64 } else { 0i64 });
+        let exp_notice_int = cfg.sub_expire_notice.map(|b| if b { 1i64 } else { 0i64 });
         self.write(move |conn| {
             conn.execute(
-                "INSERT INTO user_sub_configs (user_id, external_source_ids, hidden_inbound_ids, sub_template_id, sub_title, sub_show_userinfo)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO user_sub_configs (user_id, external_source_ids, hidden_inbound_ids, sub_template_id, sub_title, sub_show_userinfo, sub_expire_notice)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(user_id) DO UPDATE SET
                    external_source_ids=excluded.external_source_ids,
                    hidden_inbound_ids=excluded.hidden_inbound_ids,
                    sub_template_id=excluded.sub_template_id,
                    sub_title=excluded.sub_title,
-                   sub_show_userinfo=excluded.sub_show_userinfo",
-                params![cfg.user_id, ext_str, hid_str, cfg.sub_template_id, cfg.sub_title, show_ui_int],
+                   sub_show_userinfo=excluded.sub_show_userinfo,
+                   sub_expire_notice=excluded.sub_expire_notice",
+                params![cfg.user_id, ext_str, hid_str, cfg.sub_template_id, cfg.sub_title, show_ui_int, exp_notice_int],
             )?;
             Ok(())
         })

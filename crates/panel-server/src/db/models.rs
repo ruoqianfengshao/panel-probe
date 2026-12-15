@@ -142,6 +142,8 @@ pub struct PlanRow {
     pub sub_title: String,
     #[serde(default)]
     pub sub_show_userinfo: Option<bool>,
+    #[serde(default)]
+    pub sub_expire_notice: Option<bool>,
     pub created_at: i64,
 }
 
@@ -179,6 +181,8 @@ pub struct UserRow {
     pub sub_sort_order: i64,
     pub status: String,
     pub notes: String,
+    #[serde(default)]
+    pub tg_chat_id: String,
     pub created_at: i64,
 }
 
@@ -238,6 +242,8 @@ pub struct UserSubConfigRow {
     pub sub_title: String,
     #[serde(default)]
     pub sub_show_userinfo: Option<bool>,
+    #[serde(default)]
+    pub sub_expire_notice: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

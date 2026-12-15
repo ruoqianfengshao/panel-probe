@@ -248,6 +248,53 @@ impl Db {
         .await
     }
 
+    /// Finds active users expiring within `notice_days` who haven't been notified in this window yet,
+    /// marks `last_expiry_notified_at`, and returns `(username, tg_chat_id, expires_at)`.
+    pub async fn claim_expiring_users_for_notice(
+        &self,
+        notice_days: i64,
+    ) -> Result<Vec<(String, String, i64)>> {
+        let now = Utc::now().timestamp();
+        let window_secs = notice_days.max(1) * 86400;
+        let deadline = now + window_secs;
+        let cooldown = now - window_secs;
+
+        self.write(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, username, tg_chat_id, expires_at
+                 FROM users
+                 WHERE status = 'active'
+                   AND expires_at IS NOT NULL
+                   AND expires_at > ?1
+                   AND expires_at <= ?2
+                   AND (last_expiry_notified_at IS NULL OR last_expiry_notified_at < ?3)",
+            )?;
+            let rows = stmt.query_map(params![now, deadline, cooldown], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            let mut ids = Vec::new();
+            for r in rows {
+                let (id, username, tg_chat_id, exp) = r?;
+                ids.push(id);
+                out.push((username, tg_chat_id, exp));
+            }
+            for id in ids {
+                conn.execute(
+                    "UPDATE users SET last_expiry_notified_at = ?2 WHERE id = ?1",
+                    params![id, now],
+                )?;
+            }
+            Ok(out)
+        })
+        .await
+    }
+
     pub async fn get_daily_traffic(&self, days: i64) -> Result<Vec<TrafficDailyRow>> {
         let cutoff = (Utc::now() - chrono::Duration::days(days.clamp(1, 90)))
             .format("%Y-%m-%d")

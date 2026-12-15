@@ -16,6 +16,7 @@ use crate::auth::client_ip;
 use crate::subscription::render::node_to_share_uri;
 use crate::subscription::{
     build_user_nodes, detect_client_from_ua, generate_user_subscription, is_browser_ua,
+    make_notice_node, render_user_subscription_with_notices,
 };
 use crate::AppState;
 
@@ -126,7 +127,47 @@ pub async fn subscription_handler(
     let now = Utc::now().timestamp();
     let client = detect_client_from_ua(ua, query.client.as_deref());
     let ip_str = ip.to_string();
-    if user.status != "active" {
+
+    let plan = match &user.plan_id {
+        Some(pid) => state.db.get_plan(pid).await.ok().flatten(),
+        None => None,
+    };
+    let user_cfg = state.db.get_user_sub_config(&user.id).await.ok();
+    let sys_expire_notice = state
+        .db
+        .get_setting("sub_expire_notice")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let show_notice = user_cfg
+        .as_ref()
+        .and_then(|c| c.sub_expire_notice)
+        .or_else(|| plan.as_ref().and_then(|p| p.sub_expire_notice))
+        .unwrap_or(sys_expire_notice);
+    let notice_days = state
+        .db
+        .get_setting("sub_notice_days")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_i64())
+        .unwrap_or(15)
+        .max(1);
+
+    let plan_limit = plan.as_ref().map(|p| p.traffic_limit_bytes).unwrap_or(0);
+    let effective_limit = user.traffic_limit_bytes.unwrap_or(plan_limit).max(0);
+    let used_total = (user.traffic_used_up + user.traffic_used_down).max(0);
+    let is_exhausted =
+        user.status == "exhausted" || (effective_limit > 0 && used_total >= effective_limit);
+    let is_expired = user.status == "expired"
+        || user.expires_at.is_some_and(|exp| exp > 0 && exp <= now);
+
+    let allow_notice_only =
+        show_notice && (user.status == "exhausted" || user.status == "expired");
+
+    if user.status != "active" && !allow_notice_only {
         let _ = state
             .db
             .record_sub_pull(
@@ -218,15 +259,63 @@ pub async fn subscription_handler(
 
     let base_url = effective_sub_base_url(&state, &headers).await;
 
-    let (mut body, etag, content_type) =
-        match generate_user_subscription(&state.db, &state.sub_cache, &user, &client, &base_url).await
+    let mut notice_nodes = Vec::new();
+    let mut replace_real_nodes = false;
+    if show_notice {
+        if is_exhausted {
+            notice_nodes.push(make_notice_node("⚠️ 流量已耗尽，请联系管理员续费".into()));
+            replace_real_nodes = true;
+        } else if is_expired {
+            notice_nodes.push(make_notice_node("⚠️ 套餐已到期，请联系管理员续费".into()));
+            replace_real_nodes = true;
+        } else {
+            if let Some(exp) = user.expires_at.filter(|e| *e > now) {
+                let rem_secs = exp - now;
+                if rem_secs <= notice_days * 86400 {
+                    let days_left = ((rem_secs + 86399) / 86400).max(1);
+                    let date_str = chrono::DateTime::from_timestamp(exp, 0)
+                        .map(|dt| dt.format("%Y-%m-%d").to_string())
+                        .unwrap_or_default();
+                    notice_nodes.push(make_notice_node(format!(
+                        "⏳ 套餐将于 {days_left} 天后到期 ({date_str})"
+                    )));
+                }
+            }
+            if effective_limit > 0 && used_total.saturating_mul(10) >= effective_limit.saturating_mul(9) {
+                let pct = ((used_total as f64 / effective_limit as f64) * 100.0).min(99.9);
+                notice_nodes.push(make_notice_node(format!(
+                    "⚠️ 流量即将耗尽（已用 {pct:.0}%）"
+                )));
+            }
+        }
+    }
+
+    let (mut body, etag, content_type) = if notice_nodes.is_empty() && !replace_real_nodes {
+        match generate_user_subscription(&state.db, &state.sub_cache, &user, &client, &base_url).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!("subscription render failed: {e:#}");
+                return (StatusCode::INTERNAL_SERVER_ERROR, "render error").into_response();
+            }
+        }
+    } else {
+        match render_user_subscription_with_notices(
+            &state.db,
+            &user,
+            &client,
+            &base_url,
+            notice_nodes,
+            replace_real_nodes,
+        )
+        .await
         {
             Ok(v) => v,
             Err(e) => {
                 tracing::error!("subscription render failed: {e:#}");
                 return (StatusCode::INTERNAL_SERVER_ERROR, "render error").into_response();
             }
-        };
+        }
+    };
 
     // Record pull log & audit log
     let _ = state
@@ -252,12 +341,6 @@ pub async fn subscription_handler(
         .await;
 
     // Check ETag after resolving title & userinfo so header changes bust 304 caches
-    let plan = match &user.plan_id {
-        Some(pid) => state.db.get_plan(pid).await.ok().flatten(),
-        None => None,
-    };
-    let user_cfg = state.db.get_user_sub_config(&user.id).await.ok();
-
     let sys_show_userinfo = state
         .db
         .get_setting("sub_show_userinfo")
@@ -410,6 +493,16 @@ pub async fn portal_info_handler(
     )
     .await;
 
+    let sub_notice_days = state
+        .db
+        .get_setting("sub_notice_days")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_i64())
+        .unwrap_or(15)
+        .max(1);
+
     Json(json!({
         "username": user.username,
         "status": user.status,
@@ -423,9 +516,52 @@ pub async fn portal_info_handler(
         "sub_open_until": user.sub_open_until,
         "sub_url": sub_url,
         "sub_title": sub_title,
+        "sub_notice_days": sub_notice_days,
+        "tg_chat_id": user.tg_chat_id,
         "nodes": share_links
     }))
     .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdatePortalTgReq {
+    #[serde(default)]
+    pub tg_chat_id: String,
+}
+
+/// Public self-service Telegram Chat ID binding (`POST /api/portal/:token/tg`).
+pub async fn portal_update_tg_handler(
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    State(state): State<AppState>,
+    Json(req): Json<UpdatePortalTgReq>,
+) -> Response {
+    let ip = client_ip(&headers, peer.as_ref());
+    if !state.sub_limiter.allow(ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
+    }
+    let Ok(Some(user)) = state.db.get_user_by_sub_token(&token).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "invalid token" }))).into_response();
+    };
+    let clean = req.tg_chat_id.trim();
+    if !clean.is_empty()
+        && (clean.len() > 64 || !clean.chars().all(|c| c.is_ascii_digit() || c == '-'))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid Telegram Chat ID" })),
+        )
+            .into_response();
+    }
+    if let Err(e) = state.db.update_user_tg_chat_id(&user.id, clean).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e:#}") })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true, "tg_chat_id": clean })).into_response()
 }
 
 /// Zero-copy streaming handler for locally cached rule-providers (`GET /rules/:name`).

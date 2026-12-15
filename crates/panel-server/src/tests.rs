@@ -248,6 +248,7 @@ mod tests {
                 None,
                 "PlanSub-{username}".into(),
                 Some(true),
+                None,
             )
             .await
             .unwrap();
@@ -283,6 +284,7 @@ mod tests {
                 sub_template_id: None,
                 sub_title: "UserVIP".into(),
                 sub_show_userinfo: Some(false),
+                sub_expire_notice: None,
             })
             .await
             .unwrap();
@@ -319,6 +321,7 @@ mod tests {
                 sub_template_id: None,
                 sub_title: String::new(),
                 sub_show_userinfo: None,
+                sub_expire_notice: None,
             })
             .await
             .unwrap();
@@ -335,6 +338,127 @@ mod tests {
                 None,
                 String::new(),
                 None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // 5d. Verify near-expiry (within default 15 days) prepends notice node & exhausted user returns notice-only when enabled
+        let near_exp = chrono::Utc::now().timestamp() + 5 * 86400;
+        state
+            .db
+            .update_member(
+                &user.id,
+                user.plan_id.clone(),
+                true,
+                None,
+                user.traffic_limit_bytes,
+                Some(near_exp),
+                user.max_concurrent_ips,
+                "active",
+                "",
+            )
+            .await
+            .unwrap();
+        let resp_exp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/s/{sub_tok}"))
+                    .header(header::USER_AGENT, "Shadowrocket/2100")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_exp.status(), StatusCode::OK);
+        let exp_b64 = axum::body::to_bytes(resp_exp.into_body(), 1024 * 1024).await.unwrap();
+        let exp_plain = String::from_utf8(
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &exp_b64).unwrap(),
+        )
+        .unwrap();
+        assert!(exp_plain.contains("%E5%A5%97%E9%A4%90%E5%B0%86%E4%BA%8E")); // "套餐将于"
+        assert!(exp_plain.contains("hk.example.com"));
+
+        // Claim expiring users for notice should return zhangsan once, and not twice
+        let claimed = state.db.claim_expiring_users_for_notice(15).await.unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].0, "zhangsan");
+        let claimed_again = state.db.claim_expiring_users_for_notice(15).await.unwrap();
+        assert!(claimed_again.is_empty());
+
+        // Mark user exhausted: with sub_expire_notice=true returns 200 notice-only; with false returns 403
+        state
+            .db
+            .update_member(
+                &user.id,
+                user.plan_id.clone(),
+                true,
+                None,
+                user.traffic_limit_bytes,
+                Some(near_exp),
+                user.max_concurrent_ips,
+                "exhausted",
+                "",
+            )
+            .await
+            .unwrap();
+        let resp_exh = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/s/{sub_tok}"))
+                    .header(header::USER_AGENT, "Shadowrocket/2100")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_exh.status(), StatusCode::OK);
+        let exh_b64 = axum::body::to_bytes(resp_exh.into_body(), 1024 * 1024).await.unwrap();
+        let exh_plain = String::from_utf8(
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &exh_b64).unwrap(),
+        )
+        .unwrap();
+        assert!(exh_plain.contains("127.0.0.1:65535"));
+        assert!(!exh_plain.contains("hk.example.com"));
+
+        state
+            .db
+            .set_setting("sub_expire_notice", serde_json::json!(false))
+            .await
+            .unwrap();
+        let resp_exh_off = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/s/{sub_tok}"))
+                    .header(header::USER_AGENT, "Shadowrocket/2100")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_exh_off.status(), StatusCode::FORBIDDEN);
+
+        // Restore active state and default sub_expire_notice
+        state
+            .db
+            .set_setting("sub_expire_notice", serde_json::json!(true))
+            .await
+            .unwrap();
+        state
+            .db
+            .update_member(
+                &user.id,
+                user.plan_id.clone(),
+                true,
+                None,
+                user.traffic_limit_bytes,
+                user.expires_at,
+                user.max_concurrent_ips,
+                "active",
+                "",
             )
             .await
             .unwrap();

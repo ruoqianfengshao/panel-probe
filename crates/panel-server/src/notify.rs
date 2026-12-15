@@ -13,6 +13,7 @@ pub struct AlertEvent {
     pub title: String,
     pub message: String,
     pub level: String, // info | warn | critical
+    pub target_tg_chat_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -30,6 +31,15 @@ impl Notifier {
 
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                let bot_token = get_str(&db, "telegram_bot_token").await;
+                if let Some(direct_chat) = ev.target_tg_chat_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !bot_token.is_empty() {
+                        let text = format!("{}\n{}", ev.title, ev.message);
+                        send_tg_text(&http, &bot_token, direct_chat, &text).await;
+                    }
+                    continue;
+                }
+
                 if !get_bool(&db, "notify_enabled", true).await && ev.event_key != "test" {
                     continue;
                 }
@@ -41,7 +51,6 @@ impl Notifier {
                     }
                 }
 
-                let bot_token = get_str(&db, "telegram_bot_token").await;
                 let chat_id = get_str(&db, "telegram_chat_id").await;
                 let webhook = get_str(&db, "webhook_url").await;
                 let allow_local = get_bool(&db, "fetch_allow_local", false).await;
@@ -90,6 +99,22 @@ impl Notifier {
             level: level.to_string(),
             title: title.into(),
             message: message.into(),
+            target_tg_chat_id: None,
+        });
+    }
+
+    pub fn send_direct_tg(
+        &self,
+        chat_id: impl Into<String>,
+        title: impl Into<String>,
+        message: impl Into<String>,
+    ) {
+        let _ = self.tx.try_send(AlertEvent {
+            event_key: "direct_user".into(),
+            level: "info".into(),
+            title: title.into(),
+            message: message.into(),
+            target_tg_chat_id: Some(chat_id.into()),
         });
     }
 }

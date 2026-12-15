@@ -37,6 +37,8 @@ export function MemberPortalPage({
 }) {
   const { t } = useI18n();
   const [data, setData] = useState<any>(null);
+  const [tgInput, setTgInput] = useState('');
+  const [savingTg, setSavingTg] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [copied, setCopied] = useState('');
   const [form, setForm] = useState({
@@ -54,6 +56,7 @@ export function MemberPortalPage({
     try {
       const res = await apiFetch('/portal/overview');
       setData(res);
+      setTgInput(res?.user?.tg_chat_id || '');
       if (!form.node_id && res.available_nodes?.length) {
         setForm((f) => ({ ...f, node_id: res.available_nodes[0].id }));
       }
@@ -241,6 +244,45 @@ export function MemberPortalPage({
         )
       ) : (
         <div className="space-y-4">
+          {(() => {
+            const nowSec = Math.floor(Date.now() / 1000);
+            const isExhausted =
+              u.status === 'exhausted' ||
+              (u.traffic_limit_bytes > 0 && subUsed >= u.traffic_limit_bytes);
+            const nearLimit =
+              !isExhausted &&
+              u.traffic_limit_bytes > 0 &&
+              subUsed / u.traffic_limit_bytes >= 0.9;
+            const isExpired =
+              u.status === 'expired' ||
+              (!!u.expires_at && u.expires_at > 0 && u.expires_at <= nowSec);
+            const expDays =
+              !isExpired && u.expires_at && u.expires_at > nowSec
+                ? Math.ceil((u.expires_at - nowSec) / 86400)
+                : null;
+            const nearExpire = expDays !== null && expDays <= 15;
+            if (!isExhausted && !nearLimit && !isExpired && !nearExpire) return null;
+            const isDanger = isExhausted || isExpired;
+            const msgs: string[] = [];
+            if (isExhausted) msgs.push(t('流量已耗尽，请联系管理员续费或重置流量'));
+            else if (nearLimit) msgs.push(t('流量已使用超过 90%，请注意余量'));
+            if (isExpired) msgs.push(t('套餐已到期，请联系管理员续期'));
+            else if (nearExpire && expDays !== null) {
+              msgs.push(t('套餐将于 {days} 天后到期，请及时续期', { days: expDays }));
+            }
+            return (
+              <div
+                className={`rounded-xl border px-4 py-3 text-xs font-medium ${
+                  isDanger
+                    ? 'border-danger/40 bg-danger/10 text-danger'
+                    : 'border-warning/40 bg-warning/10 text-warning-700 dark:text-warning-400'
+                }`}
+              >
+                {msgs.join(' · ')}
+              </div>
+            );
+          })()}
+
           {u.traffic_limit_bytes > 0 && (
             <BentoCard title={t('订阅流量配额进度')}>
               <ProgressBar value={subUsed} max={u.traffic_limit_bytes} />
@@ -319,6 +361,43 @@ export function MemberPortalPage({
                 <QRCodeSVG value={subUrl} size={130} />
               </div>
             </div>
+          </BentoCard>
+
+          <BentoCard
+            title={t('Telegram 到期与流量提醒')}
+            subtitle={t('填写你的 Telegram Chat ID（可向 @userinfobot 发消息获取），流量耗尽或临近到期时 Bot 将私信通知')}
+          >
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSavingTg(true);
+                try {
+                  const res = await apiFetch<{ ok: boolean; tg_chat_id: string }>('/portal/tg', {
+                    method: 'POST',
+                    body: JSON.stringify({ tg_chat_id: tgInput }),
+                  });
+                  setTgInput(res.tg_chat_id || '');
+                  toast.success(t('Telegram 提醒已保存'));
+                } catch (err: any) {
+                  toast.error(err.message || t('保存失败'));
+                } finally {
+                  setSavingTg(false);
+                }
+              }}
+              className="flex flex-col gap-2.5 sm:flex-row sm:items-end"
+            >
+              <div className="flex-1">
+                <Input
+                  label={t('Telegram Chat ID')}
+                  placeholder="123456789"
+                  value={tgInput}
+                  onChange={(e) => setTgInput(e.target.value)}
+                />
+              </div>
+              <Button type="submit" size="sm" disabled={savingTg}>
+                {savingTg ? t('保存中...') : t('保存提醒设置')}
+              </Button>
+            </form>
           </BentoCard>
 
           <ListGroup title={t('可用节点')} count={(data.sub_nodes || []).length}>

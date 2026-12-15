@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS plans (
     default_template_id TEXT,
     sub_title           TEXT NOT NULL DEFAULT '',
     sub_show_userinfo   INTEGER,
+    sub_expire_notice   INTEGER,
     created_at          INTEGER NOT NULL
 );
 
@@ -166,6 +167,8 @@ CREATE TABLE IF NOT EXISTS users (
     sub_sort_order      INTEGER NOT NULL DEFAULT 0,
     status              TEXT NOT NULL DEFAULT 'active',
     notes               TEXT NOT NULL DEFAULT '',
+    tg_chat_id          TEXT NOT NULL DEFAULT '',
+    last_expiry_notified_at INTEGER,
     created_at          INTEGER NOT NULL
 );
 
@@ -228,7 +231,8 @@ CREATE TABLE IF NOT EXISTS user_sub_configs (
     hidden_inbound_ids  TEXT NOT NULL DEFAULT '[]',
     sub_template_id     TEXT REFERENCES sub_templates(id) ON DELETE SET NULL,
     sub_title           TEXT NOT NULL DEFAULT '',
-    sub_show_userinfo   INTEGER
+    sub_show_userinfo   INTEGER,
+    sub_expire_notice   INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS traffic_daily_stats (
@@ -297,6 +301,8 @@ CREATE TABLE IF NOT EXISTS federation_shares (
     used_bytes          INTEGER NOT NULL DEFAULT 0,
     enabled             INTEGER NOT NULL DEFAULT 1,
     notes               TEXT NOT NULL DEFAULT '',
+    tg_chat_id          TEXT NOT NULL DEFAULT '',
+    last_expiry_notified_at INTEGER,
     created_at          INTEGER NOT NULL
 );
 

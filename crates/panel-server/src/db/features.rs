@@ -393,7 +393,7 @@ impl Db {
             ))?;
             stmt.query_row(params![username], |r| {
                 let u = map_user(r)?;
-                let hash: String = r.get(33)?;
+                let hash: String = r.get(34)?;
                 Ok((u, hash))
             })
             .optional()

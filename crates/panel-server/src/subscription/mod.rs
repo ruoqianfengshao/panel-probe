@@ -340,6 +340,69 @@ fn inbound_to_proxy_node(
     }
 }
 
+pub fn make_notice_node(name: String) -> ProxyNode {
+    ProxyNode {
+        name: sanitize_node_name(&name),
+        protocol: "ss".into(),
+        server: "127.0.0.1".into(),
+        port: 65535,
+        uuid: String::new(),
+        username: String::new(),
+        password: "notice-only-no-traffic".into(),
+        method: "aes-256-gcm".into(),
+        flow: String::new(),
+        network: "tcp".into(),
+        tls: false,
+        sni: String::new(),
+        skip_cert_verify: false,
+        reality_public_key: String::new(),
+        reality_short_id: String::new(),
+        ws_path: String::new(),
+        alpn: Vec::new(),
+        up_mbps: None,
+        down_mbps: None,
+        obfs: String::new(),
+        obfs_password: String::new(),
+        dialer_proxy: None,
+        extra: serde_json::json!({ "_notice": true }),
+    }
+}
+
+pub async fn render_user_subscription_with_notices(
+    db: &Db,
+    user: &UserRow,
+    client: &str,
+    sub_base_url: &str,
+    notice_nodes: Vec<ProxyNode>,
+    replace_real_nodes: bool,
+) -> Result<(String, String, &'static str)> {
+    let (mut nodes, preferred_tpl_id) = if replace_real_nodes {
+        let cfg = db.get_user_sub_config(&user.id).await.ok();
+        let plan_tpl = match &user.plan_id {
+            Some(pid) => db.get_plan(pid).await.ok().flatten().and_then(|p| p.default_template_id),
+            None => None,
+        };
+        (Vec::new(), cfg.and_then(|c| c.sub_template_id).or(plan_tpl))
+    } else {
+        build_user_nodes(db, user).await?
+    };
+    let mut combined = notice_nodes;
+    combined.append(&mut nodes);
+
+    let templates = db.list_sub_templates().await?;
+    let rule_providers = db.list_rule_providers().await?;
+
+    let tpl = preferred_tpl_id
+        .and_then(|id| templates.iter().find(|t| t.id == id && t.target_client == client))
+        .or_else(|| templates.iter().find(|t| t.target_client == client && t.is_default))
+        .or_else(|| templates.iter().find(|t| t.target_client == client));
+
+    let (body, content_type) =
+        render::render_subscription(client, &combined, tpl, &rule_providers, sub_base_url);
+    let etag = format!("\"{}\"", &sha256_hex(body.as_bytes())[..16]);
+    Ok((body, etag, content_type))
+}
+
 pub async fn generate_user_subscription(
     db: &Db,
     cache: &SubCache,

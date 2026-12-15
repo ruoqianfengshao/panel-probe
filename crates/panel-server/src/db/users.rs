@@ -9,6 +9,7 @@ fn map_plan(r: &Row) -> rusqlite::Result<PlanRow> {
     let tags_str: String = r.get(5)?;
     let inb_str: String = r.get(6)?;
     let show_ui_int: Option<i64> = r.get(9)?;
+    let exp_notice_int: Option<i64> = r.get(10)?;
     Ok(PlanRow {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -20,7 +21,8 @@ fn map_plan(r: &Row) -> rusqlite::Result<PlanRow> {
         default_template_id: r.get(7)?,
         sub_title: r.get(8)?,
         sub_show_userinfo: show_ui_int.map(|v| v != 0),
-        created_at: r.get(10)?,
+        sub_expire_notice: exp_notice_int.map(|v| v != 0),
+        created_at: r.get(11)?,
     })
 }
 
@@ -61,6 +63,7 @@ pub(crate) fn map_user(r: &Row) -> rusqlite::Result<UserRow> {
         totp_enabled: r.get::<_, i64>(30)? != 0,
         speed_limit_mbps: r.get(31)?,
         blocked_ips: serde_json::from_str(&blocked_str).unwrap_or_default(),
+        tg_chat_id: r.get(33)?,
     })
 }
 
@@ -69,14 +72,14 @@ pub(crate) const USER_COLS: &str = "id, username, role, github_id, plan_id, prox
     forward_limit_bytes, forward_used_up, forward_used_down, max_forward_rules,
     traffic_reset_at, expires_at, max_concurrent_ips, max_pull_ips, sub_group, sub_tags_json,
     sub_pinned, sub_sort_order, status, notes, created_at,
-    sub_alias, totp_enabled, speed_limit_mbps, blocked_ips_json";
+    sub_alias, totp_enabled, speed_limit_mbps, blocked_ips_json, tg_chat_id";
 
 pub(crate) const USER_SELECT: &str = "SELECT id, username, role, github_id, plan_id, proxy_uuid, proxy_password, sub_token,
     sub_enabled, sub_open_until, temp_paused_until, traffic_limit_bytes, traffic_used_up, traffic_used_down,
     forward_limit_bytes, forward_used_up, forward_used_down, max_forward_rules,
     traffic_reset_at, expires_at, max_concurrent_ips, max_pull_ips, sub_group, sub_tags_json,
     sub_pinned, sub_sort_order, status, notes, created_at,
-    sub_alias, totp_enabled, speed_limit_mbps, blocked_ips_json FROM users";
+    sub_alias, totp_enabled, speed_limit_mbps, blocked_ips_json, tg_chat_id FROM users";
 
 impl Db {
     pub async fn list_plans(&self) -> Result<Vec<PlanRow>> {
@@ -84,7 +87,7 @@ impl Db {
             let mut stmt = conn.prepare(
                 "SELECT id, name, traffic_limit_bytes, reset_day, max_concurrent_ips,
                         allowed_tags_json, allowed_inbound_ids, default_template_id,
-                        sub_title, sub_show_userinfo, created_at
+                        sub_title, sub_show_userinfo, sub_expire_notice, created_at
                  FROM plans ORDER BY created_at ASC",
             )?;
             let rows = stmt.query_map([], map_plan)?;
@@ -103,7 +106,7 @@ impl Db {
             conn.query_row(
                 "SELECT id, name, traffic_limit_bytes, reset_day, max_concurrent_ips,
                         allowed_tags_json, allowed_inbound_ids, default_template_id,
-                        sub_title, sub_show_userinfo, created_at
+                        sub_title, sub_show_userinfo, sub_expire_notice, created_at
                  FROM plans WHERE id = ?1",
                 params![id],
                 map_plan,
@@ -127,23 +130,26 @@ impl Db {
         default_template_id: Option<String>,
         sub_title: String,
         sub_show_userinfo: Option<bool>,
+        sub_expire_notice: Option<bool>,
     ) -> Result<()> {
         let now = Utc::now().timestamp();
         let tags_json = serde_json::to_string(&allowed_tags)?;
         let inb_json = serde_json::to_string(&allowed_inbound_ids)?;
         let show_ui_int = sub_show_userinfo.map(|b| if b { 1i64 } else { 0i64 });
+        let exp_notice_int = sub_expire_notice.map(|b| if b { 1i64 } else { 0i64 });
         self.write(move |conn| {
             conn.execute(
-                "INSERT INTO plans (id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, allowed_tags_json, allowed_inbound_ids, default_template_id, sub_title, sub_show_userinfo, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                "INSERT INTO plans (id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, allowed_tags_json, allowed_inbound_ids, default_template_id, sub_title, sub_show_userinfo, sub_expire_notice, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(id) DO UPDATE SET
                    name=excluded.name, traffic_limit_bytes=excluded.traffic_limit_bytes,
                    reset_day=excluded.reset_day, max_concurrent_ips=excluded.max_concurrent_ips,
                    allowed_tags_json=excluded.allowed_tags_json, allowed_inbound_ids=excluded.allowed_inbound_ids,
                    default_template_id=excluded.default_template_id,
                    sub_title=excluded.sub_title,
-                   sub_show_userinfo=excluded.sub_show_userinfo",
-                params![id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, tags_json, inb_json, default_template_id, sub_title, show_ui_int, now],
+                   sub_show_userinfo=excluded.sub_show_userinfo,
+                   sub_expire_notice=excluded.sub_expire_notice",
+                params![id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, tags_json, inb_json, default_template_id, sub_title, show_ui_int, exp_notice_int, now],
             )?;
             Ok(())
         })
@@ -348,6 +354,19 @@ impl Db {
                     id, plan_id, sub_enabled as i64, sub_open_until, traffic_limit_bytes,
                     expires_at, max_concurrent_ips, status, notes
                 ],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn update_user_tg_chat_id(&self, id: &str, tg_chat_id: &str) -> Result<()> {
+        let id = id.to_string();
+        let tg_chat_id = tg_chat_id.trim().to_string();
+        self.write(move |conn| {
+            conn.execute(
+                "UPDATE users SET tg_chat_id=?2 WHERE id=?1",
+                params![id, tg_chat_id],
             )?;
             Ok(())
         })

@@ -18,6 +18,8 @@ const CONFIG_SETTING_KEYS = [
   'sub_filter_offline',
   'sub_title',
   'sub_show_userinfo',
+  'sub_expire_notice',
+  'sub_notice_days',
   'notify_enabled',
   'notify_events',
   'telegram_bot_token',
@@ -30,6 +32,7 @@ const NOTIFY_EVENT_OPTIONS = [
   { key: 'node_offline', label: '节点离线告警' },
   { key: 'ip_limit', label: '超并发 IP 触发' },
   { key: 'traffic_exhausted', label: '用户流量耗尽' },
+  { key: 'plan_expiring', label: '套餐即将到期提醒' },
   { key: 'login_alert', label: '管理员登录通知' },
 ];
 
@@ -251,6 +254,40 @@ export function SettingsConfigPage() {
                     setSettings({ ...settings, sub_show_userinfo: v })
                   }
                 />
+              </div>
+
+              <div className="flex flex-col gap-3 border-t border-divider/60 pt-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <div className="text-xs font-medium text-foreground">
+                    {t('流量耗尽 / 临近到期时在订阅内注入提醒节点')}
+                  </div>
+                  <div className="text-[11px] text-default-400">
+                    {t('支持在套餐或用户级单独覆盖；到期前或流量≥90%时置顶提示，耗尽/已到期时仅下发提醒节点（自动排除测速组）')}
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <div className="w-28">
+                    <Input
+                      label={t('提前提醒天数')}
+                      type="number"
+                      min={1}
+                      max={90}
+                      value={settings.sub_notice_days ?? 15}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          sub_notice_days: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </div>
+                  <Switch
+                    checked={settings.sub_expire_notice !== false}
+                    onCheckedChange={(v) =>
+                      setSettings({ ...settings, sub_expire_notice: v })
+                    }
+                  />
+                </div>
               </div>
 
               <div className="pt-1">

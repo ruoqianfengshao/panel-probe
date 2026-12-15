@@ -5,6 +5,7 @@ import {
   FileJson,
   Globe,
   HardDrive,
+  Palette,
   RotateCcw,
   Save,
   Tag,
@@ -13,7 +14,11 @@ import {
 import { apiFetch, getAdminApiBase } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import { useSystemSettings } from '../lib/settings';
+import {
+  useSystemSettings,
+  type AccentThemeId,
+  type ThemeMode,
+} from '../lib/settings';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
@@ -21,10 +26,12 @@ import { Input, Switch } from '../components/ui/input';
 import { toast } from '../components/ui/toast';
 import { BentoCard, PageHeader, PageShell, PageTabs } from '../components/page-kit';
 import { TagManagerCard } from '../components/tag-manager';
+import { SettingsAppearancePage } from './SettingsAppearancePage';
 
 const BASIC_SETTING_KEYS = [
   'app_name',
   'app_subtitle',
+  'app_favicon',
   'hide_footer_brand',
   'panel_public_url',
   'sub_base_url',
@@ -44,10 +51,23 @@ const BACKUP_MODULES = [
   { key: 'settings', label: '系统设置' },
 ];
 
-export function SettingsBasicPage() {
+export function SettingsBasicPage({
+  appearance,
+}: {
+  appearance?: {
+    themeMode: ThemeMode;
+    onSetThemeMode: (v: ThemeMode) => void;
+    accentTheme: AccentThemeId;
+    onSetAccentTheme: (v: AccentThemeId) => void;
+    compactMode: boolean;
+    onSetCompactMode: (v: boolean) => void;
+    collapsed: boolean;
+    onSetCollapsed: (v: boolean) => void;
+  };
+}) {
   const { t } = useI18n();
   const { settings, setSettings, saving, savePartial } = useSystemSettings();
-  const [tab, setTab] = useState<'general' | 'status' | 'backup' | 'tags'>('general');
+  const [tab, setTab] = useState<'general' | 'appearance' | 'status' | 'backup' | 'tags'>('general');
   const [me, setMe] = useState<{
     user_id: string;
     username: string;
@@ -199,6 +219,15 @@ export function SettingsBasicPage() {
             label: t('品牌与域名'),
             icon: <Globe className="h-3.5 w-3.5" />,
           },
+          ...(appearance
+            ? [
+                {
+                  id: 'appearance' as const,
+                  label: t('主题外观'),
+                  icon: <Palette className="h-3.5 w-3.5" />,
+                },
+              ]
+            : []),
           {
             id: 'status',
             label: t('实例与热备份'),
@@ -246,6 +275,25 @@ export function SettingsBasicPage() {
                     setSettings({ ...settings, app_subtitle: e.target.value })
                   }
                 />
+              </div>
+              <div className="flex items-end gap-3">
+                <div className="flex-1">
+                  <Input
+                    label={t('网站图标 (Favicon URL / Data URI)')}
+                    placeholder="https://example.com/favicon.ico"
+                    value={settings.app_favicon || ''}
+                    onChange={(e) =>
+                      setSettings({ ...settings, app_favicon: e.target.value })
+                    }
+                  />
+                </div>
+                {settings.app_favicon && (
+                  <img
+                    src={settings.app_favicon}
+                    alt="favicon"
+                    className="mb-1 h-8 w-8 rounded border border-divider bg-background object-contain p-0.5"
+                  />
+                )}
               </div>
               <Input
                 label={t('管理面板公网地址（Passkey / OAuth 回调基准 URL）')}
@@ -304,6 +352,20 @@ export function SettingsBasicPage() {
             </div>
           </BentoCard>
         </form>
+      )}
+
+      {tab === 'appearance' && appearance && (
+        <SettingsAppearancePage
+          embedded
+          themeMode={appearance.themeMode}
+          onSetThemeMode={appearance.onSetThemeMode}
+          accentTheme={appearance.accentTheme}
+          onSetAccentTheme={appearance.onSetAccentTheme}
+          compactMode={appearance.compactMode}
+          onSetCompactMode={appearance.onSetCompactMode}
+          collapsed={appearance.collapsed}
+          onSetCollapsed={appearance.onSetCollapsed}
+        />
       )}
 
       {tab === 'status' && (

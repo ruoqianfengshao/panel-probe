@@ -51,7 +51,6 @@ import { MemberPortalPage } from './pages/MemberPortalPage';
 import { NodesPage } from './pages/NodesPage';
 import { PortalPage } from './pages/PortalPage';
 import { ProxiesPage } from './pages/ProxiesPage';
-import { SettingsAppearancePage } from './pages/SettingsAppearancePage';
 import { SettingsBasicPage } from './pages/SettingsBasicPage';
 import { SettingsConfigPage } from './pages/SettingsConfigPage';
 import { SettingsSecurityPage } from './pages/SettingsSecurityPage';
@@ -124,7 +123,6 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
       { key: 'settings_basic', label: '基本信息', icon: Info },
       { key: 'settings_config', label: '参数配置', icon: SlidersHorizontal },
       { key: 'probe_admin', label: '探针后台', icon: Activity, href: '/status/admin' },
-      { key: 'settings_appearance', label: '主题外观', icon: Palette },
     ],
   },
 ];
@@ -148,6 +146,7 @@ interface SessionProfile {
 const DEFAULT_SITE_INFO: SiteInfo = {
   app_name: 'Panel-Probe',
   app_subtitle: 'multi-core admin',
+  app_favicon: '',
   hide_footer_brand: false,
   github_login_enabled: true,
   disable_password_login: false,
@@ -257,6 +256,17 @@ function AppShell() {
         if (info?.app_name) {
           setSiteInfo(info);
           document.title = info.app_name;
+          let link = document.querySelector<HTMLLinkElement>('link[rel~="icon"]');
+          if (info.app_favicon?.trim()) {
+            if (!link) {
+              link = document.createElement('link');
+              link.rel = 'icon';
+              document.head.appendChild(link);
+            }
+            link.href = info.app_favicon.trim();
+          } else if (link) {
+            link.href = '/favicon.ico';
+          }
         }
       })
       .catch(() => {});
@@ -726,20 +736,21 @@ function AppShell() {
               {nav === 'federation' && <FederationPage />}
               {nav === 'settings_security' && <SettingsSecurityPage />}
               {nav === 'audit' && <AuditPage />}
-              {nav === 'settings_basic' && <SettingsBasicPage />}
-              {nav === 'settings_config' && <SettingsConfigPage />}
-              {nav === 'settings_appearance' && (
-                <SettingsAppearancePage
-                  themeMode={themeMode}
-                  onSetThemeMode={setThemeMode}
-                  accentTheme={accentTheme}
-                  onSetAccentTheme={setAccentTheme}
-                  compactMode={compactMode}
-                  onSetCompactMode={setCompactMode}
-                  collapsed={collapsed}
-                  onSetCollapsed={setCollapsed}
+              {(nav === 'settings_basic' || nav === 'settings_appearance') && (
+                <SettingsBasicPage
+                  appearance={{
+                    themeMode,
+                    onSetThemeMode: setThemeMode,
+                    accentTheme,
+                    onSetAccentTheme: setAccentTheme,
+                    compactMode,
+                    onSetCompactMode: setCompactMode,
+                    collapsed,
+                    onSetCollapsed: setCollapsed,
+                  }}
                 />
               )}
+              {nav === 'settings_config' && <SettingsConfigPage />}
             </>
           ) : (
             <MemberPortalPage

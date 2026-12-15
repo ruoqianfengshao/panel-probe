@@ -70,8 +70,12 @@ impl Db {
             "ALTER TABLE users ADD COLUMN blocked_ips_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE plans ADD COLUMN sub_title TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE plans ADD COLUMN sub_show_userinfo INTEGER",
+            "ALTER TABLE plans ADD COLUMN sub_expire_notice INTEGER",
             "ALTER TABLE user_sub_configs ADD COLUMN sub_title TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE user_sub_configs ADD COLUMN sub_show_userinfo INTEGER",
+            "ALTER TABLE user_sub_configs ADD COLUMN sub_expire_notice INTEGER",
+            "ALTER TABLE users ADD COLUMN tg_chat_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN last_expiry_notified_at INTEGER",
         ];
         for sql in alter_stmts {
             // Ignore duplicate column error on already-migrated DBs
@@ -145,6 +149,7 @@ impl Db {
         let defaults = [
             ("app_name", serde_json::json!("Panel-Probe")),
             ("app_subtitle", serde_json::json!("multi-core admin")),
+            ("app_favicon", serde_json::json!("")),
             ("hide_footer_brand", serde_json::json!(false)),
             ("sub_base_url", serde_json::json!("")),
             ("agent_ws_url", serde_json::json!("")),
@@ -163,6 +168,8 @@ impl Db {
             ("sub_filter_offline", serde_json::json!(false)),
             ("sub_title", serde_json::json!("")),
             ("sub_show_userinfo", serde_json::json!(true)),
+            ("sub_expire_notice", serde_json::json!(true)),
+            ("sub_notice_days", serde_json::json!(15)),
             ("fetch_allow_local", serde_json::json!(false)),
             ("monitor_admin_password", serde_json::json!("")),
             ("probe_sync_url", serde_json::json!("")),

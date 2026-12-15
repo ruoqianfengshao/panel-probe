@@ -32,6 +32,10 @@ pub struct RenameRule {
     pub replace: String,
 }
 
+fn is_notice_node(n: &ProxyNode) -> bool {
+    n.extra.get("_notice").and_then(|v| v.as_bool()) == Some(true)
+}
+
 pub fn apply_rename_rules(nodes: &mut [ProxyNode], rules: &[RenameRule]) {
     let compiled: Vec<(Regex, &str)> = rules
         .iter()
@@ -153,6 +157,9 @@ fn render_mihomo_yaml(
             .map(|s| serde_yaml::Value::String(s.clone()))
             .collect();
         for n in &supported_nodes {
+            if is_notice_node(n) && g.group_type != "select" {
+                continue;
+            }
             let matched = if let Some(r) = &re {
                 r.is_match(&n.name)
             } else {
@@ -424,6 +431,9 @@ fn render_singbox_json(
         };
         let mut members: Vec<String> = g.extra_proxies.clone();
         for n in &supported_nodes {
+            if is_notice_node(n) && g.group_type != "select" {
+                continue;
+            }
             let matched = if let Some(r) = &re {
                 r.is_match(&n.name)
             } else {

@@ -223,12 +223,28 @@ async fn flush_traffic(
                 let _ = on_exhausted_tx.try_send(());
             }
             for uid in outcome.exhausted_users {
+                let user_opt = db.get_user(&uid).await.ok().flatten();
+                let uname = user_opt
+                    .as_ref()
+                    .map(|u| u.username.clone())
+                    .unwrap_or_else(|| uid.clone());
                 notifier.send_event(
                     "traffic_exhausted",
                     "warn",
                     "User Traffic Exhausted",
-                    format!("User {uid} reached their traffic quota and was disabled."),
+                    format!("User '{uname}' ({uid}) reached their traffic quota and was disabled."),
                 );
+                if let Some(tg) = user_opt
+                    .as_ref()
+                    .map(|u| u.tg_chat_id.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    notifier.send_direct_tg(
+                        tg,
+                        "⚠️ 流量已耗尽",
+                        format!("你好 {uname}，你的节点流量已用尽，请联系管理员重置或续费。"),
+                    );
+                }
             }
         }
         Err(e) => {

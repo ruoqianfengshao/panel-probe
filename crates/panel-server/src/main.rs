@@ -201,6 +201,37 @@ fn spawn_background_maintenance(state: AppState) {
                     s1.hub.sync_all_online(&s1).await;
                 }
             }
+            let notice_days = s1
+                .db
+                .get_setting("sub_notice_days")
+                .await
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_i64())
+                .unwrap_or(15)
+                .max(1);
+            if let Ok(expiring) = s1.db.claim_expiring_users_for_notice(notice_days).await {
+                let now_ts = chrono::Utc::now().timestamp();
+                for (username, tg_chat_id, exp) in expiring {
+                    let days_left = ((exp - now_ts + 86399) / 86400).max(1);
+                    let date_str = chrono::DateTime::from_timestamp(exp, 0)
+                        .map(|dt| dt.format("%Y-%m-%d").to_string())
+                        .unwrap_or_default();
+                    s1.notifier.send_event(
+                        "plan_expiring",
+                        "warn",
+                        "User Plan Expiring Soon",
+                        format!("User '{username}' expires in {days_left} day(s) ({date_str})."),
+                    );
+                    if !tg_chat_id.trim().is_empty() {
+                        s1.notifier.send_direct_tg(
+                            tg_chat_id,
+                            "⏳ 套餐即将到期提醒",
+                            format!("你好 {username}，你的节点套餐将于 {days_left} 天后（{date_str}）到期，请及时续费。"),
+                        );
+                    }
+                }
+            }
         }
     });
 

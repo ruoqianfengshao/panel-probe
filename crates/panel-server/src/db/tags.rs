@@ -275,6 +275,7 @@ mod tests {
             None,
             String::new(),
             None,
+            None,
         )
         .await
         .unwrap();
