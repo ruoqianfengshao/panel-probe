@@ -407,6 +407,7 @@ const DICT: Record<string, string> = {
   '关联证书': 'Certificate',
   '无需证书 (Reality / SS2022 / Mieru)': 'No certificate needed (Reality / SS2022 / Mieru)',
   '流量倍率': 'Traffic Multiplier',
+  '仅作转发落地（订阅中隐藏直连节点）': 'Forward Landing Only (Hide Direct Node in Subscription)',
   '端口跳跃范围 (如 20000-25000)': 'Port Hopping Range (e.g. 20000-25000)',
   'Salamander 混淆密码 (留空不混淆)': 'Salamander Obfs Password (empty to disable)',
   '伪装域名 SNI': 'Masquerade SNI',

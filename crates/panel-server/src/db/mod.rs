@@ -76,6 +76,7 @@ impl Db {
             "ALTER TABLE user_sub_configs ADD COLUMN sub_expire_notice INTEGER",
             "ALTER TABLE users ADD COLUMN tg_chat_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE users ADD COLUMN last_expiry_notified_at INTEGER",
+            "ALTER TABLE inbounds ADD COLUMN hide_direct_in_sub INTEGER NOT NULL DEFAULT 0",
         ];
         for sql in alter_stmts {
             // Ignore duplicate column error on already-migrated DBs

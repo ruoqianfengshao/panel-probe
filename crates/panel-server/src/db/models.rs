@@ -92,6 +92,8 @@ pub struct InboundRow {
     pub accounting_mode: String,
     pub traffic_multiplier: f64,
     pub enabled: bool,
+    #[serde(default)]
+    pub hide_direct_in_sub: bool,
     pub created_at: i64,
 }
 

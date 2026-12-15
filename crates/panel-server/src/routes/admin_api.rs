@@ -1028,6 +1028,8 @@ pub struct UpsertInboundReq {
     pub traffic_multiplier: f64,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub hide_direct_in_sub: bool,
 }
 fn default_acct() -> String { "per_user".into() }
 fn default_mult() -> f64 { 1.0 }
@@ -1098,6 +1100,13 @@ pub async fn create_inbound(
             req.traffic_multiplier,
             req.enabled,
         )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    if let Err(e) = state
+        .db
+        .set_inbound_hide_direct(&id, req.hide_direct_in_sub)
         .await
     {
         return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
@@ -1205,6 +1214,13 @@ pub async fn update_inbound(
             req.traffic_multiplier,
             req.enabled,
         )
+        .await
+    {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    if let Err(e) = state
+        .db
+        .set_inbound_hide_direct(&id, req.hide_direct_in_sub)
         .await
     {
         return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));

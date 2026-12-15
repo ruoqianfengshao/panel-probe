@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS inbounds (
     accounting_mode     TEXT NOT NULL DEFAULT 'per_user',
     traffic_multiplier  REAL NOT NULL DEFAULT 1.0,
     enabled             INTEGER NOT NULL DEFAULT 1,
+    hide_direct_in_sub  INTEGER NOT NULL DEFAULT 0,
     created_at          INTEGER NOT NULL,
     UNIQUE (node_id, tag)
 );

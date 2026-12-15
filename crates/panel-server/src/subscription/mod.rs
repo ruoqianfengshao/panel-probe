@@ -182,7 +182,9 @@ pub async fn build_user_nodes(db: &Db, user: &UserRow) -> Result<(Vec<ProxyNode>
             user,
             inb.cert_id.as_ref().and_then(|cid| cert_map.get(cid)).map(String::as_str),
         );
-        result.push(base_node.clone());
+        if !inb.hide_direct_in_sub {
+            result.push(base_node.clone());
+        }
 
         // Also expose any enabled forward rules targeting this inbound!
         for fwd in forwards

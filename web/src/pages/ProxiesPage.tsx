@@ -17,7 +17,7 @@ import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Chip } from '../components/ui/badge';
 import { Modal } from '../components/ui/dialog';
-import { Input, Select, Textarea } from '../components/ui/input';
+import { Input, Select, Switch, Textarea } from '../components/ui/input';
 import {
   Table,
   TableBody,
@@ -529,6 +529,7 @@ export function ProxiesPage() {
     public_port: '',
     cert_id: '',
     traffic_multiplier: 1.0,
+    hide_direct_in_sub: false,
     settings:
       '{\n  "server_name": "www.tesla.com",\n  "flow": "xtls-rprx-vision"\n}',
     override_json: '{}',
@@ -847,6 +848,7 @@ export function ProxiesPage() {
         public_port: inbForm.public_port ? Number(inbForm.public_port) : null,
         cert_id: inbForm.cert_id || null,
         traffic_multiplier: Number(inbForm.traffic_multiplier),
+        hide_direct_in_sub: Boolean(inbForm.hide_direct_in_sub),
         accounting_mode:
           inbForm.protocol === 'snell' ? 'shared_node' : 'per_user',
         settings: JSON.parse(inbForm.settings || '{}'),
@@ -1094,6 +1096,7 @@ export function ProxiesPage() {
                   public_port: '',
                   cert_id: '',
                   traffic_multiplier: 1.0,
+                  hide_direct_in_sub: false,
                   settings:
                     '{\n  "server_name": "www.tesla.com",\n  "flow": "xtls-rprx-vision"\n}',
                   override_json: '{}',
@@ -1196,6 +1199,9 @@ export function ProxiesPage() {
                                 : '',
                               cert_id: inb.cert_id || '',
                               traffic_multiplier: inb.traffic_multiplier,
+                              hide_direct_in_sub: Boolean(
+                                inb.hide_direct_in_sub
+                              ),
                               settings: JSON.stringify(inb.settings, null, 2),
                               override_json: JSON.stringify(
                                 inb.override_json || {},
@@ -1722,6 +1728,17 @@ export function ProxiesPage() {
                 traffic_multiplier: Number(e.target.value),
               })
             }
+          />
+        </div>
+
+        <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2">
+          <Switch
+            size="sm"
+            checked={inbForm.hide_direct_in_sub}
+            onCheckedChange={(checked) =>
+              setInbForm({ ...inbForm, hide_direct_in_sub: checked })
+            }
+            label={t('仅作转发落地（订阅中隐藏直连节点）')}
           />
         </div>
 

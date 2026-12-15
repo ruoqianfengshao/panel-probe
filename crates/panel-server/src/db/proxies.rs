@@ -27,7 +27,8 @@ fn map_inbound(r: &Row) -> rusqlite::Result<InboundRow> {
         accounting_mode: r.get(11)?,
         traffic_multiplier: r.get(12)?,
         enabled: r.get::<_, i64>(13)? != 0,
-        created_at: r.get(14)?,
+        hide_direct_in_sub: r.get::<_, i64>(14)? != 0,
+        created_at: r.get(15)?,
     })
 }
 
@@ -249,7 +250,7 @@ impl Db {
             if let Some(nid) = node_id {
                 let mut stmt = conn.prepare(
                     "SELECT id, node_id, template_id, tag, kernel_type, protocol, listen_port, public_port, cert_id,
-                            settings_json, override_json, accounting_mode, traffic_multiplier, enabled, created_at
+                            settings_json, override_json, accounting_mode, traffic_multiplier, enabled, hide_direct_in_sub, created_at
                      FROM inbounds WHERE node_id = ?1 ORDER BY listen_port ASC",
                 )?;
                 let rows = stmt.query_map(params![nid], map_inbound)?;
@@ -259,7 +260,7 @@ impl Db {
             } else {
                 let mut stmt = conn.prepare(
                     "SELECT id, node_id, template_id, tag, kernel_type, protocol, listen_port, public_port, cert_id,
-                            settings_json, override_json, accounting_mode, traffic_multiplier, enabled, created_at
+                            settings_json, override_json, accounting_mode, traffic_multiplier, enabled, hide_direct_in_sub, created_at
                      FROM inbounds ORDER BY created_at ASC",
                 )?;
                 let rows = stmt.query_map([], map_inbound)?;
@@ -277,13 +278,25 @@ impl Db {
         self.read(move |conn| {
             conn.query_row(
                 "SELECT id, node_id, template_id, tag, kernel_type, protocol, listen_port, public_port, cert_id,
-                        settings_json, override_json, accounting_mode, traffic_multiplier, enabled, created_at
+                        settings_json, override_json, accounting_mode, traffic_multiplier, enabled, hide_direct_in_sub, created_at
                  FROM inbounds WHERE id = ?1",
                 params![id],
                 map_inbound,
             )
             .optional()
             .map_err(Into::into)
+        })
+        .await
+    }
+
+    pub async fn set_inbound_hide_direct(&self, id: &str, hide: bool) -> Result<()> {
+        let id = id.to_string();
+        self.write(move |conn| {
+            conn.execute(
+                "UPDATE inbounds SET hide_direct_in_sub=?2 WHERE id=?1",
+                params![id, hide as i64],
+            )?;
+            Ok(())
         })
         .await
     }

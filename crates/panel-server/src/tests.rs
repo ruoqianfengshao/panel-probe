@@ -2022,4 +2022,100 @@ mod tests {
         assert!(names.iter().any(|n| n.contains("ppf-urnetwork")));
         assert!(names.iter().any(|n| n.contains("ppf-直连")));
     }
+
+    #[tokio::test]
+    async fn hide_direct_in_sub_omits_direct_node_but_keeps_forward_node() {
+        let state = test_state();
+        let entry_id = "node-shanghai".to_string();
+        let exit_id = "node-cdt".to_string();
+        for (id, name, ip) in [
+            (&entry_id, "aliyun-shanghai", "1.1.1.1"),
+            (&exit_id, "aliyun-cdt", "2.2.2.2"),
+        ] {
+            state
+                .db
+                .create_node(
+                    id.clone(),
+                    name.into(),
+                    "CN".into(),
+                    "🇭🇰".into(),
+                    ip.into(),
+                    sha256_hex(&format!("tok-{id}")),
+                    None,
+                    vec![],
+                    "monthly".into(),
+                    0,
+                    "CNY".into(),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+
+        state
+            .db
+            .create_inbound(
+                "inb-cdt".into(),
+                exit_id.clone(),
+                None,
+                "ss-cdt".into(),
+                "sing-box".into(),
+                "ss2022".into(),
+                8000,
+                None,
+                None,
+                serde_json::json!({ "method": "2022-blake3-aes-128-gcm", "server_password": "AAAAAAAAAAAAAAAAAAAAAA==" }),
+                serde_json::json!({}),
+                "per_user".into(),
+                1.0,
+                true,
+            )
+            .await
+            .unwrap();
+        state.db.set_inbound_hide_direct("inb-cdt", true).await.unwrap();
+
+        state
+            .db
+            .upsert_forward_rule(
+                "fwd-1".into(),
+                "沪港".into(),
+                entry_id.clone(),
+                "userspace".into(),
+                "tcp+udp".into(),
+                20001,
+                "10.10.0.2".into(),
+                8000,
+                Some("inb-cdt".into()),
+                true,
+            )
+            .await
+            .unwrap();
+
+        state
+            .db
+            .create_member(
+                "u-fwd".into(),
+                "u_fwd".into(),
+                None,
+                uuid::Uuid::new_v4().to_string(),
+                "pw-123".into(),
+                random_token(24),
+                true,
+                None,
+                None,
+                None,
+                String::new(),
+            )
+            .await
+            .unwrap();
+
+        let user = state.db.get_user("u-fwd").await.unwrap().unwrap();
+        let (nodes, _) = crate::subscription::build_user_nodes(&state.db, &user).await.unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert!(nodes[0].name.contains("⚡"));
+        assert!(nodes[0].name.contains("沪港"));
+        assert_eq!(nodes[0].server, "1.1.1.1");
+        assert_eq!(nodes[0].port, 20001);
+    }
 }
