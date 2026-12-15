@@ -150,29 +150,13 @@ pub async fn build_user_nodes(db: &Db, user: &UserRow) -> Result<(Vec<ProxyNode>
             continue;
         }
 
-        let mult_suffix = if (inb.traffic_multiplier - 1.0).abs() > 0.01 {
-            format!(" [{:.1}x]", inb.traffic_multiplier)
-        } else {
-            String::new()
-        };
-        let prefix = if node.flag_emoji.is_empty() {
-            String::new()
-        } else {
-            format!("{} ", node.flag_emoji)
-        };
         let multi_inbound = node_inbound_counts.get(&inb.node_id).copied().unwrap_or(0) > 1;
-        let label = if multi_inbound && !inb.tag.trim().is_empty() {
-            format!("{} · {}", node.name, inb.tag)
+        let raw_name = if multi_inbound && !inb.tag.trim().is_empty() {
+            &inb.tag
         } else {
-            node.name.clone()
+            &node.name
         };
-        let display_name = sanitize_node_name(&format!(
-            "{}{} | {}{}",
-            prefix,
-            label,
-            inb.protocol.to_uppercase(),
-            mult_suffix
-        ));
+        let display_name = sanitize_node_name(raw_name);
 
         let base_node = inbound_to_proxy_node(
             display_name,
@@ -193,7 +177,7 @@ pub async fn build_user_nodes(db: &Db, user: &UserRow) -> Result<(Vec<ProxyNode>
         {
             if let Some(entry_node) = node_map.get(&fwd.node_id) {
                 let mut fwd_proxy = base_node.clone();
-                fwd_proxy.name = sanitize_node_name(&format!("⚡ {} -> {}", fwd.name, base_node.name));
+                fwd_proxy.name = sanitize_node_name(&fwd.name);
                 fwd_proxy.server = entry_node.public_host.clone();
                 fwd_proxy.port = fwd.listen_port as u16;
                 result.push(fwd_proxy);

@@ -1149,8 +1149,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(!clash_body.contains("MIERU"));
-        assert!(clash_body.contains("VLESS-WS"));
+        assert!(!clash_body.contains("mieru-1"));
+        assert!(clash_body.contains("vless-25x"));
         let (sb_body, _, _) = generate_user_subscription(
             &state.db,
             &state.sub_cache,
@@ -1167,7 +1167,7 @@ mod tests {
             .iter()
             .filter_map(|o| o["tag"].as_str())
             .collect();
-        assert!(!ob_tags.iter().any(|t| t.contains("MIERU")));
+        assert!(!ob_tags.iter().any(|t| t.contains("mieru-1")));
 
         // 4. Disabled user rejected across GitHub, Passkey, and Subscription pull
         state.db.disable_user("u-sec").await.unwrap();
@@ -2113,8 +2113,7 @@ mod tests {
         let user = state.db.get_user("u-fwd").await.unwrap().unwrap();
         let (nodes, _) = crate::subscription::build_user_nodes(&state.db, &user).await.unwrap();
         assert_eq!(nodes.len(), 1);
-        assert!(nodes[0].name.contains("⚡"));
-        assert!(nodes[0].name.contains("沪港"));
+        assert_eq!(nodes[0].name, "沪港");
         assert_eq!(nodes[0].server, "1.1.1.1");
         assert_eq!(nodes[0].port, 20001);
     }
