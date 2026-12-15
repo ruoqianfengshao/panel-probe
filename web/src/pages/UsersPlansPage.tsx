@@ -73,6 +73,7 @@ export function UsersPlansPage() {
   }>({ active_ips: [], blocked_ips: [] });
 
   const [shareUser, setShareUser] = useState<any>(null);
+  const [shareSubTitle, setShareSubTitle] = useState<string>('');
   const [shareClient, setShareClient] = useState<string>('sing-box');
   const [shareQrTarget, setShareQrTarget] = useState<{ label: string; value: string }>({
     label: t('订阅页链接'),
@@ -407,9 +408,15 @@ export function UsersPlansPage() {
     }
   }
 
+  function userSubUrl(u: any): string {
+    const key = (u?.sub_alias || '').trim() || u?.sub_token || '';
+    return `${window.location.origin}/s/${encodeURIComponent(key)}`;
+  }
+
   async function openShareModal(u: any) {
-    const baseSubUrl = `${window.location.origin}/s/${u.sub_token}`;
+    const baseSubUrl = userSubUrl(u);
     setShareUser(u);
+    setShareSubTitle(u.username || '');
     setShareClient('sing-box');
     setShareQrTarget({ label: t('通用订阅页'), value: baseSubUrl });
     setShareNodes([]);
@@ -422,6 +429,7 @@ export function UsersPlansPage() {
         true
       );
       setShareNodes(portal.nodes || []);
+      if (portal.sub_title) setShareSubTitle(portal.sub_title);
     } catch {
       setShareNodes([]);
     } finally {
@@ -720,7 +728,7 @@ export function UsersPlansPage() {
                 u.traffic_limit_bytes ?? p?.traffic_limit_bytes ?? 0;
               const used =
                 (u.traffic_used_up || 0) + (u.traffic_used_down || 0);
-              const subUrl = `${window.location.origin}/s/${u.sub_token}`;
+              const subUrl = userSubUrl(u);
               const nowSec = Math.floor(Date.now() / 1000);
               const timedOpen = u.sub_open_until && u.sub_open_until > nowSec;
               const checked = selectedIds.includes(u.id);
@@ -1750,7 +1758,8 @@ export function UsersPlansPage() {
         }
       >
         {shareUser && (() => {
-          const baseSubUrl = `${window.location.origin}/s/${shareUser.sub_token}`;
+          const baseSubUrl = userSubUrl(shareUser);
+          const effectiveRemark = shareSubTitle || shareUser.username;
           const clientLinks = [
             { k: 'portal', label: t('通用订阅页'), url: baseSubUrl },
             { k: 'mihomo', label: 'Mihomo / Clash', url: `${baseSubUrl}?client=mihomo` },
@@ -1831,14 +1840,14 @@ export function UsersPlansPage() {
                         <span>Clash / Mihomo</span>
                       </a>
                       <a
-                        href={`sing-box://import-remote-profile?url=${encodeURIComponent(`${baseSubUrl}?client=sing-box`)}#${encodeURIComponent(shareUser.username)}`}
+                        href={`sing-box://import-remote-profile?url=${encodeURIComponent(`${baseSubUrl}?client=sing-box`)}#${encodeURIComponent(effectiveRemark)}`}
                         className="inline-flex h-7 items-center gap-1 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium hover:bg-default-100"
                       >
                         <ExternalLink className="h-3 w-3 text-default-400" />
                         <span>sing-box</span>
                       </a>
                       <a
-                        href={`shadowrocket://add/sub://${btoa(unescape(encodeURIComponent(`${baseSubUrl}?client=base64`)))}?remark=${encodeURIComponent(shareUser.username)}`}
+                        href={`shadowrocket://add/sub://${btoa(unescape(encodeURIComponent(`${baseSubUrl}?client=base64`)))}?remark=${encodeURIComponent(effectiveRemark)}`}
                         className="inline-flex h-7 items-center gap-1 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium hover:bg-default-100"
                       >
                         <ExternalLink className="h-3 w-3 text-default-400" />
