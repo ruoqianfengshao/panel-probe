@@ -229,7 +229,10 @@ mod tests {
             .unwrap()
             .to_str()
             .unwrap();
-        assert_eq!(cd, "attachment; filename*=UTF-8''MySub-zhangsan");
+        assert_eq!(
+            cd,
+            "attachment; filename=\"MySub-zhangsan\"; filename*=UTF-8''MySub-zhangsan"
+        );
 
         // 5c. Verify Plan-level overrides System, and User-level overrides Plan
         state
@@ -268,7 +271,7 @@ mod tests {
                 .unwrap()
                 .to_str()
                 .unwrap(),
-            "attachment; filename*=UTF-8''PlanSub-zhangsan"
+            "attachment; filename=\"PlanSub-zhangsan\"; filename*=UTF-8''PlanSub-zhangsan"
         );
 
         state
@@ -303,7 +306,7 @@ mod tests {
                 .unwrap()
                 .to_str()
                 .unwrap(),
-            "attachment; filename*=UTF-8''UserVIP"
+            "attachment; filename=\"UserVIP\"; filename*=UTF-8''UserVIP"
         );
 
         // Restore defaults for subsequent assertions

@@ -298,7 +298,13 @@ pub async fn subscription_handler(
     if let Ok(ev) = HeaderValue::from_str(&etag) {
         h.insert(header::ETAG, ev);
     }
-    if let Ok(cd) = HeaderValue::from_str(&format!("attachment; filename*=UTF-8''{encoded_title}")) {
+    let ascii_fallback: String = sub_title
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
+        .collect();
+    if let Ok(cd) = HeaderValue::from_str(&format!(
+        "attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded_title}"
+    )) {
         h.insert(header::CONTENT_DISPOSITION, cd);
     }
     if let Ok(pt) = HeaderValue::from_str(&b64_title) {

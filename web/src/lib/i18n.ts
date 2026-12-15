@@ -1188,8 +1188,8 @@ const DICT: Record<string, string> = {
   '自动排布': 'Auto Layout',
   '检测到链式跳板闭环引用（{names}），客户端启动时会拒绝循环 dialer-proxy，请断开其中一条连线。':
     'Circular dialer-proxy reference detected ({names}). Clients will reject loops on startup — please disconnect one edge.',
-  '提示：拖动卡片自由排布；从右侧「包含」或「跳板」圆点拖线到目标组即可建立连接；悬浮连线可一键断开。':
-    'Tip: Drag cards to arrange; drag from "Include" or "Relay" ports on the right to connect; hover over a wire to disconnect.',
+  '提示：拖动卡片自由排布；从底部「包含」或「跳板」圆点拖线到目标组即可建立连接；悬浮连线可一键断开。':
+    'Tip: Drag cards to arrange; drag from "Include" or "Relay" ports at the bottom to connect; hover over a wire to disconnect.',
   '{groupsCount} 个策略组 · {edgesCount} 条链路': '{groupsCount} groups · {edgesCount} edges',
   '直连出口': 'Direct Outbound',
   '阻断流量': 'Block Traffic',

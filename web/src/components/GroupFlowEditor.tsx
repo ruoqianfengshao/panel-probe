@@ -63,11 +63,11 @@ interface EdgeItem {
   inCycle?: boolean;
 }
 
-const CARD_W = 264;
-const CARD_H = 164;
-const IN_PORT_Y = Math.round(CARD_H / 2);
-const EXTRA_PORT_Y = CARD_H - 40;
-const DIALER_PORT_Y = CARD_H - 16;
+const CARD_W = 248;
+const CARD_H = 152;
+const IN_PORT_X = Math.round(CARD_W / 2);
+const EXTRA_PORT_X = Math.round(CARD_W * 0.3);
+const DIALER_PORT_X = Math.round(CARD_W * 0.7);
 const SINK_W = 148;
 const SINK_H = 56;
 const BUILTINS = ['DIRECT', 'REJECT'] as const;
@@ -96,7 +96,7 @@ function autoLayoutPositions(groups: VisualGroup[]): Record<string, Pos> {
     });
   });
 
-  // BFS-like longest path layering left-to-right (entry -> sub-groups -> relay -> DIRECT)
+  // BFS-like longest path layering top-to-bottom (entry -> sub-groups -> relay -> DIRECT)
   const layer = new Array(groups.length).fill(0);
   const queue: number[] = [];
   for (let i = 0; i < groups.length; i++) {
@@ -125,27 +125,37 @@ function autoLayoutPositions(groups: VisualGroup[]): Record<string, Pos> {
   });
 
   const positions: Record<string, Pos> = {};
-  const colGap = 380;
-  const rowGap = 204;
-  const padX = 48;
-  const padY = 48;
+  const colGap = CARD_W + 44;
+  const rowGap = CARD_H + 86;
+  const padX = 40;
+  const padY = 36;
+
+  let maxCols: number = BUILTINS.length;
+  for (let l = 0; l <= maxLayer; l++) {
+    maxCols = Math.max(maxCols, (buckets.get(l) || []).length);
+  }
+  const totalWidth = Math.max(maxCols * colGap - 44, BUILTINS.length * (SINK_W + 32));
 
   for (let l = 0; l <= maxLayer; l++) {
     const list = buckets.get(l) || [];
-    list.forEach((idx, r) => {
+    const rowWidth = list.length * colGap - 44;
+    const startX = padX + Math.max(0, (totalWidth - rowWidth) / 2);
+    list.forEach((idx, c) => {
       positions[`group:${idx}`] = {
-        x: padX + l * colGap,
-        y: padY + r * rowGap,
+        x: Math.round(startX + c * colGap),
+        y: padY + l * rowGap,
       };
     });
   }
 
-  // Place DIRECT / REJECT cleanly in the rightmost sink column
-  const sinkColX = padX + (maxLayer + 1) * colGap;
+  // Place DIRECT / REJECT cleanly in the bottom sink row
+  const sinkRowY = padY + (maxLayer + 1) * rowGap;
+  const sinkRowWidth = BUILTINS.length * SINK_W + (BUILTINS.length - 1) * 40;
+  const sinkStartX = padX + Math.max(0, (totalWidth - sinkRowWidth) / 2);
   BUILTINS.forEach((b, i) => {
     positions[`builtin:${b}`] = {
-      x: sinkColX,
-      y: padY + i * 92 + 24,
+      x: Math.round(sinkStartX + i * (SINK_W + 40)),
+      y: sinkRowY,
     };
   });
 
@@ -162,25 +172,25 @@ function cubicPath(
   const dx = x2 - x1;
   const dy = y2 - y1;
 
-  // Backward or near-vertical edge: route around cards instead of cutting through them
-  if (dx < 28) {
-    const loopOut = Math.min(110, Math.max(56, Math.abs(dx) * 0.25 + 48));
-    const detourY = Math.abs(dy) < 40 ? (dy >= 0 ? 72 : -72) : dy * 0.15;
-    const c1x = x1 + loopOut;
-    const c1y = y1 + detourY + spreadOffset;
-    const c2x = x2 - loopOut;
-    const c2y = y2 - detourY + spreadOffset;
+  // Backward or near-horizontal edge: route around cards instead of cutting through them
+  if (dy < 28) {
+    const loopOut = Math.min(110, Math.max(56, Math.abs(dy) * 0.25 + 48));
+    const detourX = Math.abs(dx) < 40 ? (dx >= 0 ? 84 : -84) : dx * 0.15;
+    const c1x = x1 + detourX + spreadOffset;
+    const c1y = y1 + loopOut;
+    const c2x = x2 - detourX + spreadOffset;
+    const c2y = y2 - loopOut;
     const path = `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`;
     const midX = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
     const midY = 0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2;
     return { path, midX, midY };
   }
 
-  const handle = Math.max(52, Math.min(160, dx * 0.48));
-  const c1x = x1 + handle;
-  const c2x = x2 - handle;
-  const c1y = y1 + spreadOffset;
-  const c2y = y2 + spreadOffset * 0.5;
+  const handle = Math.max(44, Math.min(140, dy * 0.48));
+  const c1x = x1 + spreadOffset;
+  const c2x = x2 + spreadOffset * 0.5;
+  const c1y = y1 + handle;
+  const c2y = y2 - handle;
   const path = `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`;
   // Cubic midpoint at t = 0.5
   const midX = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
@@ -514,9 +524,9 @@ export function GroupFlowEditor({
     e.stopPropagation();
     e.preventDefault();
     const pos = positions[`group:${fromIdx}`] || { x: 0, y: 0 };
-    const startX = pos.x + CARD_W;
-    const startY =
-      pos.y + (kind === 'extra' ? EXTRA_PORT_Y : DIALER_PORT_Y);
+    const startX =
+      pos.x + (kind === 'extra' ? EXTRA_PORT_X : DIALER_PORT_X);
+    const startY = pos.y + CARD_H;
     setSelectedIdx(fromIdx);
     setWireDrag({
       fromIdx,
@@ -733,7 +743,7 @@ export function GroupFlowEditor({
         <div className="flex items-center justify-between border-b border-divider/60 bg-background/60 px-4 py-1.5 text-[11px] text-default-500">
           <span className="inline-flex items-center gap-1.5">
             <CheckCircle2 className="h-3.5 w-3.5 text-success" />
-            {t('提示：拖动卡片自由排布；从右侧「包含」或「跳板」圆点拖线到目标组即可建立连接；悬浮连线可一键断开。')}
+            {t('提示：拖动卡片自由排布；从底部「包含」或「跳板」圆点拖线到目标组即可建立连接；悬浮连线可一键断开。')}
           </span>
           <span className="font-mono">
             {t('{groupsCount} 个策略组 · {edgesCount} 条链路', { groupsCount: groups.length, edgesCount: edges.length })}
@@ -801,12 +811,12 @@ export function GroupFlowEditor({
                       : 0;
 
                   const isSink = edge.toKey.startsWith('builtin:');
-                  const x1 = fromPos.x + CARD_W + 5;
-                  const y1 =
-                    fromPos.y +
-                    (edge.kind === 'extra' ? EXTRA_PORT_Y : DIALER_PORT_Y);
-                  const x2 = toPos.x - 8;
-                  const y2 = toPos.y + (isSink ? SINK_H / 2 : IN_PORT_Y);
+                  const x1 =
+                    fromPos.x +
+                    (edge.kind === 'extra' ? EXTRA_PORT_X : DIALER_PORT_X);
+                  const y1 = fromPos.y + CARD_H + 4;
+                  const x2 = toPos.x + (isSink ? SINK_W / 2 : IN_PORT_X);
+                  const y2 = toPos.y - 7;
 
                   const { path, midX, midY } = cubicPath(
                     x1,
@@ -1003,7 +1013,7 @@ export function GroupFlowEditor({
                         <span
                           aria-hidden
                           className={cn(
-                            'pointer-events-none absolute -left-1.5 top-1/2 -translate-y-1/2 h-3 w-3 rounded-full border-2 border-content1 transition-transform',
+                            'pointer-events-none absolute -top-1.5 left-1/2 -translate-x-1/2 h-3 w-3 rounded-full border-2 border-content1 transition-transform',
                             isDropHover
                               ? 'scale-125 bg-foreground'
                               : 'bg-default-300'
@@ -1064,12 +1074,12 @@ export function GroupFlowEditor({
                             : 'border-divider hover:border-default-300'
                         )}
                       >
-                        {/* Left Incoming Port Visual Dot */}
+                        {/* Top Incoming Port Visual Dot */}
                         <span
                           aria-hidden
-                          style={{ top: IN_PORT_Y - 6 }}
+                          style={{ left: IN_PORT_X - 6 }}
                           className={cn(
-                            'pointer-events-none absolute -left-1.5 h-3 w-3 rounded-full border-2 border-content1 transition-transform',
+                            'pointer-events-none absolute -top-1.5 h-3 w-3 rounded-full border-2 border-content1 transition-transform',
                             isDropHover
                               ? 'scale-125 bg-foreground'
                               : 'bg-default-300'
@@ -1122,9 +1132,9 @@ export function GroupFlowEditor({
                           </div>
                         </div>
 
-                        {/* Dedicated Output Ports Footer */}
-                        <div className="shrink-0 flex flex-col gap-1 rounded-b-xl border-t border-divider/60 bg-default-50/50 px-3 py-1.5 dark:bg-default-100/20">
-                          <div className="flex items-center justify-end">
+                        {/* Dedicated Bottom Output Ports Footer */}
+                        <div className="shrink-0 grid grid-cols-2 gap-2 rounded-b-xl border-t border-divider/60 bg-default-50/50 px-2.5 py-1.5 dark:bg-default-100/20">
+                          <div className="flex items-center justify-center">
                             <button
                               type="button"
                               data-port="true"
@@ -1132,14 +1142,14 @@ export function GroupFlowEditor({
                                 startWireDrag(e, idx, 'extra')
                               }
                               title={t('从此处拖线到目标组：加入包含成员 (extra_proxies)')}
-                              className="group relative flex h-5 items-center gap-1.5 rounded-full border border-divider/80 bg-content1 pl-2 pr-1.5 text-[10px] font-medium text-default-600 shadow-2xs transition-colors hover:border-foreground hover:text-foreground cursor-crosshair"
+                              className="group relative flex h-5 items-center gap-1.5 whitespace-nowrap rounded-full border border-divider/80 bg-content1 px-2 text-[10px] font-medium text-default-600 shadow-2xs transition-colors hover:border-foreground hover:text-foreground cursor-crosshair"
                             >
                               <span>{t('包含')}</span>
-                              <span className="h-2.5 w-2.5 rounded-full border-2 border-content1 bg-default-400 transition-colors group-hover:bg-foreground" />
+                              <span className="h-2.5 w-2.5 shrink-0 rounded-full border-2 border-content1 bg-default-400 transition-colors group-hover:bg-foreground" />
                             </button>
                           </div>
 
-                          <div className="flex items-center justify-end">
+                          <div className="flex items-center justify-center">
                             <button
                               type="button"
                               data-port="true"
@@ -1147,10 +1157,10 @@ export function GroupFlowEditor({
                                 startWireDrag(e, idx, 'dialer')
                               }
                               title={t('从此处拖线到中转组：设为链式跳板 (dialer-proxy)')}
-                              className="group relative flex h-5 items-center gap-1.5 rounded-full border border-warning/40 bg-content1 pl-2 pr-1.5 text-[10px] font-medium text-warning-700 shadow-2xs transition-colors hover:border-warning hover:bg-warning/10 dark:text-warning-400 cursor-crosshair"
+                              className="group relative flex h-5 items-center gap-1.5 whitespace-nowrap rounded-full border border-warning/40 bg-content1 px-2 text-[10px] font-medium text-warning-700 shadow-2xs transition-colors hover:border-warning hover:bg-warning/10 dark:text-warning-400 cursor-crosshair"
                             >
                               <span>{t('跳板')}</span>
-                              <span className="h-2.5 w-2.5 rounded-full border-2 border-content1 bg-warning" />
+                              <span className="h-2.5 w-2.5 shrink-0 rounded-full border-2 border-content1 bg-warning" />
                             </button>
                           </div>
                         </div>
@@ -1159,7 +1169,7 @@ export function GroupFlowEditor({
                   })}
 
                   {/* Edge Labels & Disconnect Controls Layer (above nodes so never clipped) */}
-                  <div className="pointer-events-none absolute left-0 top-0 z-30">
+                  <div className="pointer-events-none absolute inset-0 z-30">
                     {computedEdges.map(({ edge, midX, midY }) => {
                       const show =
                         edge.kind === 'dialer' || hoveredEdge === edge.id;
@@ -1178,7 +1188,7 @@ export function GroupFlowEditor({
                             top: midY,
                             transform: 'translate(-50%, -50%)',
                           }}
-                          className="pointer-events-auto absolute flex items-center justify-center"
+                          className="pointer-events-auto absolute flex items-center justify-center whitespace-nowrap"
                         >
                           {hoveredEdge === edge.id ? (
                             <button
@@ -1189,15 +1199,15 @@ export function GroupFlowEditor({
                                 disconnectEdge(edge);
                               }}
                               title={t('断开此连线')}
-                              className="inline-flex h-5 items-center gap-1 rounded-full border border-danger/40 bg-content1/95 px-2 text-[10px] font-medium text-danger shadow-sm backdrop-blur-xs hover:bg-danger hover:text-white cursor-pointer"
+                              className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-danger/40 bg-content1/95 px-2.5 text-[11px] font-medium text-danger shadow-sm backdrop-blur-xs hover:bg-danger hover:text-white cursor-pointer"
                             >
-                              <X className="h-2.5 w-2.5" />
+                              <X className="h-3 w-3 shrink-0" />
                               <span>{t('断开')}</span>
                             </button>
                           ) : (
                             <span
                               className={cn(
-                                'rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-xs backdrop-blur-xs',
+                                'shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-xs backdrop-blur-xs',
                                 edge.inCycle
                                   ? 'border-danger/40 bg-danger/10 text-danger'
                                   : 'border-warning/40 bg-content1/95 text-warning-600 dark:text-warning-400'
