@@ -293,11 +293,93 @@ export function GroupFlowEditor({
     });
   }, [groups]);
 
+  const fitViewToPositions = useCallback(
+    (posMap: Record<string, Pos>) => {
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const entries = Object.entries(posMap);
+      if (!rect || entries.length === 0) {
+        setPan({ x: 0, y: 0 });
+        setZoom(1);
+        return;
+      }
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const [key, p] of entries) {
+        const w = key.startsWith('builtin:') ? SINK_W : CARD_W;
+        const h = key.startsWith('builtin:') ? SINK_H : CARD_H;
+        minX = Math.min(minX, p.x);
+        minY = Math.min(minY, p.y);
+        maxX = Math.max(maxX, p.x + w);
+        maxY = Math.max(maxY, p.y + h);
+      }
+      const contentW = Math.max(1, maxX - minX);
+      const contentH = Math.max(1, maxY - minY);
+      const pad = 28;
+      const scaleX = (rect.width - pad * 2) / contentW;
+      const scaleY = (rect.height - pad * 2) / contentH;
+      const nextZoom = Math.max(0.45, Math.min(1, +Math.min(scaleX, scaleY).toFixed(2)));
+      const nextPanX = Math.round((rect.width - contentW * nextZoom) / 2 - minX * nextZoom);
+      const nextPanY = Math.round(
+        contentH * nextZoom <= rect.height - pad * 2
+          ? (rect.height - contentH * nextZoom) / 2 - minY * nextZoom
+          : pad - minY * nextZoom
+      );
+      setZoom(nextZoom);
+      setPan({ x: nextPanX, y: nextPanY });
+    },
+    []
+  );
+
   const handleAutoLayout = useCallback(() => {
-    setPositions(autoLayoutPositions(groups));
-    setPan({ x: 0, y: 0 });
-    setZoom(1);
-  }, [groups]);
+    const nextPos = autoLayoutPositions(groups);
+    setPositions(nextPos);
+    fitViewToPositions(nextPos);
+  }, [groups, fitViewToPositions]);
+
+  // Fit view once after initial mount when canvas has measured dimensions
+  const didInitialFitRef = useRef(false);
+  useEffect(() => {
+    if (didInitialFitRef.current) return;
+    didInitialFitRef.current = true;
+    requestAnimationFrame(() => {
+      fitViewToPositions(positionsRef.current);
+    });
+  }, [fitViewToPositions]);
+
+  // Mouse wheel / trackpad scroll to pan, Ctrl/Cmd + wheel (or pinch) to zoom at cursor
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const rect = el.getBoundingClientRect();
+        const curZ = zoomRef.current;
+        const curPan = panRef.current;
+        const factor = e.deltaY < 0 ? 1.08 : 0.92;
+        const nextZ = Math.max(0.45, Math.min(1.6, +(curZ * factor).toFixed(2)));
+        if (nextZ === curZ) return;
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const worldX = (mx - curPan.x) / curZ;
+        const worldY = (my - curPan.y) / curZ;
+        setZoom(nextZ);
+        setPan({
+          x: mx - worldX * nextZ,
+          y: my - worldY * nextZ,
+        });
+      } else {
+        setPan((prev) => ({
+          x: prev.x - e.deltaX,
+          y: prev.y - e.deltaY,
+        }));
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   // Precompute regex matches per group against actual nodes
   const matchedByIdx = useMemo(() => {
@@ -705,7 +787,7 @@ export function GroupFlowEditor({
           <div className="inline-flex h-7 items-center rounded-md border border-divider bg-background">
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.1).toFixed(2)))}
+              onClick={() => setZoom((z) => Math.max(0.45, +(z - 0.1).toFixed(2)))}
               title={t('缩小')}
               className="inline-flex h-full items-center px-1.5 text-default-500 hover:text-foreground cursor-pointer"
             >
@@ -716,7 +798,7 @@ export function GroupFlowEditor({
             </span>
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.min(1.4, +(z + 0.1).toFixed(2)))}
+              onClick={() => setZoom((z) => Math.min(1.6, +(z + 0.1).toFixed(2)))}
               title={t('放大')}
               className="inline-flex h-full items-center px-1.5 text-default-500 hover:text-foreground cursor-pointer"
             >

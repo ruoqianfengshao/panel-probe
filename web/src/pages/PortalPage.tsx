@@ -24,6 +24,7 @@ import { BentoCard, EmptyHint, ListGroup, ListRow } from '../components/page-kit
 
 interface PortalData {
   username: string;
+  sub_title?: string;
   status: string;
   plan_name: string;
   traffic_used_up: number;
@@ -215,7 +216,7 @@ export function PortalPage({ token }: { token: string }) {
                     <span>sing-box</span>
                   </a>
                   <a
-                    href={`shadowrocket://add/sub://${btoa(unescape(encodeURIComponent(subBase64)))}?remark=${encodeURIComponent(data.username)}`}
+                    href={`shadowrocket://add/sub://${btoa(unescape(encodeURIComponent(subBase64)))}?remark=${encodeURIComponent(data.sub_title || data.username)}`}
                     className="inline-flex h-8 items-center gap-1.5 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-default-100"
                   >
                     <ExternalLink className="h-3 w-3 text-default-400" />

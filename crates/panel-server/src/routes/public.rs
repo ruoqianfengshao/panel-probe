@@ -218,7 +218,7 @@ pub async fn subscription_handler(
 
     let base_url = effective_sub_base_url(&state, &headers).await;
 
-    let (body, etag, content_type) =
+    let (mut body, etag, content_type) =
         match generate_user_subscription(&state.db, &state.sub_cache, &user, &client, &base_url).await
         {
             Ok(v) => v,
@@ -251,16 +251,7 @@ pub async fn subscription_handler(
         )
         .await;
 
-    // ETag conditional response
-    if let Some(inm) = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-    {
-        if inm.trim() == etag {
-            return StatusCode::NOT_MODIFIED.into_response();
-        }
-    }
-
+    // Check ETag after resolving title & userinfo so header changes bust 304 caches
     let plan = match &user.plan_id {
         Some(pid) => state.db.get_plan(pid).await.ok().flatten(),
         None => None,
@@ -288,6 +279,38 @@ pub async fn subscription_handler(
         plan.as_ref().map(|p| p.sub_title.as_str()),
     )
     .await;
+
+    let effective_etag = format!(
+        "\"{}\"",
+        &shared_proto::sha256_hex(
+            format!("{etag}|{sub_title}|{show_userinfo}").as_bytes()
+        )[..16]
+    );
+
+    // ETag conditional response
+    if let Some(inm) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        if inm.trim() == effective_etag {
+            return StatusCode::NOT_MODIFIED.into_response();
+        }
+    }
+
+    let is_shadowrocket = client == "base64" && ua.to_ascii_lowercase().contains("shadowrocket");
+    if is_shadowrocket {
+        if let Ok(decoded_bytes) = B64.decode(body.as_bytes()) {
+            if let Ok(decoded_str) = String::from_utf8(decoded_bytes) {
+                let with_remarks = if decoded_str.is_empty() {
+                    format!("REMARKS={sub_title}")
+                } else {
+                    format!("REMARKS={sub_title}\n{decoded_str}")
+                };
+                body = B64.encode(with_remarks.as_bytes());
+            }
+        }
+    }
+
     let encoded_title = percent_encode_rfc5987(&sub_title);
     let b64_title = format!("base64:{}", B64.encode(sub_title.as_bytes()));
 
@@ -295,16 +318,19 @@ pub async fn subscription_handler(
     *resp.status_mut() = StatusCode::OK;
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    if let Ok(ev) = HeaderValue::from_str(&etag) {
+    if let Ok(ev) = HeaderValue::from_str(&effective_etag) {
         h.insert(header::ETAG, ev);
     }
-    let ascii_fallback: String = sub_title
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
-        .collect();
-    if let Ok(cd) = HeaderValue::from_str(&format!(
-        "attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded_title}"
-    )) {
+    let cd_val = if sub_title.is_ascii() {
+        let safe_ascii: String = sub_title
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') { c } else { '_' })
+            .collect();
+        format!("attachment; filename=\"{safe_ascii}\"; filename*=UTF-8''{encoded_title}")
+    } else {
+        format!("attachment; filename*=UTF-8''{encoded_title}")
+    };
+    if let Ok(cd) = HeaderValue::from_str(&cd_val) {
         h.insert(header::CONTENT_DISPOSITION, cd);
     }
     if let Ok(pt) = HeaderValue::from_str(&b64_title) {
@@ -374,6 +400,15 @@ pub async fn portal_info_handler(
 
     let base_url = effective_sub_base_url(&state, &headers).await;
     let sub_url = format!("{base_url}/s/{token}");
+    let plan_title = plan.as_ref().map(|p| p.sub_title.as_str());
+    let user_cfg = state.db.get_user_sub_config(&user.id).await.ok();
+    let sub_title = effective_sub_title(
+        &state,
+        &user.username,
+        user_cfg.as_ref().map(|c| c.sub_title.as_str()),
+        plan_title,
+    )
+    .await;
 
     Json(json!({
         "username": user.username,
@@ -387,6 +422,7 @@ pub async fn portal_info_handler(
         "pull_allowed": pull_allowed,
         "sub_open_until": user.sub_open_until,
         "sub_url": sub_url,
+        "sub_title": sub_title,
         "nodes": share_links
     }))
     .into_response()

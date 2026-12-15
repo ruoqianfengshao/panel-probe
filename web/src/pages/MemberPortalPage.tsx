@@ -284,7 +284,7 @@ export function MemberPortalPage({
                     <ExternalLink className="h-3 w-3 text-default-400" /> sing-box
                   </a>
                   <a
-                    href={`shadowrocket://add/sub://${btoa(unescape(encodeURIComponent(`${subUrl}?client=base64`)))}`}
+                    href={`shadowrocket://add/sub://${btoa(unescape(encodeURIComponent(`${subUrl}?client=base64`)))}?remark=${encodeURIComponent(data?.user?.username || 'panel-probe')}`}
                     className="inline-flex h-8 items-center gap-1.5 rounded-md border border-divider bg-content1 px-2.5 text-xs font-medium text-foreground hover:bg-default-100"
                   >
                     <ExternalLink className="h-3 w-3 text-default-400" /> Shadowrocket
