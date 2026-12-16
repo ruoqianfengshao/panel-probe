@@ -118,23 +118,6 @@ pub async fn build_user_nodes(db: &Db, user: &UserRow) -> Result<(Vec<ProxyNode>
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let mut node_inbound_counts: HashMap<String, usize> = HashMap::new();
-    for inb in inbounds.iter().filter(|i| i.enabled) {
-        if user_cfg.hidden_inbound_ids.contains(&inb.id) {
-            continue;
-        }
-        let Some(node) = node_map.get(&inb.node_id) else {
-            continue;
-        };
-        if filter_offline && node.status != "online" {
-            continue;
-        }
-        if !user_allowed_on_inbound(user, user_plan, node, inb, now) {
-            continue;
-        }
-        *node_inbound_counts.entry(inb.node_id.clone()).or_insert(0) += 1;
-    }
-
     let mut result = Vec::new();
     for inb in inbounds.iter().filter(|i| i.enabled) {
         if user_cfg.hidden_inbound_ids.contains(&inb.id) {
@@ -150,8 +133,7 @@ pub async fn build_user_nodes(db: &Db, user: &UserRow) -> Result<(Vec<ProxyNode>
             continue;
         }
 
-        let multi_inbound = node_inbound_counts.get(&inb.node_id).copied().unwrap_or(0) > 1;
-        let raw_name = if multi_inbound && !inb.tag.trim().is_empty() {
+        let raw_name = if !inb.tag.trim().is_empty() {
             &inb.tag
         } else {
             &node.name
