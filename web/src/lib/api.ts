@@ -1,3 +1,5 @@
+import { demoApiFetch, isDemoMode } from './demo-mock';
+
 export function getAdminApiBase(): string {
   const path = window.location.pathname;
   if (path.startsWith('/s/') || path.startsWith('/status')) {
@@ -15,6 +17,9 @@ export async function apiFetch<T = any>(
   options: RequestInit = {},
   absolute = false
 ): Promise<T> {
+  if (isDemoMode()) {
+    return demoApiFetch<T>(path, options, absolute);
+  }
   const url = absolute ? path : `${getAdminApiBase()}${path}`;
   const headers: Record<string, string> = {
     ...(options.body ? { 'Content-Type': 'application/json' } : {}),

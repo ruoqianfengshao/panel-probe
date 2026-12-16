@@ -33,6 +33,11 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from './lib/api';
+import { getDemoRole, isDemoMode, setDemoRole } from './lib/demo-mock';
+import {
+  DemoFloatingCard,
+  type DemoViewMode,
+} from './components/DemoFloatingCard';
 import { I18nProvider, useI18n } from './lib/i18n';
 import {
   type AccentThemeId,
@@ -158,6 +163,8 @@ function AppShell() {
   const { lang, toggleLang, t } = useI18n();
   const [session, setSession] = useState<SessionProfile | null>(null);
   const [checking, setChecking] = useState(true);
+  const [demoPortalMode, setDemoPortalMode] = useState(false);
+  const [demoResetKey, setDemoResetKey] = useState(0);
   const [nav, setNav] = useState<NavKey>('dashboard');
   const [siteInfo, setSiteInfo] = useState<SiteInfo>(DEFAULT_SITE_INFO);
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -279,7 +286,7 @@ function AppShell() {
       window.removeEventListener('pp-site-info-changed', loadSiteInfo);
   }, [loadSiteInfo]);
 
-  useEffect(() => {
+  const loadSession = useCallback(() => {
     apiFetch<SessionProfile>('/auth/me')
       .then((res) => {
         setSession(res);
@@ -288,6 +295,33 @@ function AppShell() {
       .catch(() => setSession(null))
       .finally(() => setChecking(false));
   }, []);
+
+  useEffect(() => {
+    loadSession();
+  }, [loadSession]);
+
+  const handleDemoSwitchView = useCallback(
+    async (mode: DemoViewMode) => {
+      if (mode === 'portal') {
+        setDemoPortalMode(true);
+        return;
+      }
+      setDemoPortalMode(false);
+      setDemoRole(mode);
+      await apiFetch('/auth/login', { method: 'POST' }).catch(() => {});
+      const me = await apiFetch<SessionProfile>('/auth/me');
+      setSession(me);
+      setNav(me.role === 'admin' ? 'dashboard' : 'my_forwards');
+      setDemoResetKey((k) => k + 1);
+    },
+    []
+  );
+
+  const handleDemoReset = useCallback(() => {
+    setDemoResetKey((k) => k + 1);
+    loadSiteInfo();
+    loadSession();
+  }, [loadSiteInfo, loadSession]);
 
   const navGroups =
     session?.role === 'admin' ? ADMIN_NAV_GROUPS : MEMBER_NAV_GROUPS;
@@ -343,6 +377,22 @@ function AppShell() {
     );
   }
 
+  if (isDemoMode() && demoPortalMode) {
+    return (
+      <>
+        <PortalPage key={demoResetKey} token="demo-alice-token" />
+        <DemoFloatingCard
+          viewMode="portal"
+          onSwitchView={handleDemoSwitchView}
+          dark={dark}
+          onToggleTheme={() => setThemeMode(dark ? 'light' : 'dark')}
+          onReset={handleDemoReset}
+        />
+        <Toaster />
+      </>
+    );
+  }
+
   if (!session) {
     return (
       <>
@@ -354,6 +404,13 @@ function AppShell() {
           siteInfo={siteInfo}
           dark={dark}
           onToggleDark={() => setThemeMode(dark ? 'light' : 'dark')}
+        />
+        <DemoFloatingCard
+          viewMode={getDemoRole()}
+          onSwitchView={handleDemoSwitchView}
+          dark={dark}
+          onToggleTheme={() => setThemeMode(dark ? 'light' : 'dark')}
+          onReset={handleDemoReset}
         />
         <Toaster />
       </>
@@ -723,7 +780,10 @@ function AppShell() {
           </div>
         )}
 
-        <main className="admin-canvas flex-1 overflow-y-auto desktop-scrollbar py-3">
+        <main
+          key={demoResetKey}
+          className="admin-canvas flex-1 overflow-y-auto desktop-scrollbar py-3"
+        >
           {session.role === 'admin' ? (
             <>
               {nav === 'dashboard' && <DashboardPage onNavigate={setNav} />}
@@ -760,6 +820,19 @@ function AppShell() {
         </main>
       </div>
 
+      <DemoFloatingCard
+        viewMode={
+          demoPortalMode
+            ? 'portal'
+            : session?.role === 'member'
+            ? 'member'
+            : getDemoRole()
+        }
+        onSwitchView={handleDemoSwitchView}
+        dark={dark}
+        onToggleTheme={() => setThemeMode(dark ? 'light' : 'dark')}
+        onReset={handleDemoReset}
+      />
       <Toaster />
     </div>
   );

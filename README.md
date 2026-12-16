@@ -2,6 +2,10 @@
 
 全 Rust 后端/Agent + React 控制面板的一体化多内核代理、流量转发、服务器探针与混编订阅系统。
 
+> **在线交互演示站（无需部署）**：[https://ruoqianfengshao.github.io/panel-probe/](https://ruoqianfengshao.github.io/panel-probe/)
+>
+> 纯浏览器端模拟数据，支持通过右下角悬浮控制卡片一键切换 **管理端 / 车友端 / 公开订阅页**、**中英文** 与 **深浅色主题**，自由体验全部页面交互，刷新或点击重置即可恢复初始状态。
+
 融合特性：
 - **现代界面与多内核调度**（参考 `kure29/flyx`）：统一管理 `sing-box`、`Xray-core`、`Snell` 及用户态/`nftables` 端口转发，支持蓝图一键批量部署。
 - **单一非 `root` Rust Agent + 原生探针更新**（嵌入 `monitor-probe/agent` 采集模块 + 网关反代 `monitor-probe/monitor`）：被控 VPS 仅运行一个沙盒进程 `panel-agent`，通过 `CAP_NET_BIND_SERVICE` 免 `root` 绑定 443 端口。

@@ -10,6 +10,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { apiFetch, getAdminApiBase } from '../lib/api';
+import { isDemoMode } from '../lib/demo-mock';
 import { useI18n } from '../lib/i18n';
 import type { SiteInfo } from '../lib/settings';
 import { Button } from '../components/ui/button';
@@ -120,6 +121,18 @@ export function LoginPage({
     setError('');
     setLoading(true);
     try {
+      if (isDemoMode()) {
+        const res = await apiFetch<any>('/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ username, password }),
+        });
+        onSuccess({
+          user_id: res.user_id,
+          username: res.username,
+          role: res.role || 'admin',
+        });
+        return;
+      }
       const resp = await fetch(`${getAdminApiBase()}/auth/login`, {
         method: 'POST',
         credentials: 'include',
