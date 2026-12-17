@@ -41,6 +41,28 @@ import {
 } from '../components/page-kit';
 import type { NavKey } from '../App';
 
+function formatAuditDetail(detail: any): string {
+  if (!detail) return '';
+  if (typeof detail === 'string') {
+    const trimmed = detail.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        return formatAuditDetail(JSON.parse(trimmed));
+      } catch {
+        return trimmed;
+      }
+    }
+    return trimmed;
+  }
+  if (typeof detail === 'object') {
+    return Object.entries(detail)
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
+      .join(' · ');
+  }
+  return String(detail);
+}
+
 function formatUptime(secs?: number | null): string {
   if (!secs || secs <= 0) return '--';
   const days = Math.floor(secs / 86400);
@@ -1213,25 +1235,37 @@ export function DashboardPage({
               </div>
             ) : (
               <div className="divide-y divide-divider/60">
-                {auditLogs.slice(0, 5).map((log) => (
-                  <div
-                    key={log.id}
-                    onClick={() => onNavigate?.('audit')}
-                    className="flex items-start gap-2.5 px-4 py-2.5 transition-colors hover:bg-default-50/60 cursor-pointer"
-                  >
-                    <ScrollText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-default-400" />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs text-foreground">
-                        {log.detail || log.action}
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-default-400">
-                        <span>@{log.actor || 'system'}</span>
-                        <span>·</span>
-                        <span>{formatTime(log.created_at)}</span>
+                {auditLogs.slice(0, 5).map((log) => {
+                  const detailText = formatAuditDetail(log.detail);
+                  const actorText =
+                    log.actor_id || log.actor || 'system';
+                  return (
+                    <div
+                      key={log.id}
+                      onClick={() => onNavigate?.('audit')}
+                      className="flex items-start gap-2.5 px-4 py-2.5 transition-colors hover:bg-default-50/60 cursor-pointer"
+                    >
+                      <ScrollText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-default-400" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs text-foreground">
+                          <span className="font-mono text-[11px] text-primary/90">
+                            {String(log.action || '')}
+                          </span>
+                          {detailText && (
+                            <span className="ml-1.5 text-default-600">
+                              {detailText}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-default-400">
+                          <span>@{String(actorText)}</span>
+                          <span>·</span>
+                          <span>{formatTime(log.created_at)}</span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </BentoCard>
