@@ -238,11 +238,11 @@ export function StatisticsPage() {
           sub={
             <span className="inline-flex items-center gap-2 font-mono">
               <span className="inline-flex items-center gap-0.5">
-                <ArrowUp className="h-3 w-3 text-warning" />
+                <ArrowUp className="h-3 w-3 text-chart-up" />
                 {formatBytes(summary.total_up || 0)}
               </span>
               <span className="inline-flex items-center gap-0.5">
-                <ArrowDown className="h-3 w-3 text-primary" />
+                <ArrowDown className="h-3 w-3 text-chart-down" />
                 {formatBytes(summary.total_down || 0)}
               </span>
             </span>
@@ -269,11 +269,21 @@ export function StatisticsPage() {
       {/* Stacked Daily Trend */}
       <BentoCard
         title={t('{days} 天上行 / 下行流量趋势', { days })}
-        subtitle={t('深色为下行流量，浅橙为上行流量')}
+        subtitle={t('浅蓝为上行流量，深蓝为下行流量')}
         action={
-          <span className="font-mono text-[11px] tabular-nums text-default-500">
-            {t('峰值 {val}', { val: formatBytes(maxDay) })}
-          </span>
+          <div className="flex items-center gap-3 text-[11px] text-default-500">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-xs bg-chart-up" />
+              {t('上行')}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-xs bg-chart-down" />
+              {t('下行')}
+            </span>
+            <span className="font-mono tabular-nums">
+              {t('峰值 {val}', { val: formatBytes(maxDay) })}
+            </span>
+          </div>
         }
       >
         <div className="flex h-48 items-end gap-1 pt-6">
@@ -305,13 +315,13 @@ export function StatisticsPage() {
                     >
                       {upRatio > 0 && (
                         <div
-                          className="w-full bg-warning/80"
+                          className="w-full bg-chart-up"
                           style={{ height: `${upRatio}%` }}
                         />
                       )}
                       {downRatio > 0 && (
                         <div
-                          className="w-full bg-primary/85"
+                          className="w-full bg-chart-down"
                           style={{ height: `${downRatio}%` }}
                         />
                       )}
@@ -420,7 +430,7 @@ export function StatisticsPage() {
                       <div className="flex items-center gap-2">
                         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-default-100">
                           <div
-                            className="h-full rounded-full bg-primary"
+                            className="h-full rounded-full bg-chart-down"
                             style={{ width: `${Math.min(100, share)}%` }}
                           />
                         </div>
@@ -518,7 +528,7 @@ export function StatisticsPage() {
                       <div className="flex items-center gap-2">
                         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-default-100">
                           <div
-                            className="h-full rounded-full bg-primary"
+                            className="h-full rounded-full bg-chart-down"
                             style={{ width: `${Math.min(100, share)}%` }}
                           />
                         </div>
@@ -619,7 +629,7 @@ export function StatisticsPage() {
                       <div className="flex items-center gap-2">
                         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-default-100">
                           <div
-                            className="h-full rounded-full bg-primary"
+                            className="h-full rounded-full bg-chart-down"
                             style={{ width: `${Math.min(100, share)}%` }}
                           />
                         </div>

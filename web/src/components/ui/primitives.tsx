@@ -11,7 +11,7 @@ export { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '.
 export function ProgressBar({ value, max }: { value: number; max: number }) {
   const pct = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
   const color =
-    pct >= 90 ? 'bg-danger' : pct >= 75 ? 'bg-warning' : 'bg-foreground/75';
+    pct >= 90 ? 'bg-danger' : pct >= 75 ? 'bg-warning' : 'bg-chart-down';
   return (
     <div className="h-1.5 w-full overflow-hidden rounded-full bg-default-200 dark:bg-default-100">
       <div

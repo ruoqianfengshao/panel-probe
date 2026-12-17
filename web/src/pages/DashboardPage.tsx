@@ -17,7 +17,6 @@ import {
   Pause,
   Play,
   RefreshCw,
-  ScrollText,
   Server,
   ShieldCheck,
   Sparkles,
@@ -25,6 +24,13 @@ import {
   Wifi,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import {
+  AUDIT_ACTION_META,
+  formatAuditDetailText,
+  parseAuditDetail,
+  resolveAuditActor,
+  resolveAuditTarget,
+} from '../lib/audit-format';
 import { useI18n } from '../lib/i18n';
 import { formatBytes, formatDateShort, formatTime } from '../lib/format';
 import { cn } from '../lib/utils';
@@ -41,28 +47,6 @@ import {
 } from '../components/page-kit';
 import type { NavKey } from '../App';
 
-function formatAuditDetail(detail: any): string {
-  if (!detail) return '';
-  if (typeof detail === 'string') {
-    const trimmed = detail.trim();
-    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-      try {
-        return formatAuditDetail(JSON.parse(trimmed));
-      } catch {
-        return trimmed;
-      }
-    }
-    return trimmed;
-  }
-  if (typeof detail === 'object') {
-    return Object.entries(detail)
-      .filter(([, v]) => v !== null && v !== undefined && v !== '')
-      .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
-      .join(' · ');
-  }
-  return String(detail);
-}
-
 function formatUptime(secs?: number | null): string {
   if (!secs || secs <= 0) return '--';
   const days = Math.floor(secs / 86400);
@@ -75,13 +59,13 @@ function formatUptime(secs?: number | null): string {
 function usageColor(pct: number): string {
   if (pct >= 85) return 'text-danger';
   if (pct >= 65) return 'text-warning';
-  return 'text-success';
+  return 'text-chart-down';
 }
 
 function usageBarBg(pct: number): string {
   if (pct >= 85) return 'bg-danger';
   if (pct >= 65) return 'bg-warning';
-  return 'bg-success';
+  return 'bg-chart-down';
 }
 
 /** 3x-ui inspired circular SVG vital gauge */
@@ -143,12 +127,12 @@ function VitalRing({
 }
 
 const PROTOCOL_PALETTE = [
-  'bg-primary',
-  'bg-success',
-  'bg-warning',
-  'bg-violet-500',
-  'bg-sky-500',
-  'bg-default-400',
+  'bg-chart-1',
+  'bg-chart-2',
+  'bg-chart-3',
+  'bg-chart-4',
+  'bg-chart-5',
+  'bg-chart-6',
 ];
 
 export function DashboardPage({
@@ -376,6 +360,24 @@ export function DashboardPage({
       }))
       .sort((a, b) => b.count - a.count);
   }, [inbounds]);
+
+  // Lookup maps for human-readable audit log actors & targets
+  const userNameMap = useMemo(() => {
+    const m: Record<string, string> = {};
+    for (const u of users) {
+      if (u.id) m[u.id] = u.username || u.id;
+    }
+    return m;
+  }, [users]);
+
+  const nodeNameMap = useMemo(() => {
+    const m: Record<string, string> = {};
+    for (const item of nodes) {
+      const n = item.node || item;
+      if (n.id) m[n.id] = n.name || n.id;
+    }
+    return m;
+  }, [nodes]);
 
   if (!data) {
     return (
@@ -702,11 +704,11 @@ export function DashboardPage({
           sub={
             <span className="inline-flex items-center gap-2 font-mono">
               <span className="inline-flex items-center gap-0.5">
-                <ArrowUp className="h-3 w-3 text-primary" />
+                <ArrowUp className="h-3 w-3 text-chart-up" />
                 {formatBytes(data.total_used_up)}
               </span>
               <span className="inline-flex items-center gap-0.5">
-                <ArrowDown className="h-3 w-3 text-success" />
+                <ArrowDown className="h-3 w-3 text-chart-down" />
                 {formatBytes(data.total_used_down)}
               </span>
             </span>
@@ -798,11 +800,11 @@ export function DashboardPage({
               <div>
                 <div className="mb-2 flex items-center justify-end gap-4 text-[11px] text-default-500">
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-xs bg-primary/85" />
+                    <span className="h-2 w-2 rounded-xs bg-chart-up" />
                     {t('上行')}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-xs bg-foreground/65 dark:bg-emerald-500/75" />
+                    <span className="h-2 w-2 rounded-xs bg-chart-down" />
                     {t('下行')}
                   </span>
                 </div>
@@ -837,10 +839,10 @@ export function DashboardPage({
                               style={{ height: `${totalPct}%` }}
                             >
                               <div
-                                className="w-full bg-primary/85"
+                                className="w-full bg-chart-up"
                                 style={{ height: `${upRatio}%` }}
                               />
-                              <div className="w-full flex-1 bg-foreground/65 dark:bg-emerald-500/75" />
+                              <div className="w-full flex-1 bg-chart-down" />
                             </div>
                           ) : (
                             <div className="h-[2px] w-full rounded-full bg-default-200/80 dark:bg-default-100" />
@@ -1102,7 +1104,7 @@ export function DashboardPage({
                         <div
                           className={cn(
                             'h-full rounded-full transition-all',
-                            u.pct !== null ? usageBarBg(u.pct) : 'bg-primary/60'
+                            u.pct !== null ? usageBarBg(u.pct) : 'bg-chart-down/70'
                           )}
                           style={{
                             width: `${
@@ -1236,32 +1238,55 @@ export function DashboardPage({
             ) : (
               <div className="divide-y divide-divider/60">
                 {auditLogs.slice(0, 5).map((log) => {
-                  const detailText = formatAuditDetail(log.detail);
-                  const actorText =
-                    log.actor_id || log.actor || 'system';
+                  const meta = AUDIT_ACTION_META[log.action];
+                  const actionLabel = meta ? t(meta.label) : String(log.action || '');
+                  const actionColor = meta?.color || 'secondary';
+                  const actorName = resolveAuditActor(
+                    log.actor_id || log.actor,
+                    userNameMap,
+                    t
+                  );
+                  const targetName = resolveAuditTarget(
+                    log.target,
+                    nodeNameMap,
+                    userNameMap,
+                    t
+                  );
+                  const detailText = formatAuditDetailText(
+                    log.action,
+                    parseAuditDetail(log.detail),
+                    t
+                  );
                   return (
                     <div
                       key={log.id}
                       onClick={() => onNavigate?.('audit')}
-                      className="flex items-start gap-2.5 px-4 py-2.5 transition-colors hover:bg-default-50/60 cursor-pointer"
+                      className="flex flex-col gap-1 px-4 py-2.5 transition-colors hover:bg-default-50/60 cursor-pointer"
                     >
-                      <ScrollText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-default-400" />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs text-foreground">
-                          <span className="font-mono text-[11px] text-primary/90">
-                            {String(log.action || '')}
-                          </span>
-                          {detailText && (
-                            <span className="ml-1.5 text-default-600">
-                              {detailText}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Chip color={actionColor} size="sm">
+                            {actionLabel}
+                          </Chip>
+                          {targetName && (
+                            <span className="truncate text-xs font-medium text-foreground">
+                              {targetName}
                             </span>
                           )}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-default-400">
-                          <span>@{String(actorText)}</span>
-                          <span>·</span>
-                          <span>{formatTime(log.created_at)}</span>
-                        </div>
+                        <span className="shrink-0 font-mono text-[10px] text-default-400">
+                          {formatTime(log.created_at)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-default-500">
+                        <span className="truncate">
+                          {detailText || t('操作人：{actor}', { actor: actorName })}
+                        </span>
+                        {detailText && (
+                          <span className="shrink-0 font-mono text-[10px] text-default-400">
+                            {actorName}
+                          </span>
+                        )}
                       </div>
                     </div>
                   );

@@ -624,11 +624,11 @@ function createInitialState(): DemoState {
       },
     ],
     auditLogs: [
-      { id: 'aud-1', created_at: now - 120, actor: 'admin', action: 'inbound.update', target: 'inb-1', detail: '更新 香港 BGP · Reality 端口配置' },
-      { id: 'aud-2', created_at: now - 900, actor: 'admin', action: 'forward.upsert', target: 'fwd-1', detail: '创建 深港 IEPL → 香港落地 转发规则' },
-      { id: 'aud-3', created_at: now - 3600, actor: 'admin', action: 'node.sync', target: 'node-hk-1', detail: '下发最新配置 rev-20261216-01 到 香港 BGP 01' },
-      { id: 'aud-4', created_at: now - 7200, actor: 'alice', action: 'portal.forward.create', target: 'fwd-3', detail: '车友自助创建转发规则 :22001' },
-      { id: 'aud-5', created_at: now - 14400, actor: 'admin', action: 'user.create', target: 'user-charlie', detail: '新增车友 charlie（标准车友套餐）' },
+      { id: 'aud-1', created_at: now - 120, actor_id: 'user-alice', action: 'sub_fetch', target: 'user-alice', detail: { ua: 'clash-verge/v2.2.3' } },
+      { id: 'aud-2', created_at: now - 900, actor_id: 'admin', action: 'node_op', target: 'node-hk-1', detail: { op: 'restart_kernel' } },
+      { id: 'aud-3', created_at: now - 3600, actor_id: 'admin', action: 'login', target: 'admin', detail: { role: 'admin' } },
+      { id: 'aud-4', created_at: now - 7200, actor_id: 'admin', action: 'update_settings', target: 'system_settings', detail: {} },
+      { id: 'aud-5', created_at: now - 14400, actor_id: 'admin', action: 'create_user', target: 'user-charlie', detail: {} },
     ],
     subPullLogs: [
       { id: 'pull-1', created_at: now - 300, user_id: 'user-alice', client_ip: '203.0.113.18', user_agent: 'clash-verge/v2.2.3', format: 'clash', status: 'ok' },
