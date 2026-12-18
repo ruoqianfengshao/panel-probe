@@ -127,6 +127,8 @@ pub struct ForwardRuleSpec {
     pub tunnel_mode: String, // direct | tls | ws | wss | mtls
     #[serde(default)]
     pub tunnel_opts: TunnelForwardOpts,
+    #[serde(default)]
+    pub speed_limit_mbps: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

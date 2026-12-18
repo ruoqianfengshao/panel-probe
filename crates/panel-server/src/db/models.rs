@@ -110,11 +110,50 @@ pub struct NodeOutboundRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TunnelRow {
+    pub id: String,
+    pub name: String,
+    pub tunnel_type: String,
+    pub entry_node_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exit_node_ids: Vec<String>,
+    pub protocol: String,
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_id: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sni: String,
+    pub ws_path: String,
+    pub insecure_skip_verify: bool,
+    pub proxy_protocol: bool,
+    pub traffic_multiplier: f64,
+    pub billing_mode: String,
+    pub port_range_start: i64,
+    pub port_range_end: i64,
+    pub blocked_ports: Vec<i64>,
+    #[serde(default = "default_true_flag")]
+    pub is_public: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_user_ids: Vec<String>,
+    pub default_speed_limit_mbps: i64,
+    pub enabled: bool,
+    pub created_at: i64,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForwardRuleRow {
     pub id: String,
     pub name: String,
     pub node_id: String,
     pub owner_user_id: Option<String>,
+    #[serde(default)]
+    pub tunnel_id: Option<String>,
+    #[serde(default)]
+    pub exit_port: Option<i64>,
     pub engine: String,
     pub protocol: String,
     pub listen_port: i64,

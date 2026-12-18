@@ -1420,15 +1420,187 @@ pub async fn list_forwards(
 }
 
 #[derive(Deserialize)]
+pub struct UpsertTunnelReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default = "default_tunnel_type")]
+    pub tunnel_type: String,
+    #[serde(default)]
+    pub entry_node_ids: Vec<String>,
+    #[serde(default)]
+    pub exit_node_ids: Vec<String>,
+    #[serde(default = "default_tunnel_mode")]
+    pub protocol: String,
+    #[serde(default = "default_engine")]
+    pub engine: String,
+    #[serde(default)]
+    pub cert_id: Option<String>,
+    #[serde(default)]
+    pub sni: String,
+    #[serde(default = "default_ws_path")]
+    pub ws_path: String,
+    #[serde(default = "default_true")]
+    pub insecure_skip_verify: bool,
+    #[serde(default)]
+    pub proxy_protocol: bool,
+    #[serde(default = "default_one")]
+    pub traffic_multiplier: f64,
+    #[serde(default = "default_billing_mode")]
+    pub billing_mode: String,
+    #[serde(default = "default_port_start")]
+    pub port_range_start: i64,
+    #[serde(default = "default_port_end")]
+    pub port_range_end: i64,
+    #[serde(default = "default_blocked_ports")]
+    pub blocked_ports: Vec<i64>,
+    #[serde(default = "default_true")]
+    pub is_public: bool,
+    #[serde(default)]
+    pub allowed_user_ids: Vec<String>,
+    #[serde(default)]
+    pub default_speed_limit_mbps: i64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+fn default_tunnel_type() -> String { "port_forward".into() }
+fn default_ws_path() -> String { "/tunnel".into() }
+fn default_one() -> f64 { 1.0 }
+fn default_billing_mode() -> String { "both".into() }
+fn default_port_start() -> i64 { 10000 }
+fn default_port_end() -> i64 { 60000 }
+fn default_blocked_ports() -> Vec<i64> { vec![22, 80, 443, 3306, 6379] }
+
+pub async fn list_tunnels(
+    Query(pq): Query<ListPageQuery>,
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    match state.db.list_tunnels().await {
+        Ok(mut items) => {
+            let kw = pq.q.as_deref().unwrap_or("").trim().to_lowercase();
+            if !kw.is_empty() {
+                items.retain(|t| t.name.to_lowercase().contains(&kw));
+            }
+            let (paged, total, page, page_size) = paginate_vec(items, pq.page, pq.page_size);
+            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+        }
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+pub async fn upsert_tunnel(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<UpsertTunnelReq>,
+) -> Response {
+    if req.name.trim().is_empty() {
+        return err_json(StatusCode::BAD_REQUEST, "tunnel name is required");
+    }
+    if req.entry_node_ids.is_empty() {
+        return err_json(StatusCode::BAD_REQUEST, "at least one entry node is required");
+    }
+    let tunnel_type = if req.tunnel_type == "tunnel_forward" {
+        if req.exit_node_ids.is_empty() {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                "tunnel_forward requires at least one exit node",
+            );
+        }
+        "tunnel_forward".to_string()
+    } else {
+        "port_forward".to_string()
+    };
+    let protocol = if tunnel_type == "tunnel_forward" {
+        match req.protocol.as_str() {
+            "tls" | "wss" | "ws" | "mtls" => req.protocol.clone(),
+            _ => "tls".to_string(),
+        }
+    } else {
+        "direct".to_string()
+    };
+    let billing_mode = match req.billing_mode.as_str() {
+        "down_only" | "up_only" => req.billing_mode.clone(),
+        _ => "both".to_string(),
+    };
+    let lo = req.port_range_start.clamp(1024, 65535);
+    let hi = req.port_range_end.clamp(lo, 65535);
+    let id = req.id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let row = crate::db::models::TunnelRow {
+        id: id.clone(),
+        name: req.name.trim().to_string(),
+        tunnel_type,
+        entry_node_ids: req.entry_node_ids.clone(),
+        exit_node_ids: req.exit_node_ids.clone(),
+        protocol,
+        engine: if req.engine == "nftables" { "nftables".into() } else { "userspace".into() },
+        cert_id: req.cert_id.filter(|s| !s.trim().is_empty()),
+        sni: req.sni.trim().to_string(),
+        ws_path: if req.ws_path.trim().is_empty() { "/tunnel".into() } else { req.ws_path.trim().to_string() },
+        insecure_skip_verify: req.insecure_skip_verify,
+        proxy_protocol: req.proxy_protocol,
+        traffic_multiplier: if req.traffic_multiplier.is_finite() && req.traffic_multiplier >= 0.0 {
+            req.traffic_multiplier
+        } else {
+            1.0
+        },
+        billing_mode,
+        port_range_start: lo,
+        port_range_end: hi,
+        blocked_ports: req.blocked_ports,
+        is_public: req.is_public,
+        allowed_user_ids: if req.is_public { Vec::new() } else { req.allowed_user_ids },
+        default_speed_limit_mbps: req.default_speed_limit_mbps.max(0),
+        enabled: req.enabled,
+        created_at: 0,
+    };
+    if let Err(e) = state.db.upsert_tunnel(row).await {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    let _ = state
+        .db
+        .append_audit_log(
+            &admin.user_id,
+            "upsert_tunnel",
+            &id,
+            json!({ "name": req.name }),
+            "",
+        )
+        .await;
+    state.sub_cache.invalidate();
+    state.hub.sync_all_online(&state).await;
+    Json(json!({ "ok": true, "id": id })).into_response()
+}
+
+pub async fn delete_tunnel(
+    Path(id): Path<String>,
+    admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    let _ = state.db.delete_tunnel(&id).await;
+    let _ = state
+        .db
+        .append_audit_log(&admin.user_id, "delete_tunnel", &id, json!({}), "")
+        .await;
+    state.sub_cache.invalidate();
+    state.hub.sync_all_online(&state).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
 pub struct UpsertForwardReq {
     #[serde(default)]
     pub id: Option<String>,
     pub name: String,
+    #[serde(default)]
     pub node_id: String,
+    #[serde(default)]
+    pub tunnel_id: Option<String>,
     #[serde(default = "default_engine")]
     pub engine: String,
     #[serde(default = "default_proto")]
     pub protocol: String,
+    #[serde(default)]
     pub listen_port: i64,
     pub target_host: String,
     pub target_port: i64,
@@ -1452,17 +1624,144 @@ pub async fn upsert_forward(
     State(state): State<AppState>,
     Json(req): Json<UpsertForwardReq>,
 ) -> Response {
-    let id = req.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let id = req
+        .id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let tunnel_id = req.tunnel_id.filter(|s| !s.trim().is_empty());
+
+    let mut effective_node_id = req.node_id.clone();
+    let mut listen_port = req.listen_port;
+    let mut exit_port: Option<i64> = None;
+    let mut sync_nodes: Vec<String> = Vec::new();
+
+    if let Some(tid) = &tunnel_id {
+        let Ok(Some(tunnel)) = state.db.get_tunnel(tid).await else {
+            return err_json(StatusCode::BAD_REQUEST, "tunnel not found");
+        };
+        if tunnel.entry_node_ids.is_empty() {
+            return err_json(StatusCode::BAD_REQUEST, "tunnel has no entry nodes");
+        }
+        if effective_node_id.is_empty() || !tunnel.entry_node_ids.contains(&effective_node_id) {
+            effective_node_id = tunnel.entry_node_ids[0].clone();
+        }
+        if listen_port <= 0 {
+            match state
+                .db
+                .allocate_port_for_nodes(
+                    tunnel.entry_node_ids.clone(),
+                    tunnel.port_range_start,
+                    tunnel.port_range_end,
+                    &tunnel.blocked_ports,
+                    Some(id.clone()),
+                )
+                .await
+            {
+                Ok(Some(p)) => listen_port = p,
+                _ => {
+                    return err_json(
+                        StatusCode::CONFLICT,
+                        "no available port in tunnel port range",
+                    );
+                }
+            }
+        } else {
+            if listen_port < tunnel.port_range_start || listen_port > tunnel.port_range_end {
+                return err_json(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "listen_port must be within tunnel range {}..{}",
+                        tunnel.port_range_start, tunnel.port_range_end
+                    ),
+                );
+            }
+            if tunnel.blocked_ports.contains(&listen_port) {
+                return err_json(StatusCode::BAD_REQUEST, "listen_port is blocked by tunnel");
+            }
+            if let Ok(used) = state
+                .db
+                .collect_used_ports(tunnel.entry_node_ids.clone(), Some(id.clone()))
+                .await
+            {
+                if used.contains(&listen_port) {
+                    return err_json(
+                        StatusCode::CONFLICT,
+                        "listen_port conflicts with an existing port on entry node(s)",
+                    );
+                }
+            }
+        }
+
+        if tunnel.tunnel_type == "tunnel_forward" && !tunnel.exit_node_ids.is_empty() {
+            let existing_exit = state
+                .db
+                .list_forward_rules(None)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .find(|f| f.id == id)
+                .and_then(|f| f.exit_port);
+            if let Some(ep) = existing_exit {
+                exit_port = Some(ep);
+            } else {
+                match state
+                    .db
+                    .allocate_port_for_nodes(
+                        tunnel.exit_node_ids.clone(),
+                        20000,
+                        60000,
+                        &tunnel.blocked_ports,
+                        Some(id.clone()),
+                    )
+                    .await
+                {
+                    Ok(Some(p)) => exit_port = Some(p),
+                    _ => {
+                        return err_json(
+                            StatusCode::CONFLICT,
+                            "no available exit port on exit node(s)",
+                        );
+                    }
+                }
+            }
+        }
+        sync_nodes.extend(tunnel.entry_node_ids.clone());
+        sync_nodes.extend(tunnel.exit_node_ids.clone());
+    } else {
+        if effective_node_id.is_empty() {
+            return err_json(StatusCode::BAD_REQUEST, "node_id or tunnel_id is required");
+        }
+        if listen_port <= 0 {
+            match state
+                .db
+                .allocate_port_for_nodes(
+                    vec![effective_node_id.clone()],
+                    10000,
+                    60000,
+                    &[22, 80, 443, 3306, 6379],
+                    Some(id.clone()),
+                )
+                .await
+            {
+                Ok(Some(p)) => listen_port = p,
+                _ => return err_json(StatusCode::CONFLICT, "no available port on node"),
+            }
+        }
+        sync_nodes.push(effective_node_id.clone());
+    }
+
     if let Err(e) = state
         .db
-        .upsert_forward_rule_full(
+        .upsert_forward_rule_with_tunnel(
             id.clone(),
             req.name,
-            req.node_id.clone(),
+            effective_node_id.clone(),
             None,
+            tunnel_id,
+            exit_port,
             req.engine,
             req.protocol,
-            req.listen_port,
+            listen_port,
             req.target_host,
             req.target_port,
             req.target_inbound_id,
@@ -1476,26 +1775,13 @@ pub async fn upsert_forward(
         return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
     }
     state.sub_cache.invalidate();
-    state.hub.sync_node(&state, &req.node_id).await;
-    if req.enabled {
-        let st = state.clone();
-        let ob_id = id.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            if let Ok(list) = st.db.list_node_outbounds(None).await {
-                if let Some(ob) = list.into_iter().find(|o| o.id == ob_id) {
-                    let _ = crate::prober::probe_single_outbound(
-                        &st,
-                        &ob,
-                        "https://cp.cloudflare.com/generate_204",
-                        5000,
-                    )
-                    .await;
-                }
-            }
-        });
+    let mut synced = std::collections::HashSet::new();
+    for nid in sync_nodes {
+        if synced.insert(nid.clone()) {
+            state.hub.sync_node(&state, &nid).await;
+        }
     }
-    Json(json!({ "ok": true, "id": id })).into_response()
+    Json(json!({ "ok": true, "id": id, "listen_port": listen_port, "exit_port": exit_port })).into_response()
 }
 
 pub async fn delete_forward(
@@ -1503,9 +1789,27 @@ pub async fn delete_forward(
     _admin: AdminUser,
     State(state): State<AppState>,
 ) -> Response {
+    let mut sync_nodes: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(all) = state.db.list_forward_rules(None).await {
+        if let Some(rule) = all.into_iter().find(|r| r.id == id) {
+            sync_nodes.insert(rule.node_id);
+            if let Some(tid) = rule.tunnel_id {
+                if let Ok(Some(t)) = state.db.get_tunnel(&tid).await {
+                    sync_nodes.extend(t.entry_node_ids);
+                    sync_nodes.extend(t.exit_node_ids);
+                }
+            }
+        }
+    }
     let _ = state.db.delete_forward_rule(&id).await;
     state.sub_cache.invalidate();
-    state.hub.sync_all_online(&state).await;
+    if sync_nodes.is_empty() {
+        state.hub.sync_all_online(&state).await;
+    } else {
+        for nid in sync_nodes {
+            state.hub.sync_node(&state, &nid).await;
+        }
+    }
     Json(json!({ "ok": true })).into_response()
 }
 

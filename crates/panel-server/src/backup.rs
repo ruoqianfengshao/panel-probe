@@ -91,6 +91,22 @@ pub const SECRET_SETTING_KEYS: &[&str] = &[
     "probe_sync_password",
 ];
 
+fn compact_backup_value(mut v: Value, strip_keys: &[&str]) -> Value {
+    if let Some(map) = v.as_object_mut() {
+        for k in strip_keys {
+            map.remove(*k);
+        }
+        map.retain(|_, val| match val {
+            Value::Null => false,
+            Value::String(s) if s.is_empty() => false,
+            Value::Array(a) if a.is_empty() => false,
+            Value::Object(o) if o.is_empty() => false,
+            _ => true,
+        });
+    }
+    v
+}
+
 pub async fn export_json_backup(db: &Db, types: &[String]) -> Result<Value> {
     let want = |k: &str| types.is_empty() || types.iter().any(|t| t == k);
     let mut out = serde_json::Map::new();
@@ -98,22 +114,88 @@ pub async fn export_json_backup(db: &Db, types: &[String]) -> Result<Value> {
     out.insert("exported_at".into(), json!(chrono::Utc::now().timestamp()));
 
     if want("plans") {
-        out.insert("plans".into(), json!(db.list_plans().await?));
+        let plans: Vec<Value> = db
+            .list_plans()
+            .await?
+            .into_iter()
+            .map(|p| compact_backup_value(json!(p), &["created_at"]))
+            .collect();
+        out.insert("plans".into(), Value::Array(plans));
     }
     if want("tags") {
-        out.insert("tags".into(), json!(db.list_tags().await?));
+        let tags: Vec<Value> = db
+            .list_tags()
+            .await?
+            .into_iter()
+            .map(|t| compact_backup_value(json!(t), &["usage_count", "created_at"]))
+            .collect();
+        out.insert("tags".into(), Value::Array(tags));
     }
     if want("nodes") {
-        out.insert("nodes".into(), json!(db.list_nodes().await?));
+        let nodes: Vec<Value> = db
+            .list_nodes()
+            .await?
+            .into_iter()
+            .map(|n| {
+                compact_backup_value(
+                    json!(n),
+                    &[
+                        "status",
+                        "agent_version",
+                        "applied_revision",
+                        "last_error",
+                        "last_seen_at",
+                        "created_at",
+                    ],
+                )
+            })
+            .collect();
+        out.insert("nodes".into(), Value::Array(nodes));
     }
     if want("inbounds") {
-        out.insert("inbounds".into(), json!(db.list_inbounds(None).await?));
+        let inbs: Vec<Value> = db
+            .list_inbounds(None)
+            .await?
+            .into_iter()
+            .map(|i| compact_backup_value(json!(i), &["created_at"]))
+            .collect();
+        out.insert("inbounds".into(), Value::Array(inbs));
     }
     if want("outbounds") {
-        out.insert("outbounds".into(), json!(db.list_node_outbounds(None).await?));
+        let obs: Vec<Value> = db
+            .list_node_outbounds(None)
+            .await?
+            .into_iter()
+            .map(|o| compact_backup_value(json!(o), &["created_at"]))
+            .collect();
+        out.insert("outbounds".into(), Value::Array(obs));
     }
     if want("forwards") {
-        out.insert("forwards".into(), json!(db.list_forward_rules(None).await?));
+        let tunnels: Vec<Value> = db
+            .list_tunnels()
+            .await?
+            .into_iter()
+            .map(|t| compact_backup_value(json!(t), &["created_at"]))
+            .collect();
+        let forwards: Vec<Value> = db
+            .list_forward_rules(None)
+            .await?
+            .into_iter()
+            .map(|f| compact_backup_value(json!(f), &["up_bytes", "down_bytes", "created_at"]))
+            .collect();
+        let sni_mux: Vec<Value> = db
+            .list_sni_mux_rules(None)
+            .await?
+            .into_iter()
+            .map(|m| compact_backup_value(json!(m), &["created_at"]))
+            .collect();
+        if !tunnels.is_empty() {
+            out.insert("tunnels".into(), Value::Array(tunnels));
+        }
+        out.insert("forwards".into(), Value::Array(forwards));
+        if !sni_mux.is_empty() {
+            out.insert("sni_mux".into(), Value::Array(sni_mux));
+        }
     }
     if want("users") {
         let users: Vec<Value> = db
@@ -121,12 +203,55 @@ pub async fn export_json_backup(db: &Db, types: &[String]) -> Result<Value> {
             .await?
             .into_iter()
             .filter(|u| u.role != "admin")
-            .map(|u| json!(u))
+            .map(|u| compact_backup_value(json!(u), &["last_expiry_notified_at", "created_at"]))
             .collect();
         out.insert("users".into(), Value::Array(users));
+        let sub_cfgs: Vec<Value> = db
+            .list_all_user_sub_configs()
+            .await?
+            .into_iter()
+            .map(|c| compact_backup_value(json!(c), &[]))
+            .collect();
+        if !sub_cfgs.is_empty() {
+            out.insert("user_sub_configs".into(), Value::Array(sub_cfgs));
+        }
     }
     if want("sub_templates") {
-        out.insert("sub_templates".into(), json!(db.list_sub_templates().await?));
+        let tpls: Vec<Value> = db
+            .list_sub_templates()
+            .await?
+            .into_iter()
+            .map(|t| compact_backup_value(json!(t), &["updated_at"]))
+            .collect();
+        out.insert("sub_templates".into(), Value::Array(tpls));
+        let ext_sources: Vec<Value> = db
+            .list_external_sources()
+            .await?
+            .into_iter()
+            .map(|s| {
+                compact_backup_value(
+                    json!(s),
+                    &["cached_nodes", "cached_nodes_json", "last_error", "last_synced_at", "created_at"],
+                )
+            })
+            .collect();
+        if !ext_sources.is_empty() {
+            out.insert("external_sources".into(), Value::Array(ext_sources));
+        }
+        let providers: Vec<Value> = db
+            .list_rule_providers()
+            .await?
+            .into_iter()
+            .map(|p| {
+                compact_backup_value(
+                    json!(p),
+                    &["local_file_path", "etag", "size_bytes", "last_error", "last_fetched_at", "created_at"],
+                )
+            })
+            .collect();
+        if !providers.is_empty() {
+            out.insert("rule_providers".into(), Value::Array(providers));
+        }
     }
     if want("settings") {
         let mut settings = db.get_all_settings().await?;
@@ -184,6 +309,25 @@ pub async fn import_json_backup(
                     serde_json::from_value(p["allowed_tags"].clone()).unwrap_or_default();
                 let allowed_inbounds: Vec<String> =
                     serde_json::from_value(p["allowed_inbound_ids"].clone()).unwrap_or_default();
+                let tpl_id = p["default_template_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let valid_tpl = if let Some(ref tid) = tpl_id {
+                    if db
+                        .list_sub_templates()
+                        .await
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|t| t.id == *tid)
+                    {
+                        Some(tid.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 db.upsert_plan(
                     id,
                     name,
@@ -192,7 +336,7 @@ pub async fn import_json_backup(
                     p["max_concurrent_ips"].as_i64().unwrap_or(0),
                     allowed_tags,
                     allowed_inbounds,
-                    p["default_template_id"].as_str().map(ToOwned::to_owned),
+                    valid_tpl,
                     p["sub_title"].as_str().unwrap_or("").to_string(),
                     p["sub_show_userinfo"].as_bool(),
                     p["sub_expire_notice"].as_bool(),
@@ -335,6 +479,56 @@ pub async fn import_json_backup(
     }
 
     if want("forwards") {
+        if let Some(arr) = payload.get("tunnels").and_then(|v| v.as_array()) {
+            for t in arr {
+                let id = t["id"].as_str().unwrap_or("").to_string();
+                let name = t["name"].as_str().unwrap_or("").to_string();
+                if id.is_empty() || name.is_empty() {
+                    continue;
+                }
+                let str_vec = |key: &str| -> Vec<String> {
+                    t[key]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(ToOwned::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let i64_vec = |key: &str, default: Vec<i64>| -> Vec<i64> {
+                    t[key]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                        .unwrap_or(default)
+                };
+                let row = crate::db::models::TunnelRow {
+                    id,
+                    name,
+                    tunnel_type: t["tunnel_type"].as_str().unwrap_or("port_forward").into(),
+                    entry_node_ids: str_vec("entry_node_ids"),
+                    exit_node_ids: str_vec("exit_node_ids"),
+                    protocol: t["protocol"].as_str().unwrap_or("direct").into(),
+                    engine: t["engine"].as_str().unwrap_or("userspace").into(),
+                    cert_id: t["cert_id"].as_str().map(ToOwned::to_owned),
+                    sni: t["sni"].as_str().unwrap_or("").into(),
+                    ws_path: t["ws_path"].as_str().unwrap_or("/tunnel").into(),
+                    insecure_skip_verify: t["insecure_skip_verify"].as_bool().unwrap_or(true),
+                    proxy_protocol: t["proxy_protocol"].as_bool().unwrap_or(false),
+                    traffic_multiplier: t["traffic_multiplier"].as_f64().unwrap_or(1.0),
+                    billing_mode: t["billing_mode"].as_str().unwrap_or("both").into(),
+                    port_range_start: t["port_range_start"].as_i64().unwrap_or(10000),
+                    port_range_end: t["port_range_end"].as_i64().unwrap_or(60000),
+                    blocked_ports: i64_vec("blocked_ports", vec![22, 80, 443, 3306, 6379]),
+                    is_public: t["is_public"].as_bool().unwrap_or(true),
+                    allowed_user_ids: str_vec("allowed_user_ids"),
+                    default_speed_limit_mbps: t["default_speed_limit_mbps"].as_i64().unwrap_or(0),
+                    enabled: t["enabled"].as_bool().unwrap_or(true),
+                    created_at: 0,
+                };
+                let _ = db.upsert_tunnel(row).await;
+            }
+        }
         if let Some(arr) = payload.get("forwards").and_then(|v| v.as_array()) {
             for f in arr {
                 let id = f["id"].as_str().unwrap_or("").to_string();
@@ -347,11 +541,13 @@ pub async fn import_json_backup(
                     continue;
                 }
                 let _ = db
-                    .upsert_forward_rule_full(
+                    .upsert_forward_rule_with_tunnel(
                         id,
                         name,
                         node_id,
                         None,
+                        f["tunnel_id"].as_str().map(ToOwned::to_owned),
+                        f["exit_port"].as_i64(),
                         f["engine"].as_str().unwrap_or("userspace").into(),
                         f["protocol"].as_str().unwrap_or("tcp+udp").into(),
                         f["listen_port"].as_i64().unwrap_or(20000),
@@ -365,6 +561,31 @@ pub async fn import_json_backup(
                     )
                     .await;
                 sum.forwards_imported += 1;
+            }
+        }
+        if let Some(arr) = payload.get("sni_mux").and_then(|v| v.as_array()) {
+            for m in arr {
+                let id = m["id"].as_str().unwrap_or("").to_string();
+                let node_id = m["node_id"].as_str().unwrap_or("").to_string();
+                let sni_pattern = m["sni_pattern"].as_str().unwrap_or("").to_string();
+                if id.is_empty() || node_id.is_empty() || sni_pattern.is_empty() {
+                    continue;
+                }
+                if db.get_node(&node_id).await?.is_none() {
+                    continue;
+                }
+                let _ = db
+                    .upsert_sni_mux_rule(
+                        id,
+                        node_id,
+                        m["listen_port"].as_i64().unwrap_or(443),
+                        sni_pattern,
+                        m["target_host"].as_str().unwrap_or("127.0.0.1").into(),
+                        m["target_port"].as_i64().unwrap_or(8443),
+                        m["is_default"].as_bool().unwrap_or(false),
+                        m["enabled"].as_bool().unwrap_or(true),
+                    )
+                    .await;
             }
         }
     }
@@ -447,6 +668,77 @@ pub async fn import_json_backup(
                 )
                 .await?;
                 sum.sub_templates_imported += 1;
+            }
+        }
+        if let Some(arr) = payload.get("external_sources").and_then(|v| v.as_array()) {
+            for s in arr {
+                let id = s["id"].as_str().unwrap_or("").to_string();
+                let name = s["name"].as_str().unwrap_or("").to_string();
+                if id.is_empty() || name.is_empty() {
+                    continue;
+                }
+                let _ = db
+                    .upsert_external_source(
+                        id,
+                        name,
+                        s["source_type"].as_str().unwrap_or("url").into(),
+                        s["source_url"].as_str().unwrap_or("").into(),
+                        s["manual_content"].as_str().unwrap_or("").into(),
+                        s["update_interval_min"].as_i64().unwrap_or(360),
+                        s["name_prefix"].as_str().unwrap_or("").into(),
+                        s["include_regex"].as_str().unwrap_or("").into(),
+                        s["exclude_regex"].as_str().unwrap_or("").into(),
+                        s["enabled"].as_bool().unwrap_or(true),
+                    )
+                    .await;
+            }
+        }
+        if let Some(arr) = payload.get("rule_providers").and_then(|v| v.as_array()) {
+            for p in arr {
+                let id = p["id"].as_str().unwrap_or("").to_string();
+                let name = p["name"].as_str().unwrap_or("").to_string();
+                let upstream_url = p["upstream_url"].as_str().unwrap_or("").to_string();
+                if id.is_empty() || name.is_empty() || upstream_url.is_empty() {
+                    continue;
+                }
+                let _ = db
+                    .upsert_rule_provider(
+                        id,
+                        name,
+                        p["format"].as_str().unwrap_or("yaml").into(),
+                        p["behavior"].as_str().unwrap_or("classical").into(),
+                        upstream_url,
+                        p["use_gh_proxy"].as_bool().unwrap_or(true),
+                    )
+                    .await;
+            }
+        }
+    }
+
+    if want("users") {
+        if let Some(arr) = payload.get("user_sub_configs").and_then(|v| v.as_array()) {
+            for c in arr {
+                let user_id = c["user_id"].as_str().unwrap_or("").to_string();
+                if user_id.is_empty() || db.get_user(&user_id).await?.is_none() {
+                    continue;
+                }
+                let str_vec = |key: &str| -> Vec<String> {
+                    c[key]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|x| x.as_str().map(ToOwned::to_owned)).collect())
+                        .unwrap_or_default()
+                };
+                let _ = db
+                    .upsert_user_sub_config(crate::db::models::UserSubConfigRow {
+                        user_id,
+                        external_source_ids: str_vec("external_source_ids"),
+                        hidden_inbound_ids: str_vec("hidden_inbound_ids"),
+                        sub_template_id: c["sub_template_id"].as_str().map(ToOwned::to_owned),
+                        sub_title: c["sub_title"].as_str().unwrap_or("").into(),
+                        sub_show_userinfo: c["sub_show_userinfo"].as_bool(),
+                        sub_expire_notice: c["sub_expire_notice"].as_bool(),
+                    })
+                    .await;
             }
         }
     }

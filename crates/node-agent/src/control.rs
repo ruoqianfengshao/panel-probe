@@ -64,6 +64,28 @@ pub async fn run_control_loop(
     let mut collector = crate::probe::collect::Collector::new(ifaces);
     collector.collect();
 
+    // Offline autonomy: restore last applied config snapshot immediately on startup
+    let snapshot_path = data_dir.join("last_applied.json");
+    if let Ok(raw) = tokio::fs::read_to_string(&snapshot_path).await {
+        if let Ok(sync) = serde_json::from_str::<SyncConfigPayload>(&raw) {
+            tracing::info!(
+                "restoring local config snapshot (rev={}, forwards={})",
+                sync.revision,
+                sync.forward_rules.len()
+            );
+            let _ = apply_full_sync(
+                &data_dir,
+                &mut kernels,
+                &mut forwards,
+                &mut sni_mux,
+                &mut stats,
+                &sync,
+                false,
+            )
+            .await;
+        }
+    }
+
     let ws_url = ws_control_url(&server, insecure);
     let pull_url = http_sync_url(&server, insecure);
     let mut consecutive_ws_failures = 0u32;
@@ -187,7 +209,7 @@ async fn run_ws_session(
                             match env.msg_type.as_str() {
                                 "sync_config" => {
                                     if let Ok(sync) = serde_json::from_value::<SyncConfigPayload>(env.payload) {
-                                        let apply_res = apply_full_sync(kernels, forwards, sni_mux, stats, &sync).await;
+                                        let apply_res = apply_full_sync(data_dir, kernels, forwards, sni_mux, stats, &sync, true).await;
                                         let ack_env = Envelope::new(
                                             "apply_result",
                                             env.req_id,
@@ -267,7 +289,7 @@ async fn run_https_pull_fallback(
                     stats.ack(&ack_id);
                 }
                 if let Some(sync) = sync_resp.sync_config {
-                    let _ = apply_full_sync(kernels, forwards, sni_mux, stats, &sync).await;
+                    let _ = apply_full_sync(data_dir, kernels, forwards, sni_mux, stats, &sync, true).await;
                 }
             }
         }
@@ -276,17 +298,28 @@ async fn run_https_pull_fallback(
 }
 
 async fn apply_full_sync(
+    data_dir: &PathBuf,
     kernels: &mut KernelManager,
     forwards: &mut ForwardManager,
     sni_mux: &mut SniMuxManager,
     stats: &mut StatsCollector,
     sync: &SyncConfigPayload,
+    persist_snapshot: bool,
 ) -> ApplyResultPayload {
     // Apply configs/certs first so TLS forward servers find freshly written cert files
     let res = kernels.apply_sync(sync).await;
     forwards.reconcile(&sync.forward_rules, &kernels.cert_dir()).await;
     sni_mux.reconcile(&sync.sni_mux_rules).await;
     stats.update_blocked_ips(sync.blocked_user_ips.clone()).await;
+    if res.is_ok() && persist_snapshot {
+        if let Ok(json) = serde_json::to_string(sync) {
+            let tmp = data_dir.join("last_applied.json.tmp");
+            let dst = data_dir.join("last_applied.json");
+            if tokio::fs::write(&tmp, json).await.is_ok() {
+                let _ = tokio::fs::rename(&tmp, &dst).await;
+            }
+        }
+    }
     match res {
         Ok(()) => ApplyResultPayload {
             revision: sync.revision.clone(),

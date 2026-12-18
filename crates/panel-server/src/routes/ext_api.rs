@@ -442,6 +442,33 @@ pub async fn portal_overview(SessionUser(user): SessionUser, State(state): State
         })
         .unwrap_or_default();
 
+    let available_tunnels: Vec<Value> = state
+        .db
+        .list_tunnels()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| {
+            t.enabled
+                && (user.role == "admin"
+                    || t.is_public
+                    || t.allowed_user_ids.iter().any(|uid| uid == &user.id))
+        })
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "name": t.name,
+                "tunnel_type": t.tunnel_type,
+                "entry_node_ids": t.entry_node_ids,
+                "exit_node_ids": t.exit_node_ids,
+                "protocol": t.protocol,
+                "traffic_multiplier": t.traffic_multiplier,
+                "billing_mode": t.billing_mode,
+                "port_range_start": t.port_range_start,
+                "port_range_end": t.port_range_end,
+            })
+        })
+        .collect();
     Json(json!({
         "user": {
             "id": user.id,
@@ -461,6 +488,7 @@ pub async fn portal_overview(SessionUser(user): SessionUser, State(state): State
         },
         "forwards": forwards,
         "available_nodes": available_nodes,
+        "available_tunnels": available_tunnels,
         "sub_nodes": sub_nodes,
     }))
     .into_response()
@@ -494,9 +522,13 @@ pub struct MemberForwardReq {
     #[serde(default)]
     pub id: Option<String>,
     pub name: String,
+    #[serde(default)]
     pub node_id: String,
+    #[serde(default)]
+    pub tunnel_id: Option<String>,
     #[serde(default = "def_tcpudp")]
     pub protocol: String,
+    #[serde(default)]
     pub listen_port: i64,
     pub target_host: String,
     pub target_port: i64,
@@ -529,9 +561,6 @@ pub async fn member_upsert_forward(
             format!("forward rule limit ({}) reached", user.max_forward_rules),
         );
     }
-    if req.listen_port < 1024 || req.listen_port > 65535 {
-        return err_json(StatusCode::BAD_REQUEST, "listen_port must be 1024..65535");
-    }
     if req.target_port < 1 || req.target_port > 65535 {
         return err_json(StatusCode::BAD_REQUEST, "target_port must be 1..65535");
     }
@@ -552,9 +581,6 @@ pub async fn member_upsert_forward(
     ) {
         return err_json(StatusCode::BAD_REQUEST, "invalid tunnel_mode");
     }
-    let Ok(Some(_node)) = state.db.get_node(&req.node_id).await else {
-        return err_json(StatusCode::BAD_REQUEST, "target node not found");
-    };
     if user.role != "admin"
         && req
             .tunnel_opts
@@ -565,24 +591,118 @@ pub async fn member_upsert_forward(
         return err_json(StatusCode::FORBIDDEN, "custom certificate binding requires admin");
     }
     let id = req.id.filter(|_| is_update).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let node_inbounds = state.db.list_inbounds(Some(&req.node_id)).await.unwrap_or_default();
-    if node_inbounds.iter().any(|i| i.enabled && i.listen_port == req.listen_port) {
-        return err_json(StatusCode::CONFLICT, "listen_port conflicts with an existing inbound on this node");
+    let tunnel_id = req.tunnel_id.filter(|s| !s.trim().is_empty());
+    let mut effective_node_id = req.node_id.clone();
+    let mut listen_port = req.listen_port;
+    let mut exit_port: Option<i64> = None;
+    let mut sync_nodes: Vec<String> = Vec::new();
+
+    if let Some(tid) = &tunnel_id {
+        let Ok(Some(tunnel)) = state.db.get_tunnel(tid).await else {
+            return err_json(StatusCode::BAD_REQUEST, "tunnel not found");
+        };
+        if !tunnel.enabled || tunnel.entry_node_ids.is_empty() {
+            return err_json(StatusCode::BAD_REQUEST, "tunnel is disabled or has no entry nodes");
+        }
+        if user.role != "admin"
+            && !tunnel.is_public
+            && !tunnel.allowed_user_ids.iter().any(|uid| uid == &user.id)
+        {
+            return err_json(StatusCode::FORBIDDEN, "tunnel is not authorized for your account");
+        }
+        effective_node_id = tunnel.entry_node_ids[0].clone();
+        if listen_port <= 0 {
+            match state
+                .db
+                .allocate_port_for_nodes(
+                    tunnel.entry_node_ids.clone(),
+                    tunnel.port_range_start,
+                    tunnel.port_range_end,
+                    &tunnel.blocked_ports,
+                    Some(id.clone()),
+                )
+                .await
+            {
+                Ok(Some(p)) => listen_port = p,
+                _ => return err_json(StatusCode::CONFLICT, "no available port in tunnel range"),
+            }
+        } else {
+            if listen_port < tunnel.port_range_start || listen_port > tunnel.port_range_end {
+                return err_json(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "listen_port must be within {}..{}",
+                        tunnel.port_range_start, tunnel.port_range_end
+                    ),
+                );
+            }
+            if tunnel.blocked_ports.contains(&listen_port) {
+                return err_json(StatusCode::BAD_REQUEST, "listen_port is blocked by tunnel");
+            }
+            if let Ok(used) = state
+                .db
+                .collect_used_ports(tunnel.entry_node_ids.clone(), Some(id.clone()))
+                .await
+            {
+                if used.contains(&listen_port) {
+                    return err_json(StatusCode::CONFLICT, "listen_port is already in use");
+                }
+            }
+        }
+        if tunnel.tunnel_type == "tunnel_forward" && !tunnel.exit_node_ids.is_empty() {
+            let existing_exit = existing.iter().find(|r| r.id == id).and_then(|r| r.exit_port);
+            if let Some(ep) = existing_exit {
+                exit_port = Some(ep);
+            } else {
+                match state
+                    .db
+                    .allocate_port_for_nodes(
+                        tunnel.exit_node_ids.clone(),
+                        20000,
+                        60000,
+                        &tunnel.blocked_ports,
+                        Some(id.clone()),
+                    )
+                    .await
+                {
+                    Ok(Some(p)) => exit_port = Some(p),
+                    _ => return err_json(StatusCode::CONFLICT, "no available exit port"),
+                }
+            }
+        }
+        sync_nodes.extend(tunnel.entry_node_ids.clone());
+        sync_nodes.extend(tunnel.exit_node_ids.clone());
+    } else {
+        if listen_port < 1024 || listen_port > 65535 {
+            return err_json(StatusCode::BAD_REQUEST, "listen_port must be 1024..65535");
+        }
+        let Ok(Some(_node)) = state.db.get_node(&effective_node_id).await else {
+            return err_json(StatusCode::BAD_REQUEST, "target node not found");
+        };
+        if let Ok(used) = state
+            .db
+            .collect_used_ports(vec![effective_node_id.clone()], Some(id.clone()))
+            .await
+        {
+            if used.contains(&listen_port) {
+                return err_json(StatusCode::CONFLICT, "listen_port conflicts with an existing port on this node");
+            }
+        }
+        sync_nodes.push(effective_node_id.clone());
     }
-    let node_forwards = state.db.list_forward_rules(Some(&req.node_id)).await.unwrap_or_default();
-    if node_forwards.iter().any(|f| f.enabled && f.id != id && f.listen_port == req.listen_port) {
-        return err_json(StatusCode::CONFLICT, "listen_port conflicts with another forward rule on this node");
-    }
+
     if let Err(e) = state
         .db
-        .upsert_forward_rule_full(
+        .upsert_forward_rule_with_tunnel(
             id.clone(),
             req.name,
-            req.node_id.clone(),
+            effective_node_id.clone(),
             Some(user.id.clone()),
+            tunnel_id,
+            exit_port,
             "userspace".into(),
             req.protocol,
-            req.listen_port,
+            listen_port,
             req.target_host,
             req.target_port,
             None,
@@ -595,8 +715,13 @@ pub async fn member_upsert_forward(
     {
         return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
     }
-    state.hub.sync_node(&state, &req.node_id).await;
-    Json(json!({ "ok": true, "id": id })).into_response()
+    let mut synced = std::collections::HashSet::new();
+    for nid in sync_nodes {
+        if synced.insert(nid.clone()) {
+            state.hub.sync_node(&state, &nid).await;
+        }
+    }
+    Json(json!({ "ok": true, "id": id, "listen_port": listen_port, "exit_port": exit_port })).into_response()
 }
 
 pub async fn member_delete_forward(
@@ -605,11 +730,28 @@ pub async fn member_delete_forward(
     State(state): State<AppState>,
 ) -> Response {
     let owned = state.db.list_member_forwards(&user.id).await.unwrap_or_default();
-    if user.role != "admin" && !owned.iter().any(|r| r.id == id) {
+    let target_rule = owned.into_iter().find(|r| r.id == id);
+    if user.role != "admin" && target_rule.is_none() {
         return err_json(StatusCode::FORBIDDEN, "not owner of forward rule");
     }
+    let mut sync_nodes: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Some(rule) = target_rule {
+        sync_nodes.insert(rule.node_id);
+        if let Some(tid) = rule.tunnel_id {
+            if let Ok(Some(t)) = state.db.get_tunnel(&tid).await {
+                sync_nodes.extend(t.entry_node_ids);
+                sync_nodes.extend(t.exit_node_ids);
+            }
+        }
+    }
     let _ = state.db.delete_forward_rule(&id).await;
-    state.hub.sync_all_online(&state).await;
+    if sync_nodes.is_empty() {
+        state.hub.sync_all_online(&state).await;
+    } else {
+        for nid in sync_nodes {
+            state.hub.sync_node(&state, &nid).await;
+        }
+    }
     Json(json!({ "ok": true })).into_response()
 }
 

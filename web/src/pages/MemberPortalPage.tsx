@@ -44,9 +44,10 @@ export function MemberPortalPage({
   const [form, setForm] = useState({
     id: '',
     name: '',
+    tunnel_id: '',
     node_id: '',
     protocol: 'tcp+udp',
-    listen_port: 22001,
+    listen_port: 0,
     target_host: '',
     target_port: 443,
     tunnel_mode: 'direct',
@@ -57,7 +58,9 @@ export function MemberPortalPage({
       const res = await apiFetch('/portal/overview');
       setData(res);
       setTgInput(res?.user?.tg_chat_id || '');
-      if (!form.node_id && res.available_nodes?.length) {
+      if (!form.tunnel_id && res.available_tunnels?.length) {
+        setForm((f) => ({ ...f, tunnel_id: res.available_tunnels[0].id }));
+      } else if (!form.node_id && res.available_nodes?.length) {
         setForm((f) => ({ ...f, node_id: res.available_nodes[0].id }));
       }
     } catch (err: any) {
@@ -91,8 +94,10 @@ export function MemberPortalPage({
         method: 'POST',
         body: JSON.stringify({
           ...form,
-          listen_port: Number(form.listen_port),
+          tunnel_id: form.tunnel_id || undefined,
+          listen_port: Number(form.listen_port || 0),
           target_port: Number(form.target_port),
+          tunnel_mode: form.tunnel_id ? 'direct' : form.tunnel_mode,
         }),
       });
       setShowAdd(false);
@@ -107,9 +112,10 @@ export function MemberPortalPage({
     setForm({
       id: rule?.id || '',
       name: rule?.name || '',
+      tunnel_id: rule?.tunnel_id || (rule ? '' : data?.available_tunnels?.[0]?.id || ''),
       node_id: rule?.node_id || data?.available_nodes?.[0]?.id || '',
       protocol: rule?.protocol || 'tcp+udp',
-      listen_port: Number(rule?.listen_port ?? 22001),
+      listen_port: Number(rule?.listen_port ?? (data?.available_tunnels?.length ? 0 : 22001)),
       target_host: rule?.target_host || '',
       target_port: Number(rule?.target_port ?? 443),
       tunnel_mode: rule?.tunnel_mode || 'direct',
@@ -447,41 +453,61 @@ export function MemberPortalPage({
           onChange={(e) => setForm({ ...form, name: e.target.value })}
           required
         />
-        <div className="grid grid-cols-2 gap-3">
+        {(data.available_tunnels || []).length > 0 && (
           <Select
-            label={t('入口节点')}
-            value={form.node_id}
-            onChange={(e) => setForm({ ...form, node_id: e.target.value })}
-            required
+            label={t('转发隧道（推荐）')}
+            value={form.tunnel_id}
+            onChange={(e) => setForm({ ...form, tunnel_id: e.target.value })}
           >
-            {(data.available_nodes || []).map((n: any) => (
-              <option key={n.id} value={n.id}>
-                {n.flag_emoji} {n.name} ({n.public_host})
+            {(data.available_tunnels || []).map((tun: any) => (
+              <option key={tun.id} value={tun.id}>
+                {tun.name} ·{' '}
+                {tun.tunnel_type === 'tunnel_forward'
+                  ? t('加密隧道 ({proto})', { proto: tun.protocol.toUpperCase() })
+                  : t('端口直转')}{' '}
+                ({tun.traffic_multiplier}x)
               </option>
             ))}
+            <option value="">{t('手动指定节点（高级）')}</option>
           </Select>
-          <Select
-            label={t('隧道模式')}
-            value={form.tunnel_mode}
-            onChange={(e) => setForm({ ...form, tunnel_mode: e.target.value })}
-          >
-            <option value="direct">{t('直连转发 (Direct)')}</option>
-            <option value="tls_client">{t('TLS 加密出口 (TLS Client)')}</option>
-            <option value="ws_client">{t('WS 隧道 (WS Client)')}</option>
-            <option value="wss_client">{t('WSS 加密隧道 (WSS Client)')}</option>
-          </Select>
-        </div>
+        )}
+        {!form.tunnel_id && (
+          <div className="grid grid-cols-2 gap-3">
+            <Select
+              label={t('入口节点')}
+              value={form.node_id}
+              onChange={(e) => setForm({ ...form, node_id: e.target.value })}
+              required
+            >
+              {(data.available_nodes || []).map((n: any) => (
+                <option key={n.id} value={n.id}>
+                  {n.flag_emoji} {n.name} ({n.public_host})
+                </option>
+              ))}
+            </Select>
+            <Select
+              label={t('隧道模式')}
+              value={form.tunnel_mode}
+              onChange={(e) => setForm({ ...form, tunnel_mode: e.target.value })}
+            >
+              <option value="direct">{t('直连转发 (Direct)')}</option>
+              <option value="tls_client">{t('TLS 加密出口 (TLS Client)')}</option>
+              <option value="ws_client">{t('WS 隧道 (WS Client)')}</option>
+              <option value="wss_client">{t('WSS 加密隧道 (WSS Client)')}</option>
+            </Select>
+          </div>
+        )}
         <div className="grid grid-cols-3 gap-3">
           <Input
-            label={t('监听端口 (1024-65535)')}
+            label={form.tunnel_id ? t('监听端口 (0=自动分配)') : t('监听端口 (1024-65535)')}
             type="number"
-            min={1024}
+            min={form.tunnel_id ? 0 : 1024}
             max={65535}
             value={form.listen_port}
             onChange={(e) =>
               setForm({ ...form, listen_port: Number(e.target.value) })
             }
-            required
+            required={!form.tunnel_id}
           />
           <Input
             label={t('目标地址')}

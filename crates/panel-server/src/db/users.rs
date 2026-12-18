@@ -81,6 +81,22 @@ pub(crate) const USER_SELECT: &str = "SELECT id, username, role, github_id, plan
     sub_pinned, sub_sort_order, status, notes, created_at,
     sub_alias, totp_enabled, speed_limit_mbps, blocked_ips_json, tg_chat_id FROM users";
 
+fn hydrate_plan_inbounds(conn: &rusqlite::Connection, plans: &mut [PlanRow]) -> rusqlite::Result<()> {
+    if plans.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare("SELECT plan_id, inbound_id FROM plan_inbounds ORDER BY inbound_id ASC")?;
+    let mut map: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (pid, iid) = row?;
+        map.entry(pid).or_default().push(iid);
+    }
+    for p in plans.iter_mut() {
+        p.allowed_inbound_ids = map.remove(&p.id).unwrap_or_default();
+    }
+    Ok(())
+}
+
 impl Db {
     pub async fn list_plans(&self) -> Result<Vec<PlanRow>> {
         self.read(|conn| {
@@ -95,6 +111,7 @@ impl Db {
             for row in rows {
                 out.push(row?);
             }
+            hydrate_plan_inbounds(conn, &mut out)?;
             Ok(out)
         })
         .await
@@ -103,16 +120,22 @@ impl Db {
     pub async fn get_plan(&self, id: &str) -> Result<Option<PlanRow>> {
         let id = id.to_string();
         self.read(move |conn| {
-            conn.query_row(
-                "SELECT id, name, traffic_limit_bytes, reset_day, max_concurrent_ips,
-                        allowed_tags_json, allowed_inbound_ids, default_template_id,
-                        sub_title, sub_show_userinfo, sub_expire_notice, created_at
-                 FROM plans WHERE id = ?1",
-                params![id],
-                map_plan,
-            )
-            .optional()
-            .map_err(Into::into)
+            let Some(plan) = conn
+                .query_row(
+                    "SELECT id, name, traffic_limit_bytes, reset_day, max_concurrent_ips,
+                            allowed_tags_json, allowed_inbound_ids, default_template_id,
+                            sub_title, sub_show_userinfo, sub_expire_notice, created_at
+                     FROM plans WHERE id = ?1",
+                    params![id],
+                    map_plan,
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            let mut vec = vec![plan];
+            hydrate_plan_inbounds(conn, &mut vec)?;
+            Ok(vec.into_iter().next())
         })
         .await
     }
@@ -134,23 +157,32 @@ impl Db {
     ) -> Result<()> {
         let now = Utc::now().timestamp();
         let tags_json = serde_json::to_string(&allowed_tags)?;
-        let inb_json = serde_json::to_string(&allowed_inbound_ids)?;
         let show_ui_int = sub_show_userinfo.map(|b| if b { 1i64 } else { 0i64 });
         let exp_notice_int = sub_expire_notice.map(|b| if b { 1i64 } else { 0i64 });
         self.write(move |conn| {
-            conn.execute(
+            let tx = conn.transaction()?;
+            tx.execute(
                 "INSERT INTO plans (id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, allowed_tags_json, allowed_inbound_ids, default_template_id, sub_title, sub_show_userinfo, sub_expire_notice, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '[]', ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(id) DO UPDATE SET
                    name=excluded.name, traffic_limit_bytes=excluded.traffic_limit_bytes,
                    reset_day=excluded.reset_day, max_concurrent_ips=excluded.max_concurrent_ips,
-                   allowed_tags_json=excluded.allowed_tags_json, allowed_inbound_ids=excluded.allowed_inbound_ids,
+                   allowed_tags_json=excluded.allowed_tags_json, allowed_inbound_ids='[]',
                    default_template_id=excluded.default_template_id,
                    sub_title=excluded.sub_title,
                    sub_show_userinfo=excluded.sub_show_userinfo,
                    sub_expire_notice=excluded.sub_expire_notice",
-                params![id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, tags_json, inb_json, default_template_id, sub_title, show_ui_int, exp_notice_int, now],
+                params![id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, tags_json, default_template_id, sub_title, show_ui_int, exp_notice_int, now],
             )?;
+            tx.execute("DELETE FROM plan_inbounds WHERE plan_id = ?1", params![id])?;
+            for iid in &allowed_inbound_ids {
+                tx.execute(
+                    "INSERT OR IGNORE INTO plan_inbounds (plan_id, inbound_id)
+                     SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM inbounds WHERE id = ?2)",
+                    params![id, iid],
+                )?;
+            }
+            tx.commit()?;
             Ok(())
         })
         .await

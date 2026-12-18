@@ -77,11 +77,111 @@ impl Db {
             "ALTER TABLE users ADD COLUMN tg_chat_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE users ADD COLUMN last_expiry_notified_at INTEGER",
             "ALTER TABLE inbounds ADD COLUMN hide_direct_in_sub INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE forward_rules ADD COLUMN tunnel_id TEXT REFERENCES tunnels(id) ON DELETE SET NULL",
+            "ALTER TABLE forward_rules ADD COLUMN exit_port INTEGER",
+            "ALTER TABLE tunnels ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1",
         ];
         for sql in alter_stmts {
             // Ignore duplicate column error on already-migrated DBs
             let _ = conn.execute(sql, []);
         }
+        Self::migrate_json_fks_to_join_tables(conn)?;
+        Ok(())
+    }
+
+    /// One-time idempotent backfill of legacy JSON foreign-key arrays into normalized join tables.
+    fn migrate_json_fks_to_join_tables(conn: &Connection) -> Result<()> {
+        let already: bool = conn
+            .query_row(
+                "SELECT 1 FROM system_settings WHERE key = 'schema_migrated_rel_v1'",
+                [],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if already {
+            return Ok(());
+        }
+
+        // 1. plans.allowed_inbound_ids -> plan_inbounds
+        if let Ok(mut stmt) = conn.prepare("SELECT id, allowed_inbound_ids FROM plans") {
+            let pairs: Vec<(String, String)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect();
+            for (pid, raw) in pairs {
+                if let Ok(ids) = serde_json::from_str::<Vec<String>>(&raw) {
+                    for iid in ids {
+                        let _ = conn.execute(
+                            "INSERT OR IGNORE INTO plan_inbounds (plan_id, inbound_id)
+                             SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM inbounds WHERE id = ?2)",
+                            params![pid, iid],
+                        );
+                    }
+                }
+            }
+        }
+
+        // 2. user_sub_configs.external_source_ids / hidden_inbound_ids -> join tables
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT user_id, external_source_ids, hidden_inbound_ids FROM user_sub_configs",
+        ) {
+            let rows: Vec<(String, String, String)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect();
+            for (uid, ext_raw, hid_raw) in rows {
+                if let Ok(ids) = serde_json::from_str::<Vec<String>>(&ext_raw) {
+                    for sid in ids {
+                        let _ = conn.execute(
+                            "INSERT OR IGNORE INTO user_external_sources (user_id, source_id)
+                             SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM external_sources WHERE id = ?2)",
+                            params![uid, sid],
+                        );
+                    }
+                }
+                if let Ok(ids) = serde_json::from_str::<Vec<String>>(&hid_raw) {
+                    for iid in ids {
+                        let _ = conn.execute(
+                            "INSERT OR IGNORE INTO user_hidden_inbounds (user_id, inbound_id)
+                             SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM inbounds WHERE id = ?2)",
+                            params![uid, iid],
+                        );
+                    }
+                }
+            }
+        }
+
+        // 3. federation_shares.allowed_node_ids -> federation_nodes
+        if let Ok(mut stmt) = conn.prepare("SELECT id, allowed_node_ids FROM federation_shares") {
+            let pairs: Vec<(String, String)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect();
+            for (sid, raw) in pairs {
+                if let Ok(ids) = serde_json::from_str::<Vec<String>>(&raw) {
+                    for nid in ids {
+                        let _ = conn.execute(
+                            "INSERT OR IGNORE INTO federation_nodes (share_id, node_id)
+                             SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM nodes WHERE id = ?2)",
+                            params![sid, nid],
+                        );
+                    }
+                }
+            }
+        }
+
+        let now = Utc::now().timestamp();
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO system_settings (key, value_json, updated_at) VALUES ('schema_migrated_rel_v1', 'true', ?1)",
+            params![now],
+        );
         Ok(())
     }
 
@@ -376,27 +476,7 @@ impl Db {
             )?;
         }
 
-        // Seed default plan
-        let plan_count: i64 = conn.query_row("SELECT COUNT(*) FROM plans", [], |r| r.get(0))?;
-        if plan_count == 0 {
-            conn.execute(
-                "INSERT INTO plans (id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, allowed_tags_json, allowed_inbound_ids, default_template_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    "plan-friends-default",
-                    "Friends Standard (200GB/月)",
-                    200_i64 * 1024 * 1024 * 1024,
-                    1,
-                    5,
-                    "[]",
-                    "[]",
-                    Some("sub-tpl-mihomo-default"),
-                    now
-                ],
-            )?;
-        }
-
-        // Seed default Mihomo & sing-box subscription templates
+        // Seed default Mihomo & sing-box subscription templates (before plans, which reference default_template_id)
         let sub_tpl_count: i64 = conn.query_row("SELECT COUNT(*) FROM sub_templates", [], |r| r.get(0))?;
         if sub_tpl_count == 0 {
             let mihomo_body = r#"mixed-port: 7890
@@ -476,6 +556,26 @@ rules:
                     serde_json::to_string_pretty(&singbox_body)?,
                     groups.to_string(),
                     "[]",
+                    now
+                ],
+            )?;
+        }
+
+        // Seed default plan (after sub_templates so FK default_template_id is satisfied)
+        let plan_count: i64 = conn.query_row("SELECT COUNT(*) FROM plans", [], |r| r.get(0))?;
+        if plan_count == 0 {
+            conn.execute(
+                "INSERT INTO plans (id, name, traffic_limit_bytes, reset_day, max_concurrent_ips, allowed_tags_json, allowed_inbound_ids, default_template_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    "plan-friends-default",
+                    "Friends Standard (200GB/月)",
+                    200_i64 * 1024 * 1024 * 1024,
+                    1,
+                    5,
+                    "[]",
+                    "[]",
+                    Some("sub-tpl-mihomo-default"),
                     now
                 ],
             )?;

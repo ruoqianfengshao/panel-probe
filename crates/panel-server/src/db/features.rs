@@ -567,7 +567,8 @@ impl Db {
         self.read(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, name, node_id, owner_user_id, engine, protocol, listen_port, target_host, target_port,
-                        target_inbound_id, tunnel_mode, tunnel_opts_json, sort_order, up_bytes, down_bytes, enabled, created_at
+                        target_inbound_id, tunnel_mode, tunnel_opts_json, sort_order, up_bytes, down_bytes, enabled, created_at,
+                        tunnel_id, exit_port
                  FROM forward_rules WHERE owner_user_id = ?1 ORDER BY sort_order ASC, created_at ASC",
             )?;
             let rows = stmt.query_map(params![user_id], |r| {
@@ -577,6 +578,8 @@ impl Db {
                     name: r.get(1)?,
                     node_id: r.get(2)?,
                     owner_user_id: r.get(3)?,
+                    tunnel_id: r.get(17)?,
+                    exit_port: r.get(18)?,
                     engine: r.get(4)?,
                     protocol: r.get(5)?,
                     listen_port: r.get(6)?,
@@ -628,30 +631,51 @@ impl Db {
 
     // ── Cross-Panel Federation Sharing ──
 
+    fn hydrate_federation_nodes(
+        conn: &rusqlite::Connection,
+        shares: &mut [FederationShareRow],
+    ) -> rusqlite::Result<()> {
+        if shares.is_empty() {
+            return Ok(());
+        }
+        let mut stmt =
+            conn.prepare("SELECT share_id, node_id FROM federation_nodes ORDER BY node_id ASC")?;
+        let mut map: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (sid, nid) = row?;
+            map.entry(sid).or_default().push(nid);
+        }
+        for s in shares.iter_mut() {
+            s.allowed_node_ids = map.remove(&s.id).unwrap_or_default();
+        }
+        Ok(())
+    }
+
     pub async fn list_federation_shares(&self) -> Result<Vec<FederationShareRow>> {
         self.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, name, direction, peer_url, allowed_node_ids, quota_bytes, used_bytes, enabled, notes, created_at
+                "SELECT id, name, direction, peer_url, quota_bytes, used_bytes, enabled, notes, created_at
                  FROM federation_shares ORDER BY created_at DESC",
             )?;
             let mut out = Vec::new();
             for r in stmt.query_map([], |r| {
-                let nodes_str: String = r.get(4)?;
                 Ok(FederationShareRow {
                     id: r.get(0)?,
                     name: r.get(1)?,
                     direction: r.get(2)?,
                     peer_url: r.get(3)?,
-                    allowed_node_ids: serde_json::from_str(&nodes_str).unwrap_or_default(),
-                    quota_bytes: r.get(5)?,
-                    used_bytes: r.get(6)?,
-                    enabled: r.get::<_, i64>(7)? != 0,
-                    notes: r.get(8)?,
-                    created_at: r.get(9)?,
+                    allowed_node_ids: Vec::new(),
+                    quota_bytes: r.get(4)?,
+                    used_bytes: r.get(5)?,
+                    enabled: r.get::<_, i64>(6)? != 0,
+                    notes: r.get(7)?,
+                    created_at: r.get(8)?,
                 })
             })? {
                 out.push(r?);
             }
+            Self::hydrate_federation_nodes(conn, &mut out)?;
             Ok(out)
         })
         .await
@@ -672,19 +696,28 @@ impl Db {
         notes: String,
     ) -> Result<()> {
         let now = Utc::now().timestamp();
-        let nodes_str = serde_json::to_string(&allowed_node_ids)?;
         self.write(move |conn| {
-            conn.execute(
+            let tx = conn.transaction()?;
+            tx.execute(
                 "INSERT INTO federation_shares (id, name, direction, peer_url, token_hash, secret_token, allowed_node_ids, quota_bytes, used_bytes, enabled, notes, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '[]', ?7, 0, ?8, ?9, ?10)
                  ON CONFLICT(id) DO UPDATE SET
                    name=excluded.name, direction=excluded.direction, peer_url=excluded.peer_url,
                    token_hash=CASE WHEN excluded.token_hash != '' THEN excluded.token_hash ELSE federation_shares.token_hash END,
                    secret_token=CASE WHEN excluded.secret_token != '' THEN excluded.secret_token ELSE federation_shares.secret_token END,
-                   allowed_node_ids=excluded.allowed_node_ids, quota_bytes=excluded.quota_bytes,
+                   allowed_node_ids='[]', quota_bytes=excluded.quota_bytes,
                    enabled=excluded.enabled, notes=excluded.notes",
-                params![id, name, direction, peer_url, token_hash, secret_token, nodes_str, quota_bytes, enabled as i64, notes, now],
+                params![id, name, direction, peer_url, token_hash, secret_token, quota_bytes, enabled as i64, notes, now],
             )?;
+            tx.execute("DELETE FROM federation_nodes WHERE share_id = ?1", params![id])?;
+            for nid in &allowed_node_ids {
+                tx.execute(
+                    "INSERT OR IGNORE INTO federation_nodes (share_id, node_id)
+                     SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM nodes WHERE id = ?2)",
+                    params![id, nid],
+                )?;
+            }
+            tx.commit()?;
             Ok(())
         })
         .await
@@ -696,28 +729,33 @@ impl Db {
     ) -> Result<Option<FederationShareRow>> {
         let token_hash = token_hash.to_string();
         self.read(move |conn| {
-            conn.query_row(
-                "SELECT id, name, direction, peer_url, allowed_node_ids, quota_bytes, used_bytes, enabled, notes, created_at
-                 FROM federation_shares WHERE token_hash = ?1 AND direction = 'outbound' AND enabled = 1",
-                params![token_hash],
-                |r| {
-                    let nodes_str: String = r.get(4)?;
-                    Ok(FederationShareRow {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        direction: r.get(2)?,
-                        peer_url: r.get(3)?,
-                        allowed_node_ids: serde_json::from_str(&nodes_str).unwrap_or_default(),
-                        quota_bytes: r.get(5)?,
-                        used_bytes: r.get(6)?,
-                        enabled: r.get::<_, i64>(7)? != 0,
-                        notes: r.get(8)?,
-                        created_at: r.get(9)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(Into::into)
+            let Some(row) = conn
+                .query_row(
+                    "SELECT id, name, direction, peer_url, quota_bytes, used_bytes, enabled, notes, created_at
+                     FROM federation_shares WHERE token_hash = ?1 AND direction = 'outbound' AND enabled = 1",
+                    params![token_hash],
+                    |r| {
+                        Ok(FederationShareRow {
+                            id: r.get(0)?,
+                            name: r.get(1)?,
+                            direction: r.get(2)?,
+                            peer_url: r.get(3)?,
+                            allowed_node_ids: Vec::new(),
+                            quota_bytes: r.get(4)?,
+                            used_bytes: r.get(5)?,
+                            enabled: r.get::<_, i64>(6)? != 0,
+                            notes: r.get(7)?,
+                            created_at: r.get(8)?,
+                        })
+                    },
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            let mut vec = vec![row];
+            Self::hydrate_federation_nodes(conn, &mut vec)?;
+            Ok(vec.into_iter().next())
         })
         .await
     }
@@ -725,31 +763,36 @@ impl Db {
     pub async fn get_federation_secret_token(&self, id: &str) -> Result<Option<(FederationShareRow, String)>> {
         let id = id.to_string();
         self.read(move |conn| {
-            conn.query_row(
-                "SELECT id, name, direction, peer_url, allowed_node_ids, quota_bytes, used_bytes, enabled, notes, created_at, secret_token
-                 FROM federation_shares WHERE id = ?1",
-                params![id],
-                |r| {
-                    let nodes_str: String = r.get(4)?;
-                    Ok((
-                        FederationShareRow {
-                            id: r.get(0)?,
-                            name: r.get(1)?,
-                            direction: r.get(2)?,
-                            peer_url: r.get(3)?,
-                            allowed_node_ids: serde_json::from_str(&nodes_str).unwrap_or_default(),
-                            quota_bytes: r.get(5)?,
-                            used_bytes: r.get(6)?,
-                            enabled: r.get::<_, i64>(7)? != 0,
-                            notes: r.get(8)?,
-                            created_at: r.get(9)?,
-                        },
-                        r.get::<_, String>(10)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(Into::into)
+            let Some((row, token)) = conn
+                .query_row(
+                    "SELECT id, name, direction, peer_url, quota_bytes, used_bytes, enabled, notes, created_at, secret_token
+                     FROM federation_shares WHERE id = ?1",
+                    params![id],
+                    |r| {
+                        Ok((
+                            FederationShareRow {
+                                id: r.get(0)?,
+                                name: r.get(1)?,
+                                direction: r.get(2)?,
+                                peer_url: r.get(3)?,
+                                allowed_node_ids: Vec::new(),
+                                quota_bytes: r.get(4)?,
+                                used_bytes: r.get(5)?,
+                                enabled: r.get::<_, i64>(6)? != 0,
+                                notes: r.get(7)?,
+                                created_at: r.get(8)?,
+                            },
+                            r.get::<_, String>(9)?,
+                        ))
+                    },
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            let mut vec = vec![row];
+            Self::hydrate_federation_nodes(conn, &mut vec)?;
+            Ok(vec.into_iter().next().map(|r| (r, token)))
         })
         .await
     }

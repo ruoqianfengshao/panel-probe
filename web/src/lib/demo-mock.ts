@@ -56,6 +56,7 @@ interface DemoState {
   inbounds: any[];
   outbounds: any[];
   certificates: any[];
+  tunnels: any[];
   forwards: any[];
   plans: any[];
   users: any[];
@@ -395,19 +396,71 @@ function createInitialState(): DemoState {
         settings_json: JSON.stringify({ mtu: 1280 }),
       },
     ],
+    tunnels: [
+      {
+        id: 'tun-iepl-hk',
+        name: '深港 IEPL 加密隧道',
+        tunnel_type: 'tunnel_forward',
+        entry_node_ids: ['node-cn-1'],
+        exit_node_ids: ['node-hk-1'],
+        protocol: 'tls',
+        engine: 'userspace',
+        cert_id: 'cert-1',
+        sni: 'hk1.demo.panel-probe.dev',
+        ws_path: '/tunnel',
+        insecure_skip_verify: true,
+        proxy_protocol: false,
+        traffic_multiplier: 1.5,
+        billing_mode: 'both',
+        port_range_start: 20000,
+        port_range_end: 40000,
+        blocked_ports: [22, 80, 443, 3306, 6379],
+        is_public: false,
+        allowed_user_ids: ['user-alice'],
+        default_speed_limit_mbps: 300,
+        enabled: true,
+        created_at: now - 10 * 86400,
+      },
+      {
+        id: 'tun-direct-hk',
+        name: '深港入口直连转发',
+        tunnel_type: 'port_forward',
+        entry_node_ids: ['node-cn-1'],
+        exit_node_ids: [],
+        protocol: 'direct',
+        engine: 'userspace',
+        cert_id: null,
+        sni: '',
+        ws_path: '/tunnel',
+        insecure_skip_verify: true,
+        proxy_protocol: false,
+        traffic_multiplier: 1.0,
+        billing_mode: 'down_only',
+        port_range_start: 10000,
+        port_range_end: 60000,
+        blocked_ports: [22, 80, 443, 3306, 6379],
+        default_speed_limit_mbps: 0,
+        enabled: true,
+        created_at: now - 12 * 86400,
+      },
+    ],
     forwards: [
       {
         id: 'fwd-1',
         name: '深港 IEPL → 香港落地',
         node_id: 'node-cn-1',
+        tunnel_id: 'tun-iepl-hk',
+        exit_port: 24001,
         engine: 'userspace',
         protocol: 'tcp+udp',
         listen_port: 20001,
-        target_host: 'hk1.demo.panel-probe.dev',
+        target_host: '127.0.0.1',
         target_port: 30443,
         target_inbound_id: 'inb-5',
-        tunnel_mode: 'direct',
+        tunnel_mode: 'tls_client',
         enabled: true,
+        up_bytes: 42.3 * GB,
+        down_bytes: 318.6 * GB,
         used_up: 42.3 * GB,
         used_down: 318.6 * GB,
         sort_order: 1,
@@ -835,6 +888,7 @@ export async function demoApiFetch<T = any>(
       user,
       forwards: state.forwards.filter((f) => f.owner_user_id === user.id),
       available_nodes: state.nodes.map((n) => n.node),
+      available_tunnels: state.tunnels.filter((t) => t.enabled),
       sub_nodes: buildPortalNodes(),
     } as T;
   }
@@ -1232,6 +1286,33 @@ export async function demoApiFetch<T = any>(
   if (path.startsWith('/certificates/') && method === 'DELETE') {
     const id = path.split('/').pop();
     state.certificates = state.certificates.filter((c) => c.id !== id);
+    return { ok: true } as T;
+  }
+
+  // Tunnels
+  if (path === '/tunnels') {
+    if (method === 'POST') {
+      if (body.id) {
+        state.tunnels = state.tunnels.map((t) => (t.id === body.id ? { ...t, ...body } : t));
+      } else {
+        state.tunnels.push({
+          id: nextId('tun'),
+          enabled: true,
+          created_at: nowSec(),
+          ...body,
+        });
+      }
+      return { ok: true } as T;
+    }
+    const q = (params.get('q') || '').toLowerCase();
+    const filtered = q
+      ? state.tunnels.filter((t) => (t.name || '').toLowerCase().includes(q))
+      : state.tunnels;
+    return paginate(filtered, params) as T;
+  }
+  if (path.startsWith('/tunnels/') && method === 'DELETE') {
+    const id = path.split('/').pop();
+    state.tunnels = state.tunnels.filter((t) => t.id !== id);
     return { ok: true } as T;
   }
 

@@ -60,9 +60,32 @@ impl Db {
                     continue;
                 }
                 if let Some(fwd_id) = d.inbound_id.strip_prefix("fwd:") {
+                    if fwd_id.starts_with("exit:") {
+                        // Exit-side paired tunnel rule: entry side is the billing source of truth (prevents double counting)
+                        continue;
+                    }
+                    let (mult, billing_mode) = tx
+                        .query_row(
+                            "SELECT COALESCE(t.traffic_multiplier, 1.0), COALESCE(t.billing_mode, 'both')
+                             FROM forward_rules f
+                             LEFT JOIN tunnels t ON t.id = f.tunnel_id
+                             WHERE f.id = ?1",
+                            params![fwd_id],
+                            |r| Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?)),
+                        )
+                        .unwrap_or_else(|_| (1.0, "both".to_string()));
+                    let mult = if mult.is_finite() && mult >= 0.0 { mult } else { 1.0 };
+                    let billed_up = match billing_mode.as_str() {
+                        "down_only" => 0,
+                        _ => ((d.up_bytes as f64) * mult).round() as i64,
+                    };
+                    let billed_down = match billing_mode.as_str() {
+                        "up_only" => 0,
+                        _ => ((d.down_bytes as f64) * mult).round() as i64,
+                    };
                     tx.execute(
                         "UPDATE forward_rules SET up_bytes = up_bytes + ?2, down_bytes = down_bytes + ?3 WHERE id = ?1",
-                        params![fwd_id, d.up_bytes, d.down_bytes],
+                        params![fwd_id, billed_up, billed_down],
                     )?;
                     if let Ok(Some(owner_id)) = tx.query_row(
                         "SELECT owner_user_id FROM forward_rules WHERE id = ?1",
@@ -71,7 +94,7 @@ impl Db {
                     ) {
                         tx.execute(
                             "UPDATE users SET forward_used_up = forward_used_up + ?2, forward_used_down = forward_used_down + ?3 WHERE id = ?1",
-                            params![owner_id, d.up_bytes, d.down_bytes],
+                            params![owner_id, billed_up, billed_down],
                         )?;
                         if let Ok((f_up, f_down, f_lim)) = tx.query_row(
                             "SELECT forward_used_up, forward_used_down, forward_limit_bytes FROM users WHERE id = ?1",
@@ -79,14 +102,11 @@ impl Db {
                             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?)),
                         ) {
                             if let Some(lim) = f_lim.filter(|v| *v > 0) {
-                                if f_up + f_down >= lim {
-                                    let changed = tx.execute(
-                                        "UPDATE forward_rules SET enabled = 0 WHERE owner_user_id = ?1 AND enabled = 1",
-                                        params![owner_id],
-                                    )?;
-                                    if changed > 0 {
-                                        disabled_forwards = true;
-                                    }
+                                let curr = f_up + f_down;
+                                let prev = curr - billed_up - billed_down;
+                                if prev < lim && curr >= lim {
+                                    // Edge-triggered sync when crossing quota threshold
+                                    disabled_forwards = true;
                                 }
                             }
                         }
@@ -240,6 +260,10 @@ impl Db {
             )?;
             conn.execute(
                 "DELETE FROM probe_latency_logs WHERE checked_at < ?1",
+                params![now - retention_days * 86400],
+            )?;
+            conn.execute(
+                "DELETE FROM audit_logs WHERE created_at < ?1",
                 params![now - retention_days * 86400],
             )?;
 

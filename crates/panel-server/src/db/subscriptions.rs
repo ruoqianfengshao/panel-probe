@@ -343,58 +343,131 @@ impl Db {
         self.read(move |conn| {
             let row = conn
                 .query_row(
-                    "SELECT user_id, external_source_ids, hidden_inbound_ids, sub_template_id,
+                    "SELECT user_id, sub_template_id,
                             sub_title, sub_show_userinfo, sub_expire_notice
                      FROM user_sub_configs WHERE user_id = ?1",
                     params![uid],
                     |r| {
-                        let ext_str: String = r.get(1)?;
-                        let hid_str: String = r.get(2)?;
-                        let show_ui_int: Option<i64> = r.get(5)?;
-                        let exp_notice_int: Option<i64> = r.get(6)?;
+                        let show_ui_int: Option<i64> = r.get(3)?;
+                        let exp_notice_int: Option<i64> = r.get(4)?;
                         Ok(UserSubConfigRow {
                             user_id: r.get(0)?,
-                            external_source_ids: serde_json::from_str(&ext_str).unwrap_or_default(),
-                            hidden_inbound_ids: serde_json::from_str(&hid_str).unwrap_or_default(),
-                            sub_template_id: r.get(3)?,
-                            sub_title: r.get(4)?,
+                            external_source_ids: Vec::new(),
+                            hidden_inbound_ids: Vec::new(),
+                            sub_template_id: r.get(1)?,
+                            sub_title: r.get(2)?,
                             sub_show_userinfo: show_ui_int.map(|v| v != 0),
                             sub_expire_notice: exp_notice_int.map(|v| v != 0),
                         })
                     },
                 )
                 .optional()?;
-            Ok(row.unwrap_or(UserSubConfigRow {
-                user_id: uid_ret,
+            let mut cfg = row.unwrap_or(UserSubConfigRow {
+                user_id: uid_ret.clone(),
                 external_source_ids: Vec::new(),
                 hidden_inbound_ids: Vec::new(),
                 sub_template_id: None,
                 sub_title: String::new(),
                 sub_show_userinfo: None,
                 sub_expire_notice: None,
-            }))
+            });
+            let mut ext_stmt = conn.prepare(
+                "SELECT source_id FROM user_external_sources WHERE user_id = ?1 ORDER BY source_id ASC",
+            )?;
+            cfg.external_source_ids = ext_stmt
+                .query_map(params![uid_ret], |r| r.get::<_, String>(0))?
+                .filter_map(Result::ok)
+                .collect();
+            let mut hid_stmt = conn.prepare(
+                "SELECT inbound_id FROM user_hidden_inbounds WHERE user_id = ?1 ORDER BY inbound_id ASC",
+            )?;
+            cfg.hidden_inbound_ids = hid_stmt
+                .query_map(params![cfg.user_id], |r| r.get::<_, String>(0))?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(cfg)
+        })
+        .await
+    }
+
+    pub async fn list_all_user_sub_configs(&self) -> Result<Vec<UserSubConfigRow>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT user_id, sub_template_id, sub_title, sub_show_userinfo, sub_expire_notice
+                 FROM user_sub_configs ORDER BY user_id ASC",
+            )?;
+            let mut out: Vec<UserSubConfigRow> = stmt
+                .query_map([], |r| {
+                    let show_ui_int: Option<i64> = r.get(3)?;
+                    let exp_notice_int: Option<i64> = r.get(4)?;
+                    Ok(UserSubConfigRow {
+                        user_id: r.get(0)?,
+                        external_source_ids: Vec::new(),
+                        hidden_inbound_ids: Vec::new(),
+                        sub_template_id: r.get(1)?,
+                        sub_title: r.get(2)?,
+                        sub_show_userinfo: show_ui_int.map(|v| v != 0),
+                        sub_expire_notice: exp_notice_int.map(|v| v != 0),
+                    })
+                })?
+                .filter_map(Result::ok)
+                .collect();
+
+            let mut ext_map: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+            let mut ext_stmt = conn.prepare("SELECT user_id, source_id FROM user_external_sources ORDER BY source_id ASC")?;
+            for row in ext_stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+                let (uid, sid) = row?;
+                ext_map.entry(uid).or_default().push(sid);
+            }
+            let mut hid_map: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+            let mut hid_stmt = conn.prepare("SELECT user_id, inbound_id FROM user_hidden_inbounds ORDER BY inbound_id ASC")?;
+            for row in hid_stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+                let (uid, iid) = row?;
+                hid_map.entry(uid).or_default().push(iid);
+            }
+            for c in &mut out {
+                c.external_source_ids = ext_map.remove(&c.user_id).unwrap_or_default();
+                c.hidden_inbound_ids = hid_map.remove(&c.user_id).unwrap_or_default();
+            }
+            Ok(out)
         })
         .await
     }
 
     pub async fn upsert_user_sub_config(&self, cfg: UserSubConfigRow) -> Result<()> {
-        let ext_str = serde_json::to_string(&cfg.external_source_ids)?;
-        let hid_str = serde_json::to_string(&cfg.hidden_inbound_ids)?;
         let show_ui_int = cfg.sub_show_userinfo.map(|b| if b { 1i64 } else { 0i64 });
         let exp_notice_int = cfg.sub_expire_notice.map(|b| if b { 1i64 } else { 0i64 });
         self.write(move |conn| {
-            conn.execute(
+            let tx = conn.transaction()?;
+            tx.execute(
                 "INSERT INTO user_sub_configs (user_id, external_source_ids, hidden_inbound_ids, sub_template_id, sub_title, sub_show_userinfo, sub_expire_notice)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 VALUES (?1, '[]', '[]', ?2, ?3, ?4, ?5)
                  ON CONFLICT(user_id) DO UPDATE SET
-                   external_source_ids=excluded.external_source_ids,
-                   hidden_inbound_ids=excluded.hidden_inbound_ids,
+                   external_source_ids='[]',
+                   hidden_inbound_ids='[]',
                    sub_template_id=excluded.sub_template_id,
                    sub_title=excluded.sub_title,
                    sub_show_userinfo=excluded.sub_show_userinfo,
                    sub_expire_notice=excluded.sub_expire_notice",
-                params![cfg.user_id, ext_str, hid_str, cfg.sub_template_id, cfg.sub_title, show_ui_int, exp_notice_int],
+                params![cfg.user_id, cfg.sub_template_id, cfg.sub_title, show_ui_int, exp_notice_int],
             )?;
+            tx.execute("DELETE FROM user_external_sources WHERE user_id = ?1", params![cfg.user_id])?;
+            for sid in &cfg.external_source_ids {
+                tx.execute(
+                    "INSERT OR IGNORE INTO user_external_sources (user_id, source_id)
+                     SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM external_sources WHERE id = ?2)",
+                    params![cfg.user_id, sid],
+                )?;
+            }
+            tx.execute("DELETE FROM user_hidden_inbounds WHERE user_id = ?1", params![cfg.user_id])?;
+            for iid in &cfg.hidden_inbound_ids {
+                tx.execute(
+                    "INSERT OR IGNORE INTO user_hidden_inbounds (user_id, inbound_id)
+                     SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM inbounds WHERE id = ?2)",
+                    params![cfg.user_id, iid],
+                )?;
+            }
+            tx.commit()?;
             Ok(())
         })
         .await

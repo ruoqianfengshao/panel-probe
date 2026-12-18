@@ -4,7 +4,7 @@ use rusqlite::{params, OptionalExtension, Row};
 
 use super::models::{
     CertificateSecret, CertificateView, ForwardRuleRow, InboundRow, InboundTemplateRow,
-    NodeOutboundRow,
+    NodeOutboundRow, TunnelRow,
 };
 use super::Db;
 
@@ -39,6 +39,8 @@ fn map_forward(r: &Row) -> rusqlite::Result<ForwardRuleRow> {
         name: r.get(1)?,
         node_id: r.get(2)?,
         owner_user_id: r.get(3)?,
+        tunnel_id: r.get(17)?,
+        exit_port: r.get(18)?,
         engine: r.get(4)?,
         protocol: r.get(5)?,
         listen_port: r.get(6)?,
@@ -53,6 +55,83 @@ fn map_forward(r: &Row) -> rusqlite::Result<ForwardRuleRow> {
         enabled: r.get::<_, i64>(15)? != 0,
         created_at: r.get(16)?,
     })
+}
+
+fn map_tunnel(r: &Row) -> rusqlite::Result<TunnelRow> {
+    let blocked_str: String = r.get(14)?;
+    Ok(TunnelRow {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        tunnel_type: r.get(2)?,
+        entry_node_ids: Vec::new(),
+        exit_node_ids: Vec::new(),
+        protocol: r.get(3)?,
+        engine: r.get(4)?,
+        cert_id: r.get(5)?,
+        sni: r.get(6)?,
+        ws_path: r.get(7)?,
+        insecure_skip_verify: r.get::<_, i64>(8)? != 0,
+        proxy_protocol: r.get::<_, i64>(9)? != 0,
+        traffic_multiplier: r.get(10)?,
+        billing_mode: r.get(11)?,
+        port_range_start: r.get(12)?,
+        port_range_end: r.get(13)?,
+        blocked_ports: serde_json::from_str(&blocked_str).unwrap_or_default(),
+        default_speed_limit_mbps: r.get(15)?,
+        is_public: r.get::<_, i64>(16)? != 0,
+        allowed_user_ids: Vec::new(),
+        enabled: r.get::<_, i64>(17)? != 0,
+        created_at: r.get(18)?,
+    })
+}
+
+fn hydrate_tunnel_relations(conn: &rusqlite::Connection, tunnels: &mut [TunnelRow]) -> rusqlite::Result<()> {
+    if tunnels.is_empty() {
+        return Ok(());
+    }
+    let mut node_stmt = conn.prepare(
+        "SELECT tunnel_id, node_id, role FROM tunnel_nodes ORDER BY sort_order ASC, node_id ASC",
+    )?;
+    let mut entry_map: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    let mut exit_map: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    let node_rows = node_stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in node_rows {
+        let (tid, nid, role) = row?;
+        if role == "exit" {
+            exit_map.entry(tid).or_default().push(nid);
+        } else {
+            entry_map.entry(tid).or_default().push(nid);
+        }
+    }
+
+    let mut user_stmt = conn.prepare(
+        "SELECT tunnel_id, user_id FROM user_tunnels ORDER BY created_at ASC",
+    )?;
+    let mut user_map: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    let user_rows = user_stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in user_rows {
+        let (tid, uid) = row?;
+        user_map.entry(tid).or_default().push(uid);
+    }
+
+    for t in tunnels.iter_mut() {
+        if let Some(v) = entry_map.remove(&t.id) {
+            t.entry_node_ids = v;
+        }
+        if let Some(v) = exit_map.remove(&t.id) {
+            t.exit_node_ids = v;
+        }
+        if let Some(v) = user_map.remove(&t.id) {
+            t.allowed_user_ids = v;
+        }
+    }
+    Ok(())
 }
 
 impl Db {
@@ -475,7 +554,8 @@ impl Db {
             if let Some(nid) = node_id {
                 let mut stmt = conn.prepare(
                     "SELECT id, name, node_id, owner_user_id, engine, protocol, listen_port, target_host, target_port,
-                            target_inbound_id, tunnel_mode, tunnel_opts_json, sort_order, up_bytes, down_bytes, enabled, created_at
+                            target_inbound_id, tunnel_mode, tunnel_opts_json, sort_order, up_bytes, down_bytes, enabled, created_at,
+                            tunnel_id, exit_port
                      FROM forward_rules WHERE node_id = ?1 ORDER BY sort_order ASC, created_at ASC",
                 )?;
                 let rows = stmt.query_map(params![nid], map_forward)?;
@@ -485,7 +565,8 @@ impl Db {
             } else {
                 let mut stmt = conn.prepare(
                     "SELECT id, name, node_id, owner_user_id, engine, protocol, listen_port, target_host, target_port,
-                            target_inbound_id, tunnel_mode, tunnel_opts_json, sort_order, up_bytes, down_bytes, enabled, created_at
+                            target_inbound_id, tunnel_mode, tunnel_opts_json, sort_order, up_bytes, down_bytes, enabled, created_at,
+                            tunnel_id, exit_port
                      FROM forward_rules ORDER BY sort_order ASC, created_at ASC",
                 )?;
                 let rows = stmt.query_map([], map_forward)?;
@@ -549,20 +630,63 @@ impl Db {
         sort_order: i64,
         enabled: bool,
     ) -> Result<()> {
+        self.upsert_forward_rule_with_tunnel(
+            id,
+            name,
+            node_id,
+            owner_user_id,
+            None,
+            None,
+            engine,
+            protocol,
+            listen_port,
+            target_host,
+            target_port,
+            target_inbound_id,
+            tunnel_mode,
+            tunnel_opts,
+            sort_order,
+            enabled,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_forward_rule_with_tunnel(
+        &self,
+        id: String,
+        name: String,
+        node_id: String,
+        owner_user_id: Option<String>,
+        tunnel_id: Option<String>,
+        exit_port: Option<i64>,
+        engine: String,
+        protocol: String,
+        listen_port: i64,
+        target_host: String,
+        target_port: i64,
+        target_inbound_id: Option<String>,
+        tunnel_mode: String,
+        tunnel_opts: serde_json::Value,
+        sort_order: i64,
+        enabled: bool,
+    ) -> Result<()> {
         let now = Utc::now().timestamp();
         let opts_str = tunnel_opts.to_string();
         self.write(move |conn| {
             conn.execute(
-                "INSERT INTO forward_rules (id, name, node_id, owner_user_id, engine, protocol, listen_port, target_host, target_port, target_inbound_id, tunnel_mode, tunnel_opts_json, sort_order, enabled, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                "INSERT INTO forward_rules (id, name, node_id, owner_user_id, tunnel_id, exit_port, engine, protocol, listen_port, target_host, target_port, target_inbound_id, tunnel_mode, tunnel_opts_json, sort_order, enabled, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                  ON CONFLICT(id) DO UPDATE SET
-                   name=excluded.name, owner_user_id=COALESCE(excluded.owner_user_id, forward_rules.owner_user_id),
+                   name=excluded.name, node_id=excluded.node_id,
+                   owner_user_id=COALESCE(excluded.owner_user_id, forward_rules.owner_user_id),
+                   tunnel_id=excluded.tunnel_id, exit_port=excluded.exit_port,
                    engine=excluded.engine, protocol=excluded.protocol,
                    listen_port=excluded.listen_port, target_host=excluded.target_host,
                    target_port=excluded.target_port, target_inbound_id=excluded.target_inbound_id,
                    tunnel_mode=excluded.tunnel_mode, tunnel_opts_json=excluded.tunnel_opts_json,
                    sort_order=excluded.sort_order, enabled=excluded.enabled",
-                params![id, name, node_id, owner_user_id, engine, protocol, listen_port, target_host, target_port, target_inbound_id, tunnel_mode, opts_str, sort_order, enabled as i64, now],
+                params![id, name, node_id, owner_user_id, tunnel_id, exit_port, engine, protocol, listen_port, target_host, target_port, target_inbound_id, tunnel_mode, opts_str, sort_order, enabled as i64, now],
             )?;
             Ok(())
         })
@@ -576,5 +700,215 @@ impl Db {
             Ok(())
         })
         .await
+    }
+
+    pub async fn list_tunnels(&self) -> Result<Vec<TunnelRow>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, tunnel_type, protocol, engine,
+                        cert_id, sni, ws_path, insecure_skip_verify, proxy_protocol,
+                        traffic_multiplier, billing_mode, port_range_start, port_range_end,
+                        blocked_ports_json, default_speed_limit_mbps, is_public, enabled, created_at
+                 FROM tunnels ORDER BY created_at DESC",
+            )?;
+            let rows = stmt.query_map([], map_tunnel)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            hydrate_tunnel_relations(conn, &mut out)?;
+            Ok(out)
+        })
+        .await
+    }
+
+    pub async fn get_tunnel(&self, id: &str) -> Result<Option<TunnelRow>> {
+        let id = id.to_string();
+        self.read(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, tunnel_type, protocol, engine,
+                        cert_id, sni, ws_path, insecure_skip_verify, proxy_protocol,
+                        traffic_multiplier, billing_mode, port_range_start, port_range_end,
+                        blocked_ports_json, default_speed_limit_mbps, is_public, enabled, created_at
+                 FROM tunnels WHERE id = ?1",
+            )?;
+            let mut rows = stmt.query_map(params![id], map_tunnel)?;
+            let Some(t) = rows.next().transpose()? else {
+                return Ok(None);
+            };
+            let mut vec = vec![t];
+            hydrate_tunnel_relations(conn, &mut vec)?;
+            Ok(vec.into_iter().next())
+        })
+        .await
+    }
+
+    pub async fn upsert_tunnel(&self, t: TunnelRow) -> Result<()> {
+        let now = if t.created_at > 0 {
+            t.created_at
+        } else {
+            Utc::now().timestamp()
+        };
+        let blocked_json = serde_json::to_string(&t.blocked_ports)?;
+        self.write(move |conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO tunnels (
+                    id, name, tunnel_type, protocol, engine,
+                    cert_id, sni, ws_path, insecure_skip_verify, proxy_protocol,
+                    traffic_multiplier, billing_mode, port_range_start, port_range_end,
+                    blocked_ports_json, default_speed_limit_mbps, is_public, enabled, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                 ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    tunnel_type=excluded.tunnel_type,
+                    protocol=excluded.protocol,
+                    engine=excluded.engine,
+                    cert_id=excluded.cert_id,
+                    sni=excluded.sni,
+                    ws_path=excluded.ws_path,
+                    insecure_skip_verify=excluded.insecure_skip_verify,
+                    proxy_protocol=excluded.proxy_protocol,
+                    traffic_multiplier=excluded.traffic_multiplier,
+                    billing_mode=excluded.billing_mode,
+                    port_range_start=excluded.port_range_start,
+                    port_range_end=excluded.port_range_end,
+                    blocked_ports_json=excluded.blocked_ports_json,
+                    default_speed_limit_mbps=excluded.default_speed_limit_mbps,
+                    is_public=excluded.is_public,
+                    enabled=excluded.enabled",
+                params![
+                    t.id,
+                    t.name,
+                    t.tunnel_type,
+                    t.protocol,
+                    t.engine,
+                    t.cert_id,
+                    t.sni,
+                    t.ws_path,
+                    t.insecure_skip_verify as i64,
+                    t.proxy_protocol as i64,
+                    t.traffic_multiplier,
+                    t.billing_mode,
+                    t.port_range_start,
+                    t.port_range_end,
+                    blocked_json,
+                    t.default_speed_limit_mbps,
+                    t.is_public as i64,
+                    t.enabled as i64,
+                    now
+                ],
+            )?;
+
+            tx.execute("DELETE FROM tunnel_nodes WHERE tunnel_id = ?1", params![t.id])?;
+            for (idx, nid) in t.entry_node_ids.iter().enumerate() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO tunnel_nodes (tunnel_id, node_id, role, sort_order) VALUES (?1, ?2, 'entry', ?3)",
+                    params![t.id, nid, idx as i64],
+                )?;
+            }
+            for (idx, nid) in t.exit_node_ids.iter().enumerate() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO tunnel_nodes (tunnel_id, node_id, role, sort_order) VALUES (?1, ?2, 'exit', ?3)",
+                    params![t.id, nid, idx as i64],
+                )?;
+            }
+
+            tx.execute("DELETE FROM user_tunnels WHERE tunnel_id = ?1", params![t.id])?;
+            for uid in &t.allowed_user_ids {
+                tx.execute(
+                    "INSERT OR IGNORE INTO user_tunnels (user_id, tunnel_id, speed_limit_mbps, max_rules, created_at) VALUES (?1, ?2, 0, 0, ?3)",
+                    params![uid, t.id, now],
+                )?;
+            }
+
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn delete_tunnel(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        self.write(move |conn| {
+            conn.execute("DELETE FROM tunnels WHERE id = ?1", params![id])?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn collect_used_ports(
+        &self,
+        node_ids: Vec<String>,
+        exclude_forward_id: Option<String>,
+    ) -> Result<std::collections::HashSet<i64>> {
+        let tunnels = self.list_tunnels().await.unwrap_or_default();
+        let all_forwards = self.list_forward_rules(None).await.unwrap_or_default();
+        let node_set: std::collections::HashSet<String> = node_ids.iter().cloned().collect();
+        let mut used = std::collections::HashSet::new();
+
+        for nid in &node_ids {
+            if let Ok(inbs) = self.list_inbounds(Some(nid)).await {
+                for i in inbs {
+                    if i.enabled {
+                        used.insert(i.listen_port);
+                    }
+                }
+            }
+            if let Ok(muxes) = self.list_sni_mux_rules(Some(nid)).await {
+                for m in muxes {
+                    if m.enabled {
+                        used.insert(m.listen_port);
+                    }
+                }
+            }
+        }
+
+        let tunnel_map: std::collections::HashMap<String, TunnelRow> =
+            tunnels.into_iter().map(|t| (t.id.clone(), t)).collect();
+        for f in all_forwards {
+            if !f.enabled {
+                continue;
+            }
+            if exclude_forward_id.as_deref() == Some(f.id.as_str()) {
+                continue;
+            }
+            if node_set.contains(&f.node_id) {
+                used.insert(f.listen_port);
+            }
+            if let Some(tid) = &f.tunnel_id {
+                if let Some(t) = tunnel_map.get(tid) {
+                    if t.entry_node_ids.iter().any(|nid| node_set.contains(nid)) {
+                        used.insert(f.listen_port);
+                    }
+                    if let Some(ep) = f.exit_port {
+                        if t.exit_node_ids.iter().any(|nid| node_set.contains(nid)) {
+                            used.insert(ep);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(used)
+    }
+
+    pub async fn allocate_port_for_nodes(
+        &self,
+        node_ids: Vec<String>,
+        range_start: i64,
+        range_end: i64,
+        blocked_ports: &[i64],
+        exclude_forward_id: Option<String>,
+    ) -> Result<Option<i64>> {
+        let used = self.collect_used_ports(node_ids, exclude_forward_id).await?;
+        let blocked: std::collections::HashSet<i64> = blocked_ports.iter().copied().collect();
+        let lo = range_start.clamp(1024, 65535);
+        let hi = range_end.clamp(lo, 65535);
+        for p in lo..=hi {
+            if !used.contains(&p) && !blocked.contains(&p) {
+                return Ok(Some(p));
+            }
+        }
+        Ok(None)
     }
 }

@@ -97,11 +97,52 @@ CREATE TABLE IF NOT EXISTS node_outbounds (
     UNIQUE (node_id, tag)
 );
 
+CREATE TABLE IF NOT EXISTS tunnels (
+    id                       TEXT PRIMARY KEY,
+    name                     TEXT NOT NULL,
+    tunnel_type              TEXT NOT NULL DEFAULT 'port_forward',
+    protocol                 TEXT NOT NULL DEFAULT 'direct',
+    engine                   TEXT NOT NULL DEFAULT 'userspace',
+    cert_id                  TEXT REFERENCES certificates(id) ON DELETE SET NULL,
+    sni                      TEXT NOT NULL DEFAULT '',
+    ws_path                  TEXT NOT NULL DEFAULT '/tunnel',
+    insecure_skip_verify     INTEGER NOT NULL DEFAULT 1,
+    proxy_protocol           INTEGER NOT NULL DEFAULT 0,
+    traffic_multiplier       REAL NOT NULL DEFAULT 1.0,
+    billing_mode             TEXT NOT NULL DEFAULT 'both',
+    port_range_start         INTEGER NOT NULL DEFAULT 10000,
+    port_range_end           INTEGER NOT NULL DEFAULT 60000,
+    blocked_ports_json       TEXT NOT NULL DEFAULT '[22,80,443,3306,6379]',
+    default_speed_limit_mbps INTEGER NOT NULL DEFAULT 0,
+    is_public                INTEGER NOT NULL DEFAULT 1,
+    enabled                  INTEGER NOT NULL DEFAULT 1,
+    created_at               INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tunnel_nodes (
+    tunnel_id   TEXT NOT NULL REFERENCES tunnels(id) ON DELETE CASCADE,
+    node_id     TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    role        TEXT NOT NULL CHECK (role IN ('entry', 'exit')),
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (tunnel_id, node_id, role)
+);
+
+CREATE TABLE IF NOT EXISTS user_tunnels (
+    user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tunnel_id        TEXT NOT NULL REFERENCES tunnels(id) ON DELETE CASCADE,
+    speed_limit_mbps INTEGER NOT NULL DEFAULT 0,
+    max_rules        INTEGER NOT NULL DEFAULT 0,
+    created_at       INTEGER NOT NULL,
+    PRIMARY KEY (user_id, tunnel_id)
+);
+
 CREATE TABLE IF NOT EXISTS forward_rules (
     id                  TEXT PRIMARY KEY,
     name                TEXT NOT NULL,
     node_id             TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     owner_user_id       TEXT REFERENCES users(id) ON DELETE SET NULL,
+    tunnel_id           TEXT REFERENCES tunnels(id) ON DELETE SET NULL,
+    exit_port           INTEGER,
     engine              TEXT NOT NULL DEFAULT 'userspace',
     protocol            TEXT NOT NULL DEFAULT 'tcp+udp',
     listen_port         INTEGER NOT NULL,
@@ -126,11 +167,17 @@ CREATE TABLE IF NOT EXISTS plans (
     max_concurrent_ips  INTEGER NOT NULL DEFAULT 0,
     allowed_tags_json   TEXT NOT NULL DEFAULT '[]',
     allowed_inbound_ids TEXT NOT NULL DEFAULT '[]',
-    default_template_id TEXT,
+    default_template_id TEXT REFERENCES sub_templates(id) ON DELETE SET NULL,
     sub_title           TEXT NOT NULL DEFAULT '',
     sub_show_userinfo   INTEGER,
     sub_expire_notice   INTEGER,
     created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plan_inbounds (
+    plan_id     TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    inbound_id  TEXT NOT NULL REFERENCES inbounds(id) ON DELETE CASCADE,
+    PRIMARY KEY (plan_id, inbound_id)
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -236,6 +283,18 @@ CREATE TABLE IF NOT EXISTS user_sub_configs (
     sub_expire_notice   INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS user_external_sources (
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    source_id   TEXT NOT NULL REFERENCES external_sources(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, source_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_hidden_inbounds (
+    user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    inbound_id  TEXT NOT NULL REFERENCES inbounds(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, inbound_id)
+);
+
 CREATE TABLE IF NOT EXISTS traffic_daily_stats (
     stat_date           TEXT NOT NULL,
     user_id             TEXT NOT NULL,
@@ -302,9 +361,13 @@ CREATE TABLE IF NOT EXISTS federation_shares (
     used_bytes          INTEGER NOT NULL DEFAULT 0,
     enabled             INTEGER NOT NULL DEFAULT 1,
     notes               TEXT NOT NULL DEFAULT '',
-    tg_chat_id          TEXT NOT NULL DEFAULT '',
-    last_expiry_notified_at INTEGER,
     created_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS federation_nodes (
+    share_id    TEXT NOT NULL REFERENCES federation_shares(id) ON DELETE CASCADE,
+    node_id     TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    PRIMARY KEY (share_id, node_id)
 );
 
 CREATE TABLE IF NOT EXISTS probe_latency_logs (
@@ -326,7 +389,12 @@ CREATE TABLE IF NOT EXISTS tags (
 );
 
 CREATE INDEX IF NOT EXISTS idx_inbounds_node ON inbounds(node_id);
+CREATE INDEX IF NOT EXISTS idx_outbounds_node ON node_outbounds(node_id);
 CREATE INDEX IF NOT EXISTS idx_forwards_node ON forward_rules(node_id);
+CREATE INDEX IF NOT EXISTS idx_forwards_tunnel ON forward_rules(tunnel_id);
+CREATE INDEX IF NOT EXISTS idx_forwards_owner ON forward_rules(owner_user_id);
+CREATE INDEX IF NOT EXISTS idx_tunnel_nodes_node ON tunnel_nodes(node_id);
+CREATE INDEX IF NOT EXISTS idx_user_tunnels_tunnel ON user_tunnels(tunnel_id);
 CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan_id);
 CREATE INDEX IF NOT EXISTS idx_users_sub_token ON users(sub_token);
 CREATE INDEX IF NOT EXISTS idx_traffic_date ON traffic_daily_stats(stat_date);

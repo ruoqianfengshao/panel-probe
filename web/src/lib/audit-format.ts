@@ -21,6 +21,8 @@ export const AUDIT_ACTION_META: Record<
   create_node: { label: '新增节点', color: 'primary' },
   sync_probe_nodes: { label: '同步探针节点', color: 'primary' },
   node_op: { label: '节点远程操作', color: 'secondary' },
+  upsert_tunnel: { label: '配置转发隧道', color: 'primary' },
+  delete_tunnel: { label: '删除转发隧道', color: 'danger' },
   create_user: { label: '新增用户', color: 'primary' },
   reset_creds: { label: '重置用户凭据', color: 'warning' },
   block_user_ip: { label: '封禁用户 IP', color: 'danger' },

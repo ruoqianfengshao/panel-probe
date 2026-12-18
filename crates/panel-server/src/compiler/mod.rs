@@ -118,10 +118,17 @@ pub async fn compile_node_sync_config(
     let kernels = db.list_node_kernels(node_id).await?;
     let inbounds = db.list_inbounds(Some(node_id)).await?;
     let outbounds = db.list_node_outbounds(Some(node_id)).await?;
-    let forwards = db.list_forward_rules(Some(node_id)).await?;
+    let all_forwards = db.list_forward_rules(None).await?;
+    let all_tunnels = db.list_tunnels().await?;
+    let all_nodes = db.list_nodes().await?;
     let sni_mux_db = db.list_sni_mux_rules(Some(node_id)).await?;
     let users = db.list_users().await?;
     let plans = db.list_plans().await?;
+
+    let tunnel_map: HashMap<String, crate::db::models::TunnelRow> =
+        all_tunnels.into_iter().map(|t| (t.id.clone(), t)).collect();
+    let node_map: HashMap<String, crate::db::models::NodeRow> =
+        all_nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
 
     let plan_map: HashMap<String, PlanRow> = plans.into_iter().map(|p| (p.id.clone(), p)).collect();
     let now = Utc::now().timestamp();
@@ -150,10 +157,27 @@ pub async fn compile_node_sync_config(
             cert_ids.insert(cid.clone());
         }
     }
-    for f in &forwards {
-        if f.enabled {
-            if let Some(cid) = f.tunnel_opts.get("cert_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+    for f in &all_forwards {
+        if !f.enabled {
+            continue;
+        }
+        if f.node_id == node_id {
+            if let Some(cid) = f
+                .tunnel_opts
+                .get("cert_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
                 cert_ids.insert(cid.to_string());
+            }
+        }
+        if let Some(tid) = &f.tunnel_id {
+            if let Some(t) = tunnel_map.get(tid) {
+                if t.enabled && t.exit_node_ids.iter().any(|nid| nid == node_id) {
+                    if let Some(cid) = t.cert_id.as_deref().filter(|s| !s.is_empty()) {
+                        cert_ids.insert(cid.to_string());
+                    }
+                }
             }
         }
     }
@@ -285,13 +309,137 @@ pub async fn compile_node_sync_config(
         })
         .collect();
 
-    let forward_rules: Vec<ForwardRuleSpec> = forwards
-        .into_iter()
-        .filter(|f| f.enabled)
-        .map(|f| {
+    let user_map: HashMap<String, &UserRow> =
+        users.iter().map(|u| (u.id.clone(), u)).collect();
+    let mut forward_rules: Vec<ForwardRuleSpec> = Vec::new();
+    for f in all_forwards.into_iter().filter(|f| f.enabled) {
+        // Auto-suspend member forwards if owner is inactive, expired, or over forward quota
+        // (automatically resumes when renewed, reactivated, or quota reset)
+        let mut owner_speed_limit: u32 = 0;
+        if let Some(uid) = &f.owner_user_id {
+            if let Some(owner) = user_map.get(uid) {
+                if owner.role != "admin" {
+                    let inactive = owner.status != "active";
+                    let expired = owner.expires_at.is_some_and(|exp| exp > 0 && exp <= now);
+                    let over_quota = owner
+                        .forward_limit_bytes
+                        .filter(|lim| *lim > 0)
+                        .is_some_and(|lim| (owner.forward_used_up + owner.forward_used_down) >= lim);
+                    if inactive || expired || over_quota {
+                        continue;
+                    }
+                }
+                owner_speed_limit = owner.speed_limit_mbps.max(0) as u32;
+            }
+        }
+        let effective_speed = |tunnel_limit: i64| -> u32 {
+            let tl = tunnel_limit.max(0) as u32;
+            match (owner_speed_limit, tl) {
+                (0, b) => b,
+                (a, 0) => a,
+                (a, b) => a.min(b),
+            }
+        };
+        if let Some(tid) = &f.tunnel_id {
+            let Some(t) = tunnel_map.get(tid) else {
+                continue;
+            };
+            if !t.enabled {
+                continue;
+            }
+            let speed_limit_mbps = effective_speed(t.default_speed_limit_mbps);
+            let engine = if t.engine == "nftables" {
+                ForwardEngine::Nftables
+            } else {
+                ForwardEngine::Userspace
+            };
+            let is_encrypted_tunnel =
+                t.tunnel_type == "tunnel_forward" && !t.exit_node_ids.is_empty();
+            if is_encrypted_tunnel {
+                let exit_port = f.exit_port.unwrap_or(f.listen_port) as u16;
+                let proto = match t.protocol.as_str() {
+                    "wss" | "ws" | "mtls" => t.protocol.as_str(),
+                    _ => "tls",
+                };
+                if t.entry_node_ids.iter().any(|nid| nid == node_id) || f.node_id == node_id {
+                    // Pick first online exit node, fallback to first exit node
+                    let exit_node = t
+                        .exit_node_ids
+                        .iter()
+                        .filter_map(|eid| node_map.get(eid))
+                        .find(|n| n.status == "online")
+                        .or_else(|| t.exit_node_ids.first().and_then(|eid| node_map.get(eid)));
+                    if let Some(en) = exit_node {
+                        forward_rules.push(ForwardRuleSpec {
+                            id: f.id.clone(),
+                            name: f.name.clone(),
+                            engine: ForwardEngine::Userspace,
+                            protocol: f.protocol.clone(),
+                            listen_port: f.listen_port as u16,
+                            target_host: en.public_host.clone(),
+                            target_port: exit_port,
+                            enabled: true,
+                            tunnel_mode: format!("{proto}_client"),
+                            tunnel_opts: TunnelForwardOpts {
+                                sni: if t.sni.is_empty() {
+                                    en.public_host.clone()
+                                } else {
+                                    t.sni.clone()
+                                },
+                                ws_path: t.ws_path.clone(),
+                                cert_id: None,
+                                insecure_skip_verify: t.insecure_skip_verify,
+                                proxy_protocol: t.proxy_protocol,
+                                ..Default::default()
+                            },
+                            speed_limit_mbps,
+                        });
+                    }
+                }
+                if t.exit_node_ids.iter().any(|nid| nid == node_id) {
+                    forward_rules.push(ForwardRuleSpec {
+                        id: format!("exit:{}", f.id),
+                        name: format!("{} (exit)", f.name),
+                        engine: ForwardEngine::Userspace,
+                        protocol: f.protocol.clone(),
+                        listen_port: exit_port,
+                        target_host: f.target_host.clone(),
+                        target_port: f.target_port as u16,
+                        enabled: true,
+                        tunnel_mode: format!("{proto}_server"),
+                        tunnel_opts: TunnelForwardOpts {
+                            sni: t.sni.clone(),
+                            ws_path: t.ws_path.clone(),
+                            cert_id: t.cert_id.clone(),
+                            insecure_skip_verify: false,
+                            proxy_protocol: t.proxy_protocol,
+                            ..Default::default()
+                        },
+                        speed_limit_mbps: 0,
+                    });
+                }
+            } else if t.entry_node_ids.iter().any(|nid| nid == node_id) || f.node_id == node_id {
+                forward_rules.push(ForwardRuleSpec {
+                    id: f.id,
+                    name: f.name,
+                    engine,
+                    protocol: f.protocol,
+                    listen_port: f.listen_port as u16,
+                    target_host: f.target_host,
+                    target_port: f.target_port as u16,
+                    enabled: true,
+                    tunnel_mode: "direct".into(),
+                    tunnel_opts: TunnelForwardOpts {
+                        proxy_protocol: t.proxy_protocol,
+                        ..Default::default()
+                    },
+                    speed_limit_mbps,
+                });
+            }
+        } else if f.node_id == node_id {
             let tunnel_opts: TunnelForwardOpts =
                 serde_json::from_value(f.tunnel_opts.clone()).unwrap_or_default();
-            ForwardRuleSpec {
+            forward_rules.push(ForwardRuleSpec {
                 id: f.id,
                 name: f.name,
                 engine: if f.engine == "nftables" {
@@ -306,9 +454,10 @@ pub async fn compile_node_sync_config(
                 enabled: f.enabled,
                 tunnel_mode: f.tunnel_mode,
                 tunnel_opts,
-            }
-        })
-        .collect();
+                speed_limit_mbps: owner_speed_limit,
+            });
+        }
+    }
 
     let sni_mux_rules: Vec<SniMuxRuleSpec> = sni_mux_db
         .into_iter()

@@ -62,6 +62,7 @@ impl ForwardManager {
                         || old.protocol != new_spec.protocol
                         || old.engine != new_spec.engine
                         || old.tunnel_mode != new_spec.tunnel_mode
+                        || old.speed_limit_mbps != new_spec.speed_limit_mbps
                         || serde_json::to_string(&old.tunnel_opts).unwrap_or_default()
                             != serde_json::to_string(&new_spec.tunnel_opts).unwrap_or_default()
                 }
@@ -110,6 +111,7 @@ impl ForwardManager {
                             s_clone.target_host,
                             s_clone.target_port,
                             s_clone.tunnel_opts.proxy_protocol,
+                            s_clone.speed_limit_mbps,
                             ctr,
                         )
                         .await;
@@ -180,11 +182,98 @@ async fn write_proxy_protocol_v1<W: AsyncWrite + Unpin>(
     writer.write_all(header.as_bytes()).await
 }
 
+#[derive(Clone)]
+struct RateLimiter {
+    bytes_per_sec: f64,
+    state: Arc<std::sync::Mutex<(f64, std::time::Instant)>>,
+}
+
+impl RateLimiter {
+    fn new(mbps: u32) -> Option<Self> {
+        if mbps == 0 {
+            return None;
+        }
+        let bps = (mbps as f64) * 125_000.0; // 1 Mbps = 125,000 bytes/sec
+        Some(Self {
+            bytes_per_sec: bps,
+            state: Arc::new(std::sync::Mutex::new((bps, std::time::Instant::now()))),
+        })
+    }
+
+    async fn consume(&self, bytes: usize) {
+        let needed = bytes as f64;
+        let wait_secs = {
+            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let now = std::time::Instant::now();
+            let elapsed = now.duration_since(g.1).as_secs_f64();
+            g.0 = (g.0 + elapsed * self.bytes_per_sec).min(self.bytes_per_sec);
+            g.1 = now;
+            if g.0 >= needed {
+                g.0 -= needed;
+                0.0
+            } else {
+                let deficit = needed - g.0;
+                g.0 = 0.0;
+                deficit / self.bytes_per_sec
+            }
+        };
+        if wait_secs > 0.0 {
+            tokio::time::sleep(std::time::Duration::from_secs_f64(wait_secs.min(0.5))).await;
+        }
+    }
+}
+
+async fn copy_limited<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    limiter: &RateLimiter,
+) -> std::io::Result<u64>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut buf = [0u8; 16 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            let _ = writer.shutdown().await;
+            return Ok(total);
+        }
+        limiter.consume(n).await;
+        writer.write_all(&buf[..n]).await?;
+        total += n as u64;
+    }
+}
+
+async fn copy_bidirectional_limited<A, B>(
+    a: &mut A,
+    b: &mut B,
+    limiter: Option<&RateLimiter>,
+) -> std::io::Result<(u64, u64)>
+where
+    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let Some(lim) = limiter else {
+        return tokio::io::copy_bidirectional(a, b).await;
+    };
+    let (mut ar, mut aw) = tokio::io::split(a);
+    let (mut br, mut bw) = tokio::io::split(b);
+    let (up, down) = tokio::join!(
+        copy_limited(&mut ar, &mut bw, lim),
+        copy_limited(&mut br, &mut aw, lim),
+    );
+    Ok((up.unwrap_or(0), down.unwrap_or(0)))
+}
+
 async fn run_tcp_forward(
     listen_port: u16,
     target_host: String,
     target_port: u16,
     proxy_protocol: bool,
+    speed_limit_mbps: u32,
     counters: ForwardCounters,
 ) {
     let bind_addr = format!("0.0.0.0:{listen_port}");
@@ -192,6 +281,7 @@ async fn run_tcp_forward(
         tracing::error!("failed to bind TCP forwarder on {bind_addr}");
         return;
     };
+    let limiter = RateLimiter::new(speed_limit_mbps);
     tracing::info!("TCP forwarder listening on {bind_addr} -> {target_host}:{target_port}");
 
     loop {
@@ -200,6 +290,7 @@ async fn run_tcp_forward(
         };
         let target = format!("{target_host}:{target_port}");
         let c = counters.clone();
+        let lim = limiter.clone();
         tokio::spawn(async move {
             let Ok(mut outbound) = TcpStream::connect(&target).await else {
                 return;
@@ -207,7 +298,7 @@ async fn run_tcp_forward(
             if proxy_protocol && write_proxy_protocol_v1(&mut outbound, peer, listen_port).await.is_err() {
                 return;
             }
-            if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await {
+            if let Ok((up, down)) = copy_bidirectional_limited(&mut inbound, &mut outbound, lim.as_ref()).await {
                 c.up.fetch_add(up, Ordering::Relaxed);
                 c.down.fetch_add(down, Ordering::Relaxed);
             }
@@ -225,6 +316,7 @@ async fn run_tunnel_forward(
         tracing::error!("failed to bind tunnel forwarder on {bind_addr}");
         return;
     };
+    let limiter = RateLimiter::new(spec.speed_limit_mbps);
     let mode = spec.tunnel_mode.as_str();
     tracing::info!(
         "Encrypted tunnel ({mode}) listening on {bind_addr} -> {}:{}",
@@ -258,6 +350,7 @@ async fn run_tunnel_forward(
         let ctr = counters.clone();
         let acc = acceptor.clone();
         let conn = connector.clone();
+        let lim = limiter.clone();
 
         tokio::spawn(async move {
             let m = spec_ref.tunnel_mode.as_str();
@@ -276,7 +369,7 @@ async fn run_tunnel_forward(
                     let Ok(mut out_tls) = tls_conn.connect(server_name, out_tcp).await else {
                         return;
                     };
-                    if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut in_tcp, &mut out_tls).await {
+                    if let Ok((up, down)) = copy_bidirectional_limited(&mut in_tcp, &mut out_tls, lim.as_ref()).await {
                         ctr.up.fetch_add(up, Ordering::Relaxed);
                         ctr.down.fetch_add(down, Ordering::Relaxed);
                     }
@@ -292,7 +385,7 @@ async fn run_tunnel_forward(
                     {
                         return;
                     }
-                    if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut in_tls, &mut out_tcp).await {
+                    if let Ok((up, down)) = copy_bidirectional_limited(&mut in_tls, &mut out_tcp, lim.as_ref()).await {
                         ctr.up.fetch_add(up, Ordering::Relaxed);
                         ctr.down.fetch_add(down, Ordering::Relaxed);
                     }
@@ -349,7 +442,7 @@ async fn run_tunnel_forward(
                 _ => {
                     let Ok(mut out_tcp) = TcpStream::connect(&target).await else { return };
                     let mut in_tcp = inbound;
-                    if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut in_tcp, &mut out_tcp).await {
+                    if let Ok((up, down)) = copy_bidirectional_limited(&mut in_tcp, &mut out_tcp, lim.as_ref()).await {
                         ctr.up.fetch_add(up, Ordering::Relaxed);
                         ctr.down.fetch_add(down, Ordering::Relaxed);
                     }
@@ -494,8 +587,8 @@ async fn run_udp_forward(
     };
     let sock = Arc::new(sock);
     let target_str = format!("{target_host}:{target_port}");
-    let sessions: Arc<tokio::sync::Mutex<HashMap<SocketAddr, Arc<UdpSocket>>>> =
-        Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    let sessions: Arc<std::sync::Mutex<HashMap<SocketAddr, Arc<UdpSocket>>>> =
+        Arc::new(std::sync::Mutex::new(HashMap::new()));
 
     let mut buf = vec![0u8; 16384];
     loop {
@@ -503,13 +596,20 @@ async fn run_udp_forward(
             continue;
         };
         counters.up.fetch_add(n as u64, Ordering::Relaxed);
-        let upstream = {
-            let mut map = sessions.lock().await;
+        let existing = {
+            let map = sessions.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(u) = map.get(&peer) {
-                u.clone()
+                Some(Some(u.clone()))
             } else if map.len() >= MAX_UDP_SESSIONS {
-                continue;
+                Some(None)
             } else {
+                None
+            }
+        };
+        let upstream = match existing {
+            Some(Some(u)) => u,
+            Some(None) => continue,
+            None => {
                 let Ok(u) = UdpSocket::bind("0.0.0.0:0").await else {
                     continue;
                 };
@@ -517,7 +617,13 @@ async fn run_udp_forward(
                     continue;
                 }
                 let u = Arc::new(u);
-                map.insert(peer, u.clone());
+                {
+                    let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                    if map.len() >= MAX_UDP_SESSIONS {
+                        continue;
+                    }
+                    map.insert(peer, u.clone());
+                }
 
                 let u_rx = u.clone();
                 let s_tx = sock.clone();
@@ -537,7 +643,10 @@ async fn run_udp_forward(
                                 let _ = s_tx.send_to(&rbuf[..rn], peer).await;
                             }
                             _ => {
-                                map_ref.lock().await.remove(&peer);
+                                map_ref
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .remove(&peer);
                                 break;
                             }
                         }
