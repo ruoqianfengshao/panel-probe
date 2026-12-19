@@ -391,8 +391,6 @@ CREATE TABLE IF NOT EXISTS tags (
 CREATE INDEX IF NOT EXISTS idx_inbounds_node ON inbounds(node_id);
 CREATE INDEX IF NOT EXISTS idx_outbounds_node ON node_outbounds(node_id);
 CREATE INDEX IF NOT EXISTS idx_forwards_node ON forward_rules(node_id);
-CREATE INDEX IF NOT EXISTS idx_forwards_tunnel ON forward_rules(tunnel_id);
-CREATE INDEX IF NOT EXISTS idx_forwards_owner ON forward_rules(owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_tunnel_nodes_node ON tunnel_nodes(node_id);
 CREATE INDEX IF NOT EXISTS idx_user_tunnels_tunnel ON user_tunnels(tunnel_id);
 CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan_id);

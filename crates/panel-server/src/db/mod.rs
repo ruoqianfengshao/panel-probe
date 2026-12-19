@@ -85,6 +85,15 @@ impl Db {
             // Ignore duplicate column error on already-migrated DBs
             let _ = conn.execute(sql, []);
         }
+        // Create indexes on columns added via ALTER TABLE after migrations run
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_forwards_tunnel ON forward_rules(tunnel_id)",
+            [],
+        );
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_forwards_owner ON forward_rules(owner_user_id)",
+            [],
+        );
         Self::migrate_json_fks_to_join_tables(conn)?;
         Ok(())
     }
