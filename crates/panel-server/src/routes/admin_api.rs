@@ -377,7 +377,65 @@ pub async fn get_statistics(
         .get_detailed_statistics(days, q.node_id, q.user_id)
         .await
     {
-        Ok(data) => Json(data).into_response(),
+        Ok(mut data) => {
+            let sessions = state.hub.sessions.read().await;
+            let mut node_ip_counts: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            let mut tag_unique_ips: std::collections::HashMap<
+                String,
+                std::collections::HashSet<String>,
+            > = std::collections::HashMap::new();
+            let mut tag_fallback_counts: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            let mut total_online_ips: usize = 0;
+
+            for (nid, agent) in sessions.iter() {
+                let mut node_total = 0usize;
+                for (tag, cnt) in &agent.active_ips {
+                    let c = (*cnt).max(0) as usize;
+                    node_total += c;
+                    *tag_fallback_counts.entry(tag.clone()).or_insert(0) += c;
+                }
+                for (tag, ips) in &agent.active_ip_lists {
+                    let entry = tag_unique_ips.entry(tag.clone()).or_default();
+                    for ip in ips {
+                        entry.insert(ip.clone());
+                    }
+                }
+                node_ip_counts.insert(nid.clone(), node_total);
+                total_online_ips += node_total;
+            }
+            drop(sessions);
+
+            if let Some(summary) = data.get_mut("summary").and_then(|v| v.as_object_mut()) {
+                summary.insert("online_ips".into(), json!(total_online_ips));
+            }
+            if let Some(by_node) = data.get_mut("by_node").and_then(|v| v.as_array_mut()) {
+                for row in by_node {
+                    if let Some(obj) = row.as_object_mut() {
+                        let nid = obj.get("node_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let cnt = node_ip_counts.get(nid).copied().unwrap_or(0);
+                        obj.insert("online_ips".into(), json!(cnt));
+                    }
+                }
+            }
+            if let Some(by_user) = data.get_mut("by_user").and_then(|v| v.as_array_mut()) {
+                for row in by_user {
+                    if let Some(obj) = row.as_object_mut() {
+                        let uid = obj.get("user_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let tag = shared_proto::kernel_user_tag(uid);
+                        let cnt = tag_unique_ips
+                            .get(&tag)
+                            .map(|s| s.len())
+                            .filter(|c| *c > 0)
+                            .unwrap_or_else(|| tag_fallback_counts.get(&tag).copied().unwrap_or(0));
+                        obj.insert("online_ips".into(), json!(cnt));
+                    }
+                }
+            }
+
+            Json(data).into_response()
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
@@ -1964,7 +2022,43 @@ pub async fn list_users(
                 });
             }
             let (paged, total, page, page_size) = paginate_vec(items, pq.page, pq.page_size);
-            Json(json!({ "items": paged, "total": total, "page": page, "page_size": page_size })).into_response()
+            let sessions = state.hub.sessions.read().await;
+            let mut tag_unique_ips: std::collections::HashMap<
+                String,
+                std::collections::HashSet<String>,
+            > = std::collections::HashMap::new();
+            let mut tag_fallback_counts: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            for agent in sessions.values() {
+                for (tag, cnt) in &agent.active_ips {
+                    *tag_fallback_counts.entry(tag.clone()).or_insert(0) += (*cnt).max(0) as usize;
+                }
+                for (tag, ips) in &agent.active_ip_lists {
+                    let entry = tag_unique_ips.entry(tag.clone()).or_default();
+                    for ip in ips {
+                        entry.insert(ip.clone());
+                    }
+                }
+            }
+            drop(sessions);
+
+            let enriched: Vec<Value> = paged
+                .into_iter()
+                .map(|u| {
+                    let tag = shared_proto::kernel_user_tag(&u.id);
+                    let active_ip_count = tag_unique_ips
+                        .get(&tag)
+                        .map(|s| s.len())
+                        .filter(|c| *c > 0)
+                        .unwrap_or_else(|| tag_fallback_counts.get(&tag).copied().unwrap_or(0));
+                    let mut v = json!(u);
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("active_ip_count".into(), json!(active_ip_count));
+                    }
+                    v
+                })
+                .collect();
+            Json(json!({ "items": enriched, "total": total, "page": page, "page_size": page_size })).into_response()
         }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }

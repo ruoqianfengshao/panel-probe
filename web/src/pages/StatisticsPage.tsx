@@ -262,7 +262,8 @@ export function StatisticsPage() {
         <MetricCell
           label={t('活跃节点 / 用户')}
           value={`${summary.active_nodes || 0} / ${summary.active_users || 0}`}
-          sub={t('统计期内有流量产生')}
+          sub={t('当前实时在线 {ips} IP', { ips: summary.online_ips ?? 0 })}
+          tone={(summary.online_ips || 0) > 0 ? 'success' : 'default'}
         />
       </div>
 
@@ -386,6 +387,7 @@ export function StatisticsPage() {
                 <TableHead>{t('区间总流量')}</TableHead>
                 <TableHead>{t('占比')}</TableHead>
                 <TableHead>{t('活跃用户 / 入站')}</TableHead>
+                <TableHead>{t('在线 IP')}</TableHead>
                 <TableHead>{t('端口转发累计')}</TableHead>
                 <TableHead className="text-right">{t('操作')}</TableHead>
               </TableRow>
@@ -442,6 +444,14 @@ export function StatisticsPage() {
                     <TableCell className="font-mono text-xs tabular-nums text-default-600">
                       {n.active_users} / {n.active_inbounds}
                     </TableCell>
+                    <TableCell className="font-mono text-xs tabular-nums">
+                      <Chip
+                        size="sm"
+                        color={(n.online_ips || 0) > 0 ? 'success' : 'default'}
+                      >
+                        {n.online_ips ?? 0}
+                      </Chip>
+                    </TableCell>
                     <TableCell className="font-mono text-xs tabular-nums text-default-500">
                       {formatBytes(n.forward_total_bytes)}
                     </TableCell>
@@ -478,6 +488,7 @@ export function StatisticsPage() {
                 <TableHead>{t('占比')}</TableHead>
                 <TableHead>{t('累计总流量 / 配额')}</TableHead>
                 <TableHead>{t('转发累计')}</TableHead>
+                <TableHead>{t('在线 IP')}</TableHead>
                 <TableHead>{t('活跃节点')}</TableHead>
                 <TableHead className="text-right">{t('操作')}</TableHead>
               </TableRow>
@@ -558,6 +569,14 @@ export function StatisticsPage() {
                     </TableCell>
                     <TableCell className="font-mono text-xs tabular-nums text-default-500">
                       {formatBytes(u.forward_used_total)}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs tabular-nums">
+                      <Chip
+                        size="sm"
+                        color={(u.online_ips || 0) > 0 ? 'success' : 'default'}
+                      >
+                        {u.online_ips ?? 0}
+                      </Chip>
                     </TableCell>
                     <TableCell className="font-mono text-xs tabular-nums text-default-600">
                       {u.active_nodes}

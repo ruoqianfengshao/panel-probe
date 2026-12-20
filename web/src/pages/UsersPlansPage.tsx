@@ -47,6 +47,36 @@ import {
 } from '../components/page-kit';
 import { TagMultiSelect } from '../components/tag-select';
 
+function generateSecurePassword(length = 14): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%&*';
+  const all = upper + lower + digits + symbols;
+  const pick = (charset: string) => {
+    const arr = new Uint32Array(1);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(arr);
+      return charset[arr[0] % charset.length];
+    }
+    return charset[Math.floor(Math.random() * charset.length)];
+  };
+  const chars = [pick(upper), pick(lower), pick(digits), pick(symbols)];
+  for (let i = chars.length; i < length; i++) {
+    chars.push(pick(all));
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const arr = new Uint32Array(1);
+    let j = Math.floor(Math.random() * (i + 1));
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(arr);
+      j = arr[0] % (i + 1);
+    }
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
+
 export function UsersPlansPage() {
   const { t } = useI18n();
   const [tab, setTab] = useState<'users' | 'plans'>('users');
@@ -129,9 +159,9 @@ export function UsersPlansPage() {
   });
 
   const [showUser, setShowUser] = useState(false);
-  const [uForm, setUForm] = useState({
+  const [uForm, setUForm] = useState(() => ({
     username: '',
-    password: '',
+    password: generateSecurePassword(),
     plan_id: 'plan-friends-default',
     traffic_gb: '',
     days: 30,
@@ -145,7 +175,7 @@ export function UsersPlansPage() {
     speed_limit_mbps: 0,
     sub_enabled: true,
     notes: '',
-  });
+  }));
 
   const [showPlan, setShowPlan] = useState(false);
   const [pForm, setPForm] = useState({
@@ -400,7 +430,13 @@ export function UsersPlansPage() {
         }),
       });
       setShowUser(false);
-      setUForm({ ...uForm, username: '', password: '', sub_tags: [], notes: '' });
+      setUForm({
+        ...uForm,
+        username: '',
+        password: generateSecurePassword(),
+        sub_tags: [],
+        notes: '',
+      });
       toast.success(t('账号已创建并同步全网节点'));
       await load();
     } catch (err: any) {
@@ -656,7 +692,16 @@ export function UsersPlansPage() {
         }
         primaryAction={
           tab === 'users' ? (
-            <Button size="sm" onClick={() => setShowUser(true)}>
+            <Button
+              size="sm"
+              onClick={() => {
+                setUForm((prev) => ({
+                  ...prev,
+                  password: prev.password || generateSecurePassword(),
+                }));
+                setShowUser(true);
+              }}
+            >
               <Plus className="h-3.5 w-3.5" />
               <span>{t('新增车友')}</span>
             </Button>
@@ -821,14 +866,34 @@ export function UsersPlansPage() {
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1">
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => openActiveIps(u)}
-                          title={t('实时在线 IP 与封禁管理')}
-                        >
-                          <Wifi className="h-3.5 w-3.5" />
-                        </Button>
+                        {(() => {
+                          const ipCount = Number(u.active_ip_count || 0);
+                          const ipLim =
+                            u.max_concurrent_ips ?? p?.max_concurrent_ips ?? 0;
+                          const overLim = ipLim > 0 && ipCount >= ipLim;
+                          return (
+                            <Button
+                              size="xs"
+                              variant={ipCount > 0 ? 'outline' : 'ghost'}
+                              onClick={() => openActiveIps(u)}
+                              title={t('实时在线 IP 与封禁管理')}
+                              className={cn(
+                                'font-mono text-[11px] tabular-nums',
+                                overLim
+                                  ? 'border-danger/40 text-danger'
+                                  : ipCount > 0
+                                  ? 'border-success/35 text-success'
+                                  : 'text-default-400'
+                              )}
+                            >
+                              <Wifi className="h-3 w-3" />
+                              <span>
+                                {ipCount}
+                                {ipLim > 0 ? `/${ipLim}` : ''}
+                              </span>
+                            </Button>
+                          );
+                        })()}
                         <Button
                           size="xs"
                           variant="ghost"
@@ -1166,13 +1231,49 @@ export function UsersPlansPage() {
             onChange={(e) => setUForm({ ...uForm, username: e.target.value })}
             required
           />
-          <Input
-            label={t('门户登录密码（可选 ≥6位）')}
-            type="password"
-            placeholder={t('不填则仅免登录链接访问')}
-            value={uForm.password}
-            onChange={(e) => setUForm({ ...uForm, password: e.target.value })}
-          />
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-default-600">
+              {t('门户登录密码（可选 ≥6位）')}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Input
+                type="text"
+                className="font-mono text-xs"
+                placeholder={t('不填则仅免登录链接访问')}
+                value={uForm.password}
+                onChange={(e) =>
+                  setUForm({ ...uForm, password: e.target.value })
+                }
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-9 shrink-0 px-2.5"
+                title={t('重新生成安全密码')}
+                onClick={() =>
+                  setUForm({ ...uForm, password: generateSecurePassword() })
+                }
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-9 shrink-0 px-2.5"
+                title={t('复制密码')}
+                disabled={!uForm.password}
+                onClick={async () => {
+                  if (await copyText(uForm.password)) {
+                    toast.success(t('密码已复制'));
+                  }
+                }}
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
           <Select
             label={t('绑定套餐')}
             value={uForm.plan_id}

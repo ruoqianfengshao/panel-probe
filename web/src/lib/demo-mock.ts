@@ -960,11 +960,16 @@ export async function demoApiFetch<T = any>(
         peak_date: peak?.date || '',
         active_nodes: state.nodes.filter((n) => n.node.status === 'online').length,
         active_users: state.users.filter((u) => u.status === 'active').length,
+        online_ips: 8,
       },
       daily,
       by_node: state.nodes.map((item, idx) => {
         const up = Math.round((totalUp * (5 - idx)) / 15);
         const down = Math.round((totalDown * (5 - idx)) / 15);
+        const onlineIps = Object.values(item.live?.active_ips || {}).reduce(
+          (a: number, v: any) => a + Number(v || 0),
+          0
+        );
         return {
           node_id: item.node.id,
           node_name: item.node.name,
@@ -976,12 +981,13 @@ export async function demoApiFetch<T = any>(
           total_bytes: up + down,
           active_users: 2 + (idx % 3),
           active_inbounds: state.inbounds.filter((i) => i.node_id === item.node.id).length,
+          online_ips: onlineIps,
           forward_total_bytes: state.forwards
             .filter((f) => f.node_id === item.node.id)
             .reduce((a, f) => a + (f.used_up || 0) + (f.used_down || 0), 0),
         };
       }),
-      by_user: state.users.map((u) => {
+      by_user: state.users.map((u, idx) => {
         const plan = state.plans.find((p) => p.id === u.plan_id);
         return {
           user_id: u.id,
@@ -993,7 +999,8 @@ export async function demoApiFetch<T = any>(
           period_total: u.traffic_used_up + u.traffic_used_down,
           lifetime_total: u.traffic_used_up + u.traffic_used_down,
           traffic_limit_bytes: u.traffic_limit_bytes,
-          forward_total: (u.forward_used_up || 0) + (u.forward_used_down || 0),
+          forward_used_total: (u.forward_used_up || 0) + (u.forward_used_down || 0),
+          online_ips: Math.max(0, 3 - idx),
           active_nodes: 3,
         };
       }),
@@ -1393,7 +1400,11 @@ export async function demoApiFetch<T = any>(
     const filtered = q
       ? state.users.filter((u) => (u.username || '').toLowerCase().includes(q))
       : state.users;
-    return paginate(filtered, params) as T;
+    const enriched = filtered.map((u, idx) => ({
+      ...u,
+      active_ip_count: Math.max(0, 3 - idx),
+    }));
+    return paginate(enriched, params) as T;
   }
   if (path === '/users/batch-action' && method === 'POST') {
     return { ok: true, affected: (body.user_ids || []).length } as T;
