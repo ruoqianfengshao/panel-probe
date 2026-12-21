@@ -182,6 +182,36 @@ export function MemberPortalPage({
         />
       </MetricBar>
 
+      {Array.isArray(u.quota_pools) && u.quota_pools.length > 0 && (
+        <BentoCard title={t('分节点流量配额池')} subtitle={t('单池耗尽仅暂停对应节点，其余节点继续可用')}>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {u.quota_pools.map((pool: any) => (
+              <div
+                key={pool.id}
+                className="rounded-lg border border-divider/70 bg-default-50/40 p-3"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="truncate font-medium text-foreground">
+                    {pool.name || (pool.node_names || []).join(' / ')}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-default-500">
+                    {formatBytes(pool.used_bytes)} / {formatBytes(pool.traffic_limit_bytes)}
+                  </span>
+                </div>
+                {pool.name && (pool.node_names || []).length > 0 && (
+                  <div className="mt-0.5 truncate text-[11px] text-default-400">
+                    {pool.node_names.join(' · ')}
+                  </div>
+                )}
+                <div className="mt-2">
+                  <ProgressBar value={pool.used_bytes} max={pool.traffic_limit_bytes} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </BentoCard>
+      )}
+
       {activeTab === 'forwards' ? (
         (data.forwards || []).length === 0 ? (
           <EmptyHint

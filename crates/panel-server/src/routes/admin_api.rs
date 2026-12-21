@@ -514,6 +514,8 @@ pub struct CreateNodeReq {
     pub expires_at: Option<i64>,
     #[serde(default)]
     pub traffic_reset_day: Option<i64>,
+    #[serde(default)]
+    pub traffic_limit_bytes: i64,
 }
 fn default_billing() -> String { "monthly".into() }
 fn default_currency() -> String { "USD".into() }
@@ -572,7 +574,14 @@ pub async fn create_node(
         )
         .await
     {
-        Ok(node) => {
+        Ok(mut node) => {
+            if req.traffic_limit_bytes > 0 {
+                let _ = state
+                    .db
+                    .update_node_traffic_limit(&id, req.traffic_limit_bytes)
+                    .await;
+                node.traffic_limit_bytes = req.traffic_limit_bytes;
+            }
             let _ = state
                 .db
                 .append_audit_log(&admin.user_id, "create_node", &id, json!({}), "")
@@ -684,11 +693,32 @@ pub async fn update_node(
         .await
     {
         Ok(()) => {
+            let _ = state
+                .db
+                .update_node_traffic_limit(&id, req.traffic_limit_bytes)
+                .await;
             state.sub_cache.invalidate();
+            state.hub.sync_node(&state, &id).await;
             Json(json!({ "ok": true })).into_response()
         }
         Err(e) => err_json(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
+}
+
+pub async fn reset_node_traffic(
+    Path(id): Path<String>,
+    admin: AdminUser,
+    State(state): State<AppState>,
+) -> Response {
+    if let Err(e) = state.db.reset_node_traffic(&id).await {
+        return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    let _ = state
+        .db
+        .append_audit_log(&admin.user_id, "reset_node_traffic", &id, json!({}), "")
+        .await;
+    state.hub.sync_node(&state, &id).await;
+    Json(json!({ "ok": true })).into_response()
 }
 
 pub async fn rotate_node_token(
@@ -1962,6 +1992,8 @@ pub struct UpsertPlanReq {
     pub sub_show_userinfo: Option<bool>,
     #[serde(default)]
     pub sub_expire_notice: Option<bool>,
+    #[serde(default)]
+    pub quota_pools: Option<Vec<crate::db::models::QuotaPoolInput>>,
 }
 
 pub async fn upsert_plan(
@@ -1988,6 +2020,11 @@ pub async fn upsert_plan(
         .await
     {
         return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    if let Some(pools) = req.quota_pools {
+        if let Err(e) = state.db.replace_plan_quota_pools(&id, pools).await {
+            return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+        }
     }
     state.sub_cache.invalidate();
     state.hub.sync_all_online(&state).await;
@@ -2042,6 +2079,16 @@ pub async fn list_users(
             }
             drop(sessions);
 
+            let usage_map = state.db.list_all_user_node_usage().await.unwrap_or_default();
+            let plans_map: std::collections::HashMap<String, crate::db::models::PlanRow> = state
+                .db
+                .list_plans()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| (p.id.clone(), p))
+                .collect();
+
             let enriched: Vec<Value> = paged
                 .into_iter()
                 .map(|u| {
@@ -2051,9 +2098,43 @@ pub async fn list_users(
                         .map(|s| s.len())
                         .filter(|c| *c > 0)
                         .unwrap_or_else(|| tag_fallback_counts.get(&tag).copied().unwrap_or(0));
+                    let (eff_pools, pool_source) = if !u.quota_pools.is_empty() {
+                        (u.quota_pools.as_slice(), "user")
+                    } else if let Some(p) = u.plan_id.as_ref().and_then(|pid| plans_map.get(pid)) {
+                        (p.quota_pools.as_slice(), "plan")
+                    } else {
+                        (&[][..], "none")
+                    };
+                    let pool_usages: Vec<Value> = eff_pools
+                        .iter()
+                        .map(|pool| {
+                            let used: i64 = pool
+                                .node_ids
+                                .iter()
+                                .map(|nid| {
+                                    usage_map
+                                        .get(&(u.id.clone(), nid.clone()))
+                                        .map(|(up, dn)| up + dn)
+                                        .unwrap_or(0)
+                                })
+                                .sum();
+                            json!({
+                                "id": pool.id,
+                                "name": pool.name,
+                                "node_ids": pool.node_ids,
+                                "used_bytes": used,
+                                "traffic_limit_bytes": pool.traffic_limit_bytes,
+                                "exhausted": pool.traffic_limit_bytes > 0 && used >= pool.traffic_limit_bytes,
+                                "source": pool_source,
+                            })
+                        })
+                        .collect();
                     let mut v = json!(u);
                     if let Some(obj) = v.as_object_mut() {
                         obj.insert("active_ip_count".into(), json!(active_ip_count));
+                        if !pool_usages.is_empty() {
+                            obj.insert("quota_pool_usages".into(), Value::Array(pool_usages));
+                        }
                     }
                     v
                 })
@@ -2095,6 +2176,8 @@ pub struct CreateMemberReq {
     pub speed_limit_mbps: Option<i64>,
     #[serde(default)]
     pub notes: String,
+    #[serde(default)]
+    pub quota_pools: Option<Vec<crate::db::models::QuotaPoolInput>>,
 }
 
 pub async fn create_user(
@@ -2156,6 +2239,9 @@ pub async fn create_user(
             )
             .await;
     }
+    if let Some(pools) = req.quota_pools {
+        let _ = state.db.replace_user_quota_pools(&id, pools).await;
+    }
 
     let _ = state
         .db
@@ -2190,6 +2276,8 @@ pub struct UpdateMemberReq {
     pub speed_limit_mbps: Option<i64>,
     #[serde(default)]
     pub tg_chat_id: Option<String>,
+    #[serde(default)]
+    pub quota_pools: Option<Vec<crate::db::models::QuotaPoolInput>>,
 }
 fn default_active() -> String { "active".into() }
 
@@ -2230,6 +2318,11 @@ pub async fn update_user(
     }
     if let Some(tg) = req.tg_chat_id {
         let _ = state.db.update_user_tg_chat_id(&id, &tg).await;
+    }
+    if let Some(pools) = req.quota_pools {
+        if let Err(e) = state.db.replace_user_quota_pools(&id, pools).await {
+            return err_json(StatusCode::BAD_REQUEST, format!("{e:#}"));
+        }
     }
     state.sub_cache.invalidate();
     state.hub.sync_all_online(&state).await;

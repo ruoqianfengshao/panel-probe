@@ -52,6 +52,7 @@ pub fn build_admin_api_router() -> Router<AppState> {
         .route("/nodes/{id}/sync", post(admin_api::sync_node_now))
         .route("/nodes/{id}/op", post(admin_api::exec_node_op))
         .route("/nodes/{id}/kernels", put(admin_api::update_node_kernel))
+        .route("/nodes/{id}/reset-traffic", post(admin_api::reset_node_traffic))
         .route("/nodes/{id}/active-ips", get(ext_api::node_active_ips))
         .route("/nodes/{id}/probe-services", post(ext_api::probe_node_services_now))
         .route("/nodes/{id}/latency-logs", get(ext_api::list_node_latency_logs))

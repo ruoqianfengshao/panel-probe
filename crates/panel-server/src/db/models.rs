@@ -14,6 +14,14 @@ pub struct NodeRow {
     pub currency: String,
     pub expires_at: Option<i64>,
     pub traffic_reset_day: Option<i64>,
+    #[serde(default)]
+    pub traffic_limit_bytes: i64,
+    #[serde(default)]
+    pub traffic_used_up: i64,
+    #[serde(default)]
+    pub traffic_used_down: i64,
+    #[serde(default)]
+    pub traffic_reset_at: Option<i64>,
     pub status: String,
     pub agent_version: String,
     pub applied_revision: String,
@@ -170,6 +178,27 @@ pub struct ForwardRuleRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuotaPoolRow {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub node_ids: Vec<String>,
+    pub traffic_limit_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuotaPoolInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub node_ids: Vec<String>,
+    #[serde(default)]
+    pub traffic_limit_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanRow {
     pub id: String,
     pub name: String,
@@ -185,6 +214,8 @@ pub struct PlanRow {
     pub sub_show_userinfo: Option<bool>,
     #[serde(default)]
     pub sub_expire_notice: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota_pools: Vec<QuotaPoolRow>,
     pub created_at: i64,
 }
 
@@ -224,6 +255,8 @@ pub struct UserRow {
     pub notes: String,
     #[serde(default)]
     pub tg_chat_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota_pools: Vec<QuotaPoolRow>,
     pub created_at: i64,
 }
 

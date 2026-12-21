@@ -150,6 +150,8 @@ export function NodesPage() {
     billing_cycle: 'monthly',
     price_cents: 500,
     currency: 'USD',
+    traffic_limit_gb: 0,
+    traffic_reset_day: 1,
   });
 
   async function load(targetPage = page, targetPageSize = pageSize, targetQ = search) {
@@ -229,6 +231,8 @@ export function NodesPage() {
           ...form,
           probe_token: form.probe_token || null,
           tags: form.tags,
+          traffic_limit_bytes: Math.round(Number(form.traffic_limit_gb || 0) * 1024 * 1024 * 1024),
+          traffic_reset_day: Number(form.traffic_reset_day || 0) > 0 ? Number(form.traffic_reset_day) : null,
         }),
       });
       setInstallCmd(res.install_command || '');
@@ -256,6 +260,8 @@ export function NodesPage() {
           billing_cycle: editNode.billing_cycle || 'monthly',
           price_cents: Number(editNode.price_cents || 0),
           currency: editNode.currency || 'USD',
+          traffic_limit_bytes: Math.round(Number(editNode.traffic_limit_gb || 0) * 1024 * 1024 * 1024),
+          traffic_reset_day: Number(editNode.traffic_reset_day || 0) > 0 ? Number(editNode.traffic_reset_day) : null,
         }),
       });
       setEditNode(null);
@@ -564,6 +570,11 @@ export function NodesPage() {
                         setEditNode({
                           ...n,
                           flag_emoji: regionFlag(n.region_code) || n.flag_emoji,
+                          traffic_limit_gb:
+                            n.traffic_limit_bytes > 0
+                              ? Math.round((n.traffic_limit_bytes / (1024 * 1024 * 1024)) * 100) / 100
+                              : 0,
+                          traffic_reset_day: n.traffic_reset_day ?? 0,
                         })
                       }
                       title={t('编辑')}
@@ -710,6 +721,34 @@ export function NodesPage() {
                     </div>
                   </div>
 
+                  {n.traffic_limit_bytes > 0 && (() => {
+                    const nodeUsed = (n.traffic_used_up || 0) + (n.traffic_used_down || 0);
+                    const pct = Math.min(100, Math.round((nodeUsed / n.traffic_limit_bytes) * 100));
+                    const capped = nodeUsed >= n.traffic_limit_bytes;
+                    return (
+                      <div className="mt-2.5 space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-default-500">
+                          <span>
+                            {t('节点月流量')}
+                            {capped ? ` (${t('已达上限')})` : ''}
+                          </span>
+                          <span className={cn('font-mono tabular-nums', capped ? 'text-danger font-medium' : 'text-foreground')}>
+                            {formatBytes(nodeUsed)} / {formatBytes(n.traffic_limit_bytes)}
+                          </span>
+                        </div>
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-default-200 dark:bg-default-100">
+                          <div
+                            className={cn(
+                              'h-full rounded-full transition-all',
+                              capped ? 'bg-danger' : pct >= 85 ? 'bg-warning' : 'bg-primary'
+                            )}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <div className="mt-3 flex flex-wrap gap-1.5">
                     {(n.tags || []).map((t: string) => (
                       <Chip key={t} color="default" size="sm">
@@ -756,6 +795,11 @@ export function NodesPage() {
                         setEditNode({
                           ...n,
                           flag_emoji: regionFlag(n.region_code) || n.flag_emoji,
+                          traffic_limit_gb:
+                            n.traffic_limit_bytes > 0
+                              ? Math.round((n.traffic_limit_bytes / (1024 * 1024 * 1024)) * 100) / 100
+                              : 0,
+                          traffic_reset_day: n.traffic_reset_day ?? 0,
                         })
                       }
                       title={t('编辑节点')}
@@ -852,6 +896,28 @@ export function NodesPage() {
             }
           />
         </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Input
+            label={t('节点月流量上限 GB (0=不限，超限自动暂停代理)')}
+            type="number"
+            min={0}
+            step="any"
+            value={form.traffic_limit_gb}
+            onChange={(e) =>
+              setForm({ ...form, traffic_limit_gb: Number(e.target.value) })
+            }
+          />
+          <Input
+            label={t('节点流量重置日 (1-28, 0=不重置)')}
+            type="number"
+            min={0}
+            max={28}
+            value={form.traffic_reset_day}
+            onChange={(e) =>
+              setForm({ ...form, traffic_reset_day: Number(e.target.value) })
+            }
+          />
+        </div>
         <TagMultiSelect
           label={t('分组标签（用于套餐权限过滤）')}
           tags={tagOptions}
@@ -926,6 +992,65 @@ export function NodesPage() {
                 }
               />
             </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                label={t('节点月流量上限 GB (0=不限，超限自动暂停代理)')}
+                type="number"
+                min={0}
+                step="any"
+                value={editNode.traffic_limit_gb ?? 0}
+                onChange={(e) =>
+                  setEditNode({
+                    ...editNode,
+                    traffic_limit_gb: Number(e.target.value),
+                  })
+                }
+              />
+              <Input
+                label={t('节点流量重置日 (1-28, 0=不重置)')}
+                type="number"
+                min={0}
+                max={28}
+                value={editNode.traffic_reset_day ?? 0}
+                onChange={(e) =>
+                  setEditNode({
+                    ...editNode,
+                    traffic_reset_day: Number(e.target.value),
+                  })
+                }
+              />
+            </div>
+            {editNode.traffic_limit_bytes > 0 && (
+              <div className="flex items-center justify-between rounded-lg border border-divider bg-default-50/40 px-3 py-2 text-xs">
+                <span className="text-default-600">
+                  {t('当前周期已用：{used}', {
+                    used: formatBytes(
+                      (editNode.traffic_used_up || 0) +
+                        (editNode.traffic_used_down || 0)
+                    ),
+                  })}
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={async () => {
+                    await apiFetch(`/nodes/${editNode.id}/reset-traffic`, {
+                      method: 'POST',
+                    });
+                    setEditNode({
+                      ...editNode,
+                      traffic_used_up: 0,
+                      traffic_used_down: 0,
+                    });
+                    toast.success(t('节点周期流量已清零'));
+                    load();
+                  }}
+                >
+                  {t('清零节点流量')}
+                </Button>
+              </div>
+            )}
             <TagMultiSelect
               label={t('分组标签')}
               tags={tagOptions}

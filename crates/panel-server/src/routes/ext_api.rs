@@ -429,6 +429,49 @@ pub async fn portal_overview(SessionUser(user): SessionUser, State(state): State
         .unwrap_or(0);
     let forwards = state.db.list_member_forwards(&user.id).await.unwrap_or_default();
     let nodes = state.db.list_nodes().await.unwrap_or_default();
+    let node_name_map: std::collections::HashMap<String, String> = nodes
+        .iter()
+        .map(|n| {
+            let label = if n.flag_emoji.is_empty() {
+                n.name.clone()
+            } else {
+                format!("{} {}", n.flag_emoji, n.name)
+            };
+            (n.id.clone(), label)
+        })
+        .collect();
+    let user_node_usage = state.db.get_user_node_usage(&user.id).await.unwrap_or_default();
+    let eff_pools = if !user.quota_pools.is_empty() {
+        user.quota_pools.as_slice()
+    } else if let Some(ref p) = plan {
+        p.quota_pools.as_slice()
+    } else {
+        &[][..]
+    };
+    let quota_pools: Vec<Value> = eff_pools
+        .iter()
+        .map(|pool| {
+            let used: i64 = pool
+                .node_ids
+                .iter()
+                .map(|nid| user_node_usage.get(nid).map(|(u, d)| u + d).unwrap_or(0))
+                .sum();
+            let node_names: Vec<String> = pool
+                .node_ids
+                .iter()
+                .map(|nid| node_name_map.get(nid).cloned().unwrap_or_else(|| nid.clone()))
+                .collect();
+            json!({
+                "id": pool.id,
+                "name": pool.name,
+                "node_ids": pool.node_ids,
+                "node_names": node_names,
+                "used_bytes": used,
+                "traffic_limit_bytes": pool.traffic_limit_bytes,
+                "exhausted": pool.traffic_limit_bytes > 0 && used >= pool.traffic_limit_bytes,
+            })
+        })
+        .collect();
     let available_nodes: Vec<Value> = nodes
         .into_iter()
         .map(|n| json!({ "id": n.id, "name": n.name, "flag_emoji": n.flag_emoji, "public_host": n.public_host, "status": n.status }))
@@ -485,6 +528,7 @@ pub async fn portal_overview(SessionUser(user): SessionUser, State(state): State
             "max_forward_rules": user.max_forward_rules,
             "expires_at": user.expires_at,
             "tg_chat_id": user.tg_chat_id,
+            "quota_pools": quota_pools,
         },
         "forwards": forwards,
         "available_nodes": available_nodes,

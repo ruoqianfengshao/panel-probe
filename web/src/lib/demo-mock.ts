@@ -816,6 +816,26 @@ export async function demoApiFetch<T = any>(
       sub_url: `${window.location.origin}${window.location.pathname}#/s/${user.sub_token}`,
       sub_notice_days: state.settings.sub_notice_days ?? 15,
       tg_chat_id: user.tg_chat_id || '',
+      quota_pools: [
+        {
+          id: 'demo-pool-hk',
+          name: '香港专线节点池',
+          node_ids: ['node-hk'],
+          node_names: ['🇭🇰 HK-BGP-01'],
+          used_bytes: Math.round(18.4 * 1024 * 1024 * 1024),
+          traffic_limit_bytes: 50 * 1024 * 1024 * 1024,
+          exhausted: false,
+        },
+        {
+          id: 'demo-pool-std',
+          name: '日美通用节点池',
+          node_ids: ['node-jp', 'node-us'],
+          node_names: ['🇯🇵 JP-TYO-02', '🇺🇸 US-SJC-01'],
+          used_bytes: Math.round(46.2 * 1024 * 1024 * 1024),
+          traffic_limit_bytes: 150 * 1024 * 1024 * 1024,
+          exhausted: false,
+        },
+      ],
       nodes: buildPortalNodes(),
     } as T;
   }

@@ -21,6 +21,13 @@ import {
   Wifi,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import {
+  QuotaPoolsEditor,
+  QuotaPoolDraft,
+  NodeOption,
+  poolsToDrafts,
+  draftsToPayload,
+} from '../components/QuotaPoolsEditor';
 import { useI18n } from '../lib/i18n';
 import {
   copyText,
@@ -92,6 +99,7 @@ export function UsersPlansPage() {
   const [templates, setTemplates] = useState<any[]>([]);
   const [extSources, setExtSources] = useState<any[]>([]);
   const [inbounds, setInbounds] = useState<any[]>([]);
+  const [nodes, setNodes] = useState<NodeOption[]>([]);
   const [tagOptions, setTagOptions] = useState<any[]>([]);
 
   const [pullLogUser, setPullLogUser] = useState<any>(null);
@@ -137,6 +145,7 @@ export function UsersPlansPage() {
     plan_id: string;
     traffic_gb: string;
     max_concurrent_ips: string;
+    quota_pools: QuotaPoolDraft[];
   }>({
     external_source_ids: [],
     hidden_inbound_ids: [],
@@ -156,6 +165,7 @@ export function UsersPlansPage() {
     plan_id: '',
     traffic_gb: '',
     max_concurrent_ips: '',
+    quota_pools: [],
   });
 
   const [showUser, setShowUser] = useState(false);
@@ -190,6 +200,7 @@ export function UsersPlansPage() {
     sub_title: '',
     sub_show_userinfo: '' as '' | 'true' | 'false',
     sub_expire_notice: '' as '' | 'true' | 'false',
+    quota_pools: [] as QuotaPoolDraft[],
   });
 
   async function load(
@@ -205,7 +216,7 @@ export function UsersPlansPage() {
     if (targetQ.trim()) qs.set('q', targetQ.trim());
     const qsStr = `?${qs.toString()}`;
 
-    const [uRes, pRes, tRes, eRes, iRes, tagRes] = await Promise.all([
+    const [uRes, pRes, tRes, eRes, iRes, tagRes, nRes] = await Promise.all([
       apiFetch<{ items: any[]; total?: number }>(
         targetTab === 'users' ? `/users${qsStr}` : '/users'
       ),
@@ -216,6 +227,7 @@ export function UsersPlansPage() {
       apiFetch<{ items: any[] }>('/external-sources'),
       apiFetch<{ items: any[] }>('/inbounds'),
       apiFetch<{ items: any[] }>('/tags').catch(() => ({ items: [] })),
+      apiFetch<{ items: any[] }>('/nodes?page_size=200').catch(() => ({ items: [] })),
     ]);
     setUsers(uRes.items || []);
     setUsersTotal(uRes.total ?? (uRes.items || []).length);
@@ -225,6 +237,12 @@ export function UsersPlansPage() {
     setExtSources(eRes.items || []);
     setInbounds(iRes.items || []);
     setTagOptions(tagRes.items || []);
+    setNodes(
+      (nRes.items || []).map((item: any) => {
+        const n = item.node || item;
+        return { id: n.id, name: n.name, flag_emoji: n.flag_emoji };
+      })
+    );
   }
 
   useEffect(() => {
@@ -318,6 +336,7 @@ export function UsersPlansPage() {
             : '',
         max_concurrent_ips:
           u.max_concurrent_ips != null ? String(u.max_concurrent_ips) : '',
+        quota_pools: poolsToDrafts(u.quota_pools),
       });
       setSubCfgUser(u);
     } catch (err: any) {
@@ -385,6 +404,7 @@ export function UsersPlansPage() {
             sub_alias: subCfgForm.sub_alias,
             speed_limit_mbps: Number(subCfgForm.speed_limit_mbps || 0),
             tg_chat_id: subCfgForm.tg_chat_id,
+            quota_pools: draftsToPayload(subCfgForm.quota_pools),
           }),
         }),
       ]);
@@ -538,6 +558,7 @@ export function UsersPlansPage() {
             pForm.sub_expire_notice === ''
               ? null
               : pForm.sub_expire_notice === 'true',
+          quota_pools: draftsToPayload(pForm.quota_pools),
         }),
       });
       setShowPlan(false);
@@ -722,6 +743,7 @@ export function UsersPlansPage() {
                   sub_title: '',
                   sub_show_userinfo: '',
                   sub_expire_notice: '',
+                  quota_pools: [],
                 });
                 setShowPlan(true);
               }}
@@ -973,6 +995,20 @@ export function UsersPlansPage() {
                         </span>
                       </div>
                       {limit > 0 && <ProgressBar value={used} max={limit} />}
+                      {Array.isArray(u.quota_pool_usages) && u.quota_pool_usages.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {u.quota_pool_usages.map((pool: any) => (
+                            <Chip
+                              key={pool.id}
+                              size="sm"
+                              color={pool.exhausted ? 'danger' : 'default'}
+                            >
+                              {pool.name || `${(pool.node_ids || []).length}节点`}:{' '}
+                              {formatBytes(pool.used_bytes)}/{formatBytes(pool.traffic_limit_bytes)}
+                            </Chip>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-divider/60 pt-3">
@@ -1139,6 +1175,7 @@ export function UsersPlansPage() {
                               : p.sub_expire_notice === false
                                 ? 'false'
                                 : '',
+                          quota_pools: poolsToDrafts(p.quota_pools),
                         });
                         setShowPlan(true);
                       }}
@@ -1186,6 +1223,16 @@ export function UsersPlansPage() {
                     </div>
                   </div>
                 </div>
+                {Array.isArray(p.quota_pools) && p.quota_pools.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-divider/60 pt-2.5">
+                    {p.quota_pools.map((pool: any) => (
+                      <Chip key={pool.id} size="sm" color="secondary">
+                        {pool.name || t('子配额池')} · {formatBytes(pool.traffic_limit_bytes)} (
+                        {(pool.node_ids || []).length} {t('节点')})
+                      </Chip>
+                    ))}
+                  </div>
+                )}
               </BentoCard>
             ))}
           </div>
@@ -1531,6 +1578,13 @@ export function UsersPlansPage() {
             <option value="false">{t('关闭')}</option>
           </Select>
         </div>
+        <QuotaPoolsEditor
+          label={t('分节点流量子配额池（可选）')}
+          hint={t('例：总配额 200 GB 中，给 A 节点单独设 50 GB，B+C 节点共享 150 GB；单池耗尽仅暂停对应节点')}
+          nodes={nodes}
+          value={pForm.quota_pools}
+          onChange={(quota_pools) => setPForm({ ...pForm, quota_pools })}
+        />
       </Modal>
 
       {/* Per-user Sub Config & Quota Meta Modal */}
@@ -1728,6 +1782,14 @@ export function UsersPlansPage() {
           tags={tagOptions}
           value={subCfgForm.sub_tags}
           onChange={(sub_tags) => setSubCfgForm({ ...subCfgForm, sub_tags })}
+        />
+
+        <QuotaPoolsEditor
+          label={t('个人分节点配额池覆盖（留空则继承套餐配额池）')}
+          hint={t('配置后会覆盖所属套餐的分节点配额池，单池耗尽仅暂停该池内节点')}
+          nodes={nodes}
+          value={subCfgForm.quota_pools}
+          onChange={(quota_pools) => setSubCfgForm({ ...subCfgForm, quota_pools })}
         />
 
         <div className="space-y-1.5">

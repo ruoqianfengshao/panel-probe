@@ -503,6 +503,51 @@ pub async fn portal_info_handler(
         .unwrap_or(15)
         .max(1);
 
+    let all_nodes = state.db.list_nodes().await.unwrap_or_default();
+    let node_name_map: std::collections::HashMap<String, String> = all_nodes
+        .into_iter()
+        .map(|n| {
+            let label = if n.flag_emoji.is_empty() {
+                n.name
+            } else {
+                format!("{} {}", n.flag_emoji, n.name)
+            };
+            (n.id, label)
+        })
+        .collect();
+    let user_node_usage = state.db.get_user_node_usage(&user.id).await.unwrap_or_default();
+    let eff_pools = if !user.quota_pools.is_empty() {
+        user.quota_pools.as_slice()
+    } else if let Some(ref p) = plan {
+        p.quota_pools.as_slice()
+    } else {
+        &[][..]
+    };
+    let quota_pools: Vec<serde_json::Value> = eff_pools
+        .iter()
+        .map(|pool| {
+            let used: i64 = pool
+                .node_ids
+                .iter()
+                .map(|nid| user_node_usage.get(nid).map(|(u, d)| u + d).unwrap_or(0))
+                .sum();
+            let node_names: Vec<String> = pool
+                .node_ids
+                .iter()
+                .map(|nid| node_name_map.get(nid).cloned().unwrap_or_else(|| nid.clone()))
+                .collect();
+            json!({
+                "id": pool.id,
+                "name": pool.name,
+                "node_ids": pool.node_ids,
+                "node_names": node_names,
+                "used_bytes": used,
+                "traffic_limit_bytes": pool.traffic_limit_bytes,
+                "exhausted": pool.traffic_limit_bytes > 0 && used >= pool.traffic_limit_bytes,
+            })
+        })
+        .collect();
+
     Json(json!({
         "username": user.username,
         "status": user.status,
@@ -518,6 +563,7 @@ pub async fn portal_info_handler(
         "sub_title": sub_title,
         "sub_notice_days": sub_notice_days,
         "tg_chat_id": user.tg_chat_id,
+        "quota_pools": quota_pools,
         "nodes": share_links
     }))
     .into_response()

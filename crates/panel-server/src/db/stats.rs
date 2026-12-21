@@ -18,6 +18,8 @@ pub struct TrafficDelta {
 #[derive(Debug, Default)]
 pub struct TrafficBatchOutcome {
     pub exhausted_users: Vec<String>,
+    pub exhausted_pool_nodes: Vec<String>,
+    pub exhausted_nodes: Vec<String>,
     pub disabled_forwards: bool,
 }
 
@@ -53,6 +55,8 @@ impl Db {
             }
 
             let mut user_totals: HashMap<String, (i64, i64)> = HashMap::new();
+            let mut user_node_totals: HashMap<(String, String), (i64, i64)> = HashMap::new();
+            let mut node_totals: HashMap<String, (i64, i64)> = HashMap::new();
             let mut disabled_forwards = false;
 
             for d in deltas {
@@ -83,6 +87,9 @@ impl Db {
                         "up_only" => 0,
                         _ => ((d.down_bytes as f64) * mult).round() as i64,
                     };
+                    let nt = node_totals.entry(d.node_id.clone()).or_insert((0, 0));
+                    nt.0 += billed_up;
+                    nt.1 += billed_down;
                     tx.execute(
                         "UPDATE forward_rules SET up_bytes = up_bytes + ?2, down_bytes = down_bytes + ?3 WHERE id = ?1",
                         params![fwd_id, billed_up, billed_down],
@@ -117,6 +124,10 @@ impl Db {
                 let billed_up = ((d.up_bytes as f64) * mult).round() as i64;
                 let billed_down = ((d.down_bytes as f64) * mult).round() as i64;
 
+                let nt = node_totals.entry(d.node_id.clone()).or_insert((0, 0));
+                nt.0 += billed_up;
+                nt.1 += billed_down;
+
                 let uid_key = tag_to_user
                     .get(&d.user_tag)
                     .cloned()
@@ -132,9 +143,122 @@ impl Db {
                 )?;
 
                 if tag_to_user.contains_key(&d.user_tag) {
-                    let entry = user_totals.entry(uid_key).or_insert((0, 0));
+                    let entry = user_totals.entry(uid_key.clone()).or_insert((0, 0));
                     entry.0 += billed_up;
                     entry.1 += billed_down;
+                    let un = user_node_totals.entry((uid_key, d.node_id)).or_insert((0, 0));
+                    un.0 += billed_up;
+                    un.1 += billed_down;
+                }
+            }
+
+            // Update per-user per-node periodic usage
+            let mut per_user_batch_nodes: HashMap<String, HashMap<String, i64>> = HashMap::new();
+            for ((uid, nid), (up, down)) in &user_node_totals {
+                tx.execute(
+                    "INSERT INTO user_node_usage (user_id, node_id, used_up, used_down)
+                     SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM nodes WHERE id = ?2)
+                     ON CONFLICT(user_id, node_id) DO UPDATE SET
+                       used_up = used_up + excluded.used_up,
+                       used_down = used_down + excluded.used_down",
+                    params![uid, nid, up, down],
+                )?;
+                *per_user_batch_nodes
+                    .entry(uid.clone())
+                    .or_default()
+                    .entry(nid.clone())
+                    .or_insert(0) += up + down;
+            }
+
+            // Edge-detect crossing any per-node quota pool for affected users
+            let mut exhausted_pool_nodes_set: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            for (uid, node_deltas) in &per_user_batch_nodes {
+                let user_plan_id: Option<String> = tx
+                    .query_row("SELECT plan_id FROM users WHERE id = ?1", params![uid], |r| {
+                        r.get(0)
+                    })
+                    .ok()
+                    .flatten();
+                // Effective pools: user-level pools if any, else plan-level pools
+                let mut pools: Vec<(String, i64)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT id, traffic_limit_bytes FROM quota_pools WHERE user_id = ?1 AND traffic_limit_bytes > 0",
+                    )?;
+                    let rows = stmt
+                        .query_map(params![uid], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .filter_map(Result::ok)
+                        .collect();
+                    rows
+                };
+                if pools.is_empty() {
+                    if let Some(ref pid) = user_plan_id {
+                        let mut stmt = tx.prepare(
+                            "SELECT id, traffic_limit_bytes FROM quota_pools WHERE plan_id = ?1 AND traffic_limit_bytes > 0",
+                        )?;
+                        let rows = stmt
+                            .query_map(params![pid], |r| Ok((r.get(0)?, r.get(1)?)))?
+                            .filter_map(Result::ok)
+                            .collect();
+                        pools = rows;
+                    }
+                }
+                for (pool_id, limit) in pools {
+                    let pool_nids: Vec<String> = {
+                        let mut stmt = tx.prepare(
+                            "SELECT node_id FROM quota_pool_nodes WHERE pool_id = ?1",
+                        )?;
+                        let rows = stmt
+                            .query_map(params![pool_id], |r| r.get(0))?
+                            .filter_map(Result::ok)
+                            .collect();
+                        rows
+                    };
+                    let batch_delta: i64 = pool_nids
+                        .iter()
+                        .filter_map(|nid| node_deltas.get(nid))
+                        .sum();
+                    if batch_delta <= 0 {
+                        continue;
+                    }
+                    let curr_used: i64 = tx
+                        .query_row(
+                            "SELECT COALESCE(SUM(u.used_up + u.used_down), 0)
+                             FROM user_node_usage u
+                             JOIN quota_pool_nodes qpn ON qpn.node_id = u.node_id
+                             WHERE u.user_id = ?1 AND qpn.pool_id = ?2",
+                            params![uid, pool_id],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(0);
+                    let prev_used = curr_used - batch_delta;
+                    if prev_used < limit && curr_used >= limit {
+                        for nid in pool_nids {
+                            exhausted_pool_nodes_set.insert(nid);
+                        }
+                    }
+                }
+            }
+
+            // Update node monthly traffic counters and edge-detect crossing node cap
+            let mut exhausted_nodes = Vec::new();
+            for (nid, (up, down)) in node_totals {
+                tx.execute(
+                    "UPDATE nodes SET traffic_used_up = traffic_used_up + ?2, traffic_used_down = traffic_used_down + ?3 WHERE id = ?1",
+                    params![nid, up, down],
+                )?;
+                if let Ok((n_up, n_down, n_lim)) = tx.query_row(
+                    "SELECT traffic_used_up, traffic_used_down, traffic_limit_bytes FROM nodes WHERE id = ?1",
+                    params![nid],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+                ) {
+                    if n_lim > 0 {
+                        let curr = n_up + n_down;
+                        let prev = curr - up - down;
+                        if prev < n_lim && curr >= n_lim {
+                            exhausted_nodes.push(nid);
+                        }
+                    }
                 }
             }
 
@@ -167,6 +291,8 @@ impl Db {
             tx.commit()?;
             Ok(TrafficBatchOutcome {
                 exhausted_users: newly_exhausted,
+                exhausted_pool_nodes: exhausted_pool_nodes_set.into_iter().collect(),
+                exhausted_nodes,
                 disabled_forwards,
             })
         })
@@ -223,6 +349,38 @@ impl Db {
                      )",
                     params![day_of_month, now, now],
                 )?;
+                for uid in &reset_users {
+                    conn.execute(
+                        "DELETE FROM user_node_usage WHERE user_id = ?1",
+                        params![uid],
+                    )?;
+                }
+            }
+
+            // 2b. Monthly traffic reset for nodes with traffic_reset_day == today
+            let mut reset_nodes = Vec::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT id FROM nodes
+                     WHERE traffic_reset_day = ?1
+                       AND (traffic_reset_at IS NULL OR traffic_reset_at < ?2)
+                       AND (traffic_used_up > 0 OR traffic_used_down > 0)",
+                )?;
+                let rows = stmt.query_map(params![day_of_month, today_start], |r| r.get::<_, String>(0))?;
+                for r in rows {
+                    reset_nodes.push(r?);
+                }
+            }
+            if !reset_nodes.is_empty() {
+                conn.execute(
+                    "UPDATE nodes SET traffic_used_up = 0, traffic_used_down = 0, traffic_reset_at = ?2
+                     WHERE traffic_reset_day = ?1
+                       AND (traffic_reset_at IS NULL OR traffic_reset_at < ?3)",
+                    params![day_of_month, now, today_start],
+                )?;
+                for nid in reset_nodes {
+                    reset_users.push(format!("node:{nid}"));
+                }
             }
 
             // 3. Auto-resume temporary IP-over-limit paused users once cooldown elapses

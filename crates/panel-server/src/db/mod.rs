@@ -2,6 +2,7 @@ pub mod features;
 pub mod models;
 pub mod nodes;
 pub mod proxies;
+pub mod quotas;
 pub mod stats;
 pub mod subscriptions;
 pub mod tags;
@@ -80,6 +81,10 @@ impl Db {
             "ALTER TABLE forward_rules ADD COLUMN tunnel_id TEXT REFERENCES tunnels(id) ON DELETE SET NULL",
             "ALTER TABLE forward_rules ADD COLUMN exit_port INTEGER",
             "ALTER TABLE tunnels ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE nodes ADD COLUMN traffic_limit_bytes INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE nodes ADD COLUMN traffic_used_up INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE nodes ADD COLUMN traffic_used_down INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE nodes ADD COLUMN traffic_reset_at INTEGER",
         ];
         for sql in alter_stmts {
             // Ignore duplicate column error on already-migrated DBs

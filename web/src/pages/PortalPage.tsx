@@ -39,6 +39,15 @@ interface PortalData {
   sub_url: string;
   sub_notice_days?: number;
   tg_chat_id?: string;
+  quota_pools?: {
+    id: string;
+    name: string;
+    node_ids: string[];
+    node_names: string[];
+    used_bytes: number;
+    traffic_limit_bytes: number;
+    exhausted: boolean;
+  }[];
   nodes: { name: string; protocol: string; uri: string }[];
 }
 
@@ -175,6 +184,39 @@ export function PortalPage({ token }: { token: string }) {
           {data.traffic_limit_bytes > 0 && (
             <div className="mt-4">
               <ProgressBar value={totalUsed} max={data.traffic_limit_bytes} />
+            </div>
+          )}
+
+          {Array.isArray(data.quota_pools) && data.quota_pools.length > 0 && (
+            <div className="mt-4 space-y-2.5 border-t border-divider/60 pt-3">
+              <div className="text-[11px] font-medium text-default-500">
+                {t('分节点流量配额池')}
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {data.quota_pools.map((pool) => (
+                  <div
+                    key={pool.id}
+                    className="rounded-lg border border-divider/70 bg-default-50/40 p-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-medium text-foreground">
+                        {pool.name || pool.node_names.join(' / ')}
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] text-default-500">
+                        {formatBytes(pool.used_bytes)} / {formatBytes(pool.traffic_limit_bytes)}
+                      </span>
+                    </div>
+                    {pool.name && pool.node_names.length > 0 && (
+                      <div className="mt-0.5 truncate text-[10px] text-default-400">
+                        {pool.node_names.join(' · ')}
+                      </div>
+                    )}
+                    <div className="mt-1.5">
+                      <ProgressBar value={pool.used_bytes} max={pool.traffic_limit_bytes} />
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

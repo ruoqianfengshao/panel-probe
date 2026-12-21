@@ -22,6 +22,7 @@ fn map_plan(r: &Row) -> rusqlite::Result<PlanRow> {
         sub_title: r.get(8)?,
         sub_show_userinfo: show_ui_int.map(|v| v != 0),
         sub_expire_notice: exp_notice_int.map(|v| v != 0),
+        quota_pools: Vec::new(),
         created_at: r.get(11)?,
     })
 }
@@ -64,6 +65,7 @@ pub(crate) fn map_user(r: &Row) -> rusqlite::Result<UserRow> {
         speed_limit_mbps: r.get(31)?,
         blocked_ips: serde_json::from_str(&blocked_str).unwrap_or_default(),
         tg_chat_id: r.get(33)?,
+        quota_pools: Vec::new(),
     })
 }
 
@@ -112,6 +114,7 @@ impl Db {
                 out.push(row?);
             }
             hydrate_plan_inbounds(conn, &mut out)?;
+            super::quotas::hydrate_plan_quota_pools(conn, &mut out)?;
             Ok(out)
         })
         .await
@@ -135,6 +138,7 @@ impl Db {
             };
             let mut vec = vec![plan];
             hydrate_plan_inbounds(conn, &mut vec)?;
+            super::quotas::hydrate_plan_quota_pools(conn, &mut vec)?;
             Ok(vec.into_iter().next())
         })
         .await
@@ -206,6 +210,7 @@ impl Db {
             for row in rows {
                 out.push(row?);
             }
+            super::quotas::hydrate_user_quota_pools(conn, &mut out)?;
             Ok(out)
         })
         .await
@@ -215,9 +220,12 @@ impl Db {
         let id = id.to_string();
         self.read(move |conn| {
             let sql = format!("{USER_SELECT} WHERE id = ?1");
-            conn.query_row(&sql, params![id], map_user)
-                .optional()
-                .map_err(Into::into)
+            let Some(u) = conn.query_row(&sql, params![id], map_user).optional()? else {
+                return Ok(None);
+            };
+            let mut vec = vec![u];
+            super::quotas::hydrate_user_quota_pools(conn, &mut vec)?;
+            Ok(vec.into_iter().next())
         })
         .await
     }
@@ -226,9 +234,12 @@ impl Db {
         let token = token.to_string();
         self.read(move |conn| {
             let sql = format!("{USER_SELECT} WHERE sub_token = ?1 OR (sub_alias != '' AND sub_alias = ?1)");
-            conn.query_row(&sql, params![token], map_user)
-                .optional()
-                .map_err(Into::into)
+            let Some(u) = conn.query_row(&sql, params![token], map_user).optional()? else {
+                return Ok(None);
+            };
+            let mut vec = vec![u];
+            super::quotas::hydrate_user_quota_pools(conn, &mut vec)?;
+            Ok(vec.into_iter().next())
         })
         .await
     }
@@ -430,12 +441,18 @@ impl Db {
         let id = id.to_string();
         let now = Utc::now().timestamp();
         self.write(move |conn| {
-            conn.execute(
+            let tx = conn.transaction()?;
+            tx.execute(
                 "UPDATE users SET traffic_used_up=0, traffic_used_down=0, traffic_reset_at=?2,
                  status = CASE WHEN status = 'exhausted' THEN 'active' ELSE status END
                  WHERE id=?1",
                 params![id, now],
             )?;
+            tx.execute(
+                "DELETE FROM user_node_usage WHERE user_id = ?1",
+                params![id],
+            )?;
+            tx.commit()?;
             Ok(())
         })
         .await

@@ -145,6 +145,9 @@ pub async fn export_json_backup(db: &Db, types: &[String]) -> Result<Value> {
                         "applied_revision",
                         "last_error",
                         "last_seen_at",
+                        "traffic_used_up",
+                        "traffic_used_down",
+                        "traffic_reset_at",
                         "created_at",
                     ],
                 )
@@ -354,12 +357,16 @@ pub async fn import_json_backup(
                 if name.is_empty() {
                     continue;
                 }
-                db.upsert_tag(
-                    tag["id"].as_str().map(ToOwned::to_owned),
-                    name.to_string(),
-                )
-                .await?;
-                sum.tags_imported += 1;
+                if db
+                    .upsert_tag(
+                        tag["id"].as_str().map(ToOwned::to_owned),
+                        name.to_string(),
+                    )
+                    .await
+                    .is_ok()
+                {
+                    sum.tags_imported += 1;
+                }
             }
         }
     }
@@ -394,7 +401,7 @@ pub async fn import_json_backup(
                 } else {
                     let tok_hash = crate::crypto::sha256_hex(&crate::crypto::random_token(24));
                     db.create_node(
-                        id,
+                        id.clone(),
                         name,
                         n["region_code"].as_str().unwrap_or("").into(),
                         n["flag_emoji"].as_str().unwrap_or("").into(),
@@ -409,6 +416,9 @@ pub async fn import_json_backup(
                         n["traffic_reset_day"].as_i64(),
                     )
                     .await?;
+                }
+                if let Some(lim) = n["traffic_limit_bytes"].as_i64().filter(|v| *v > 0) {
+                    let _ = db.update_node_traffic_limit(&id, lim).await;
                 }
                 sum.nodes_imported += 1;
             }
@@ -715,7 +725,40 @@ pub async fn import_json_backup(
         }
     }
 
+    if want("plans") {
+        if let Some(arr) = payload.get("plans").and_then(|v| v.as_array()) {
+            for p in arr {
+                let id = p["id"].as_str().unwrap_or("").to_string();
+                if id.is_empty() {
+                    continue;
+                }
+                if let Ok(pools) = serde_json::from_value::<Vec<crate::db::models::QuotaPoolInput>>(
+                    p["quota_pools"].clone(),
+                ) {
+                    if !pools.is_empty() {
+                        let _ = db.replace_plan_quota_pools(&id, pools).await;
+                    }
+                }
+            }
+        }
+    }
+
     if want("users") {
+        if let Some(arr) = payload.get("users").and_then(|v| v.as_array()) {
+            for u in arr {
+                let id = u["id"].as_str().unwrap_or("").to_string();
+                if id.is_empty() || db.get_user(&id).await?.is_none() {
+                    continue;
+                }
+                if let Ok(pools) = serde_json::from_value::<Vec<crate::db::models::QuotaPoolInput>>(
+                    u["quota_pools"].clone(),
+                ) {
+                    if !pools.is_empty() {
+                        let _ = db.replace_user_quota_pools(&id, pools).await;
+                    }
+                }
+            }
+        }
         if let Some(arr) = payload.get("user_sub_configs").and_then(|v| v.as_array()) {
             for c in arr {
                 let user_id = c["user_id"].as_str().unwrap_or("").to_string();

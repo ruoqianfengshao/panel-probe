@@ -2117,4 +2117,232 @@ mod tests {
         assert_eq!(nodes[0].server, "1.1.1.1");
         assert_eq!(nodes[0].port, 20001);
     }
+
+    #[tokio::test]
+    async fn per_node_quota_pools_and_node_monthly_cap_enforcement() {
+        let state = test_state();
+        let gb: i64 = 1024 * 1024 * 1024;
+
+        for (nid, name, host) in [
+            ("node-a", "Node-A", "10.0.0.1"),
+            ("node-b", "Node-B", "10.0.0.2"),
+            ("node-c", "Node-C", "10.0.0.3"),
+        ] {
+            state
+                .db
+                .create_node(
+                    nid.into(),
+                    name.into(),
+                    "HK".into(),
+                    "🇭🇰".into(),
+                    host.into(),
+                    sha256_hex(nid),
+                    None,
+                    vec![],
+                    "monthly".into(),
+                    0,
+                    "USD".into(),
+                    None,
+                    Some(1),
+                )
+                .await
+                .unwrap();
+            state
+                .db
+                .create_inbound(
+                    format!("inb-{nid}"),
+                    nid.into(),
+                    None,
+                    format!("vless-{nid}"),
+                    "sing-box".into(),
+                    "vless-reality".into(),
+                    443,
+                    None,
+                    None,
+                    serde_json::json!({
+                        "server_name": "www.tesla.com",
+                        "handshake_server": "www.tesla.com",
+                        "handshake_port": 443,
+                        "private_key": "test-priv",
+                        "public_key": "test-pub",
+                        "short_id": "abcd1234"
+                    }),
+                    serde_json::json!({}),
+                    "per_user".into(),
+                    1.0,
+                    true,
+                )
+                .await
+                .unwrap();
+        }
+
+        // Plan: 200GB total, Pool A [node-a] = 50GB, Pool B [node-b, node-c] = 150GB
+        state
+            .db
+            .upsert_plan(
+                "plan-split".into(),
+                "Split 200GB".into(),
+                200 * gb,
+                Some(1),
+                0,
+                vec![],
+                vec![],
+                None,
+                String::new(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        state
+            .db
+            .replace_plan_quota_pools(
+                "plan-split",
+                vec![
+                    crate::db::models::QuotaPoolInput {
+                        id: Some("pool-a".into()),
+                        name: "Node A 50G".into(),
+                        node_ids: vec!["node-a".into()],
+                        traffic_limit_bytes: 50 * gb,
+                    },
+                    crate::db::models::QuotaPoolInput {
+                        id: Some("pool-bc".into()),
+                        name: "Node B+C 150G".into(),
+                        node_ids: vec!["node-b".into(), "node-c".into()],
+                        traffic_limit_bytes: 150 * gb,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+
+        let uid = "u-split";
+        let proxy_uuid = uuid::Uuid::new_v4().to_string();
+        state
+            .db
+            .create_member(
+                uid.into(),
+                "alice_split".into(),
+                Some("plan-split".into()),
+                proxy_uuid.clone(),
+                "pw-split".into(),
+                random_token(24),
+                true,
+                None,
+                None,
+                None,
+                String::new(),
+            )
+            .await
+            .unwrap();
+
+        let has_user_on_node = |cfg: &shared_proto::SyncConfigPayload, uuid_str: &str| -> bool {
+            cfg.configs
+                .get("sing-box")
+                .map(|s| s.to_string().contains(uuid_str))
+                .unwrap_or(false)
+        };
+
+        // Initially allowed on node-a and node-b
+        let cfg_a0 = crate::compiler::compile_node_sync_config(&state.db, &state.cipher, "", "node-a", "amd64")
+            .await
+            .unwrap();
+        let cfg_b0 = crate::compiler::compile_node_sync_config(&state.db, &state.cipher, "", "node-b", "amd64")
+            .await
+            .unwrap();
+        assert!(has_user_on_node(&cfg_a0, &proxy_uuid));
+        assert!(has_user_on_node(&cfg_b0, &proxy_uuid));
+
+        // Consume 50GB on node-a -> exhausts pool-a, NOT total (200GB) and NOT pool-bc
+        let outcome = state
+            .db
+            .apply_traffic_batch(vec![crate::db::stats::TrafficDelta {
+                node_id: "node-a".into(),
+                inbound_id: "inb-node-a".into(),
+                user_tag: shared_proto::kernel_user_tag(uid),
+                up_bytes: 10 * gb,
+                down_bytes: 40 * gb,
+            }])
+            .await
+            .unwrap();
+        assert!(outcome.exhausted_users.is_empty());
+        assert!(outcome.exhausted_pool_nodes.contains(&"node-a".to_string()));
+
+        // Compiling node-a drops user, while node-b keeps user active!
+        let cfg_a1 = crate::compiler::compile_node_sync_config(&state.db, &state.cipher, "", "node-a", "amd64")
+            .await
+            .unwrap();
+        let cfg_b1 = crate::compiler::compile_node_sync_config(&state.db, &state.cipher, "", "node-b", "amd64")
+            .await
+            .unwrap();
+        assert!(!has_user_on_node(&cfg_a1, &proxy_uuid));
+        assert!(has_user_on_node(&cfg_b1, &proxy_uuid));
+
+        // Reset user traffic clears user_node_usage and restores node-a
+        state.db.reset_user_traffic(uid).await.unwrap();
+        let cfg_a2 = crate::compiler::compile_node_sync_config(&state.db, &state.cipher, "", "node-a", "amd64")
+            .await
+            .unwrap();
+        assert!(has_user_on_node(&cfg_a2, &proxy_uuid));
+
+        // Layer 2: Node monthly cap on node-b (100GB)
+        state
+            .db
+            .update_node_traffic_limit("node-b", 100 * gb)
+            .await
+            .unwrap();
+        let out_b = state
+            .db
+            .apply_traffic_batch(vec![crate::db::stats::TrafficDelta {
+                node_id: "node-b".into(),
+                inbound_id: "inb-node-b".into(),
+                user_tag: shared_proto::kernel_user_tag(uid),
+                up_bytes: 20 * gb,
+                down_bytes: 80 * gb,
+            }])
+            .await
+            .unwrap();
+        assert!(out_b.exhausted_nodes.contains(&"node-b".to_string()));
+        let cfg_b2 = crate::compiler::compile_node_sync_config(&state.db, &state.cipher, "", "node-b", "amd64")
+            .await
+            .unwrap();
+        assert!(!has_user_on_node(&cfg_b2, &proxy_uuid));
+
+        // Resetting node-b traffic restores member access
+        state.db.reset_node_traffic("node-b").await.unwrap();
+        let cfg_b3 = crate::compiler::compile_node_sync_config(&state.db, &state.cipher, "", "node-b", "amd64")
+            .await
+            .unwrap();
+        assert!(has_user_on_node(&cfg_b3, &proxy_uuid));
+
+        // Deleting node-c cascades quota_pool_nodes
+        state.db.delete_node("node-c").await.unwrap();
+        let plan_after = state.db.get_plan("plan-split").await.unwrap().unwrap();
+        let pool_bc = plan_after
+            .quota_pools
+            .iter()
+            .find(|p| p.id == "pool-bc")
+            .unwrap();
+        assert_eq!(pool_bc.node_ids, vec!["node-b".to_string()]);
+
+        // Compact backup export/import roundtrip preserves quota_pools & node cap, strips counters
+        let exported = crate::backup::export_json_backup(&state.db, &[]).await.unwrap();
+        let exported_node_b = exported["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "node-b")
+            .unwrap();
+        assert_eq!(exported_node_b["traffic_limit_bytes"], 100 * gb);
+        assert!(exported_node_b.get("traffic_used_up").is_none());
+
+        let fresh = test_state();
+        crate::backup::import_json_backup(&fresh.db, &exported, &[])
+            .await
+            .unwrap();
+        let imported_plan = fresh.db.get_plan("plan-split").await.unwrap().unwrap();
+        assert_eq!(imported_plan.quota_pools.len(), 2);
+        let imported_node_b = fresh.db.get_node("node-b").await.unwrap().unwrap();
+        assert_eq!(imported_node_b.traffic_limit_bytes, 100 * gb);
+    }
 }

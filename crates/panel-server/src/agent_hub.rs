@@ -219,8 +219,25 @@ async fn flush_traffic(
     let batch = std::mem::take(buffer);
     match db.apply_traffic_batch(batch).await {
         Ok(outcome) => {
-            if !outcome.exhausted_users.is_empty() || outcome.disabled_forwards {
+            if !outcome.exhausted_users.is_empty()
+                || outcome.disabled_forwards
+                || !outcome.exhausted_pool_nodes.is_empty()
+                || !outcome.exhausted_nodes.is_empty()
+            {
                 let _ = on_exhausted_tx.try_send(());
+            }
+            for nid in outcome.exhausted_nodes {
+                let node_opt = db.get_node(&nid).await.ok().flatten();
+                let nname = node_opt
+                    .as_ref()
+                    .map(|n| n.name.clone())
+                    .unwrap_or_else(|| nid.clone());
+                notifier.send_event(
+                    "node_traffic_exhausted",
+                    "warn",
+                    "Node Monthly Traffic Cap Reached",
+                    format!("Node '{nname}' ({nid}) reached its monthly traffic cap and paused member proxy access."),
+                );
             }
             for uid in outcome.exhausted_users {
                 let user_opt = db.get_user(&uid).await.ok().flatten();

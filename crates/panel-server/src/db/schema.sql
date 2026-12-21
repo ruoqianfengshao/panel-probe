@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS nodes (
     currency            TEXT NOT NULL DEFAULT 'USD',
     expires_at          INTEGER,
     traffic_reset_day   INTEGER,
+    traffic_limit_bytes INTEGER NOT NULL DEFAULT 0,
+    traffic_used_up     INTEGER NOT NULL DEFAULT 0,
+    traffic_used_down   INTEGER NOT NULL DEFAULT 0,
+    traffic_reset_at    INTEGER,
     status              TEXT NOT NULL DEFAULT 'pending',
     agent_version       TEXT NOT NULL DEFAULT '',
     applied_revision    TEXT NOT NULL DEFAULT '',
@@ -178,6 +182,31 @@ CREATE TABLE IF NOT EXISTS plan_inbounds (
     plan_id     TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     inbound_id  TEXT NOT NULL REFERENCES inbounds(id) ON DELETE CASCADE,
     PRIMARY KEY (plan_id, inbound_id)
+);
+
+CREATE TABLE IF NOT EXISTS quota_pools (
+    id                  TEXT PRIMARY KEY,
+    plan_id             TEXT REFERENCES plans(id) ON DELETE CASCADE,
+    user_id             TEXT REFERENCES users(id) ON DELETE CASCADE,
+    name                TEXT NOT NULL DEFAULT '',
+    traffic_limit_bytes INTEGER NOT NULL DEFAULT 0,
+    sort_order          INTEGER NOT NULL DEFAULT 0,
+    created_at          INTEGER NOT NULL,
+    CHECK ((plan_id IS NOT NULL AND user_id IS NULL) OR (plan_id IS NULL AND user_id IS NOT NULL))
+);
+
+CREATE TABLE IF NOT EXISTS quota_pool_nodes (
+    pool_id             TEXT NOT NULL REFERENCES quota_pools(id) ON DELETE CASCADE,
+    node_id             TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    PRIMARY KEY (pool_id, node_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_node_usage (
+    user_id             TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    node_id             TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    used_up             INTEGER NOT NULL DEFAULT 0,
+    used_down           INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, node_id)
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -400,3 +429,6 @@ CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_pull_logs_user_ts ON sub_pull_logs(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sni_mux_node ON sni_mux_rules(node_id);
 CREATE INDEX IF NOT EXISTS idx_probe_latency_ts ON probe_latency_logs(node_id, checked_at DESC);
+CREATE INDEX IF NOT EXISTS idx_quota_pools_plan ON quota_pools(plan_id);
+CREATE INDEX IF NOT EXISTS idx_quota_pools_user ON quota_pools(user_id);
+CREATE INDEX IF NOT EXISTS idx_quota_pool_nodes_node ON quota_pool_nodes(node_id);

@@ -21,18 +21,23 @@ fn map_node(r: &Row) -> rusqlite::Result<NodeRow> {
         currency: r.get(9)?,
         expires_at: r.get(10)?,
         traffic_reset_day: r.get(11)?,
-        status: r.get(12)?,
-        agent_version: r.get(13)?,
-        applied_revision: r.get(14)?,
-        last_error: r.get(15)?,
-        last_seen_at: r.get(16)?,
-        created_at: r.get(17)?,
+        traffic_limit_bytes: r.get(12)?,
+        traffic_used_up: r.get(13)?,
+        traffic_used_down: r.get(14)?,
+        traffic_reset_at: r.get(15)?,
+        status: r.get(16)?,
+        agent_version: r.get(17)?,
+        applied_revision: r.get(18)?,
+        last_error: r.get(19)?,
+        last_seen_at: r.get(20)?,
+        created_at: r.get(21)?,
     })
 }
 
 const NODE_SELECT: &str = "SELECT id, name, region_code, flag_emoji, public_host, probe_node_id, tags_json,
-    billing_cycle, price_cents, currency, expires_at, traffic_reset_day, status,
-    agent_version, applied_revision, last_error, last_seen_at, created_at FROM nodes";
+    billing_cycle, price_cents, currency, expires_at, traffic_reset_day,
+    traffic_limit_bytes, traffic_used_up, traffic_used_down, traffic_reset_at,
+    status, agent_version, applied_revision, last_error, last_seen_at, created_at FROM nodes";
 
 impl Db {
     pub async fn list_nodes(&self) -> Result<Vec<NodeRow>> {
@@ -149,6 +154,32 @@ impl Db {
                     id, name, region_code, flag_emoji, public_host, probe_node_id,
                     tags_json, billing_cycle, price_cents, currency, expires_at, traffic_reset_day
                 ],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn update_node_traffic_limit(&self, id: &str, traffic_limit_bytes: i64) -> Result<()> {
+        let id = id.to_string();
+        let lim = traffic_limit_bytes.max(0);
+        self.write(move |conn| {
+            conn.execute(
+                "UPDATE nodes SET traffic_limit_bytes = ?2 WHERE id = ?1",
+                params![id, lim],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn reset_node_traffic(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        let now = Utc::now().timestamp();
+        self.write(move |conn| {
+            conn.execute(
+                "UPDATE nodes SET traffic_used_up = 0, traffic_used_down = 0, traffic_reset_at = ?2 WHERE id = ?1",
+                params![id, now],
             )?;
             Ok(())
         })

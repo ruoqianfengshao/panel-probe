@@ -16,6 +16,51 @@ use shared_proto::{
     SniMuxRuleSpec, SyncConfigPayload, TunnelForwardOpts,
 };
 
+pub fn node_traffic_exhausted(node: &NodeRow) -> bool {
+    node.traffic_limit_bytes > 0
+        && (node.traffic_used_up + node.traffic_used_down) >= node.traffic_limit_bytes
+}
+
+pub fn user_pool_exhausted_on_node(
+    user: &UserRow,
+    plan: Option<&PlanRow>,
+    node_id: &str,
+    usage_map: &HashMap<(String, String), (i64, i64)>,
+) -> bool {
+    if user.role == "admin" {
+        return false;
+    }
+    let pools = if !user.quota_pools.is_empty() {
+        &user.quota_pools
+    } else if let Some(p) = plan {
+        &p.quota_pools
+    } else {
+        return false;
+    };
+    for pool in pools {
+        if pool.traffic_limit_bytes <= 0 {
+            continue;
+        }
+        if !pool.node_ids.iter().any(|nid| nid == node_id) {
+            continue;
+        }
+        let used: i64 = pool
+            .node_ids
+            .iter()
+            .map(|nid| {
+                usage_map
+                    .get(&(user.id.clone(), nid.clone()))
+                    .map(|(u, d)| u + d)
+                    .unwrap_or(0)
+            })
+            .sum();
+        if used >= pool.traffic_limit_bytes {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn user_allowed_on_inbound(
     user: &UserRow,
     plan: Option<&PlanRow>,
@@ -124,6 +169,7 @@ pub async fn compile_node_sync_config(
     let sni_mux_db = db.list_sni_mux_rules(Some(node_id)).await?;
     let users = db.list_users().await?;
     let plans = db.list_plans().await?;
+    let user_node_usage = db.list_all_user_node_usage().await?;
 
     let tunnel_map: HashMap<String, crate::db::models::TunnelRow> =
         all_tunnels.into_iter().map(|t| (t.id.clone(), t)).collect();
@@ -138,14 +184,22 @@ pub async fn compile_node_sync_config(
         outbounds.iter().filter(|o| o.enabled).collect();
 
     // Map inbound_id -> authorized users
+    let node_capped = node_traffic_exhausted(&node);
     let mut inbound_users: HashMap<String, Vec<&UserRow>> = HashMap::new();
     for inb in &enabled_inbounds {
         let mut allowed = Vec::new();
         for u in &users {
             let plan = u.plan_id.as_ref().and_then(|pid| plan_map.get(pid));
-            if user_allowed_on_inbound(u, plan, &node, inb, now) {
-                allowed.push(u);
+            if !user_allowed_on_inbound(u, plan, &node, inb, now) {
+                continue;
             }
+            if node_capped && u.role != "admin" {
+                continue;
+            }
+            if user_pool_exhausted_on_node(u, plan, &node.id, &user_node_usage) {
+                continue;
+            }
+            allowed.push(u);
         }
         inbound_users.insert(inb.id.clone(), allowed);
     }
