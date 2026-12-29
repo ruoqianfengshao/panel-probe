@@ -20,14 +20,13 @@ pub struct KernelManager {
 
 impl KernelManager {
     pub fn new(data_dir: PathBuf) -> Self {
-        let rev = std::fs::read_to_string(data_dir.join("applied_revision"))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
         Self {
             data_dir,
             children: BTreeMap::new(),
-            applied_revision: rev,
+            // Never preload applied_revision from disk before a local snapshot or sync_config
+            // actually starts kernels in this process; otherwise a reboot without a valid
+            // local snapshot reports a stale revision and panel-server skips sync_config.
+            applied_revision: String::new(),
             installed_versions: BTreeMap::new(),
             running_statuses: BTreeMap::new(),
         }
@@ -346,4 +345,22 @@ pub async fn self_upgrade_agent(download_url: &str, expected_sha256: &str) -> Re
     }
     tokio::fs::rename(&tmp_path, &exe_path).await?;
     Ok(format!("upgraded binary at {:?} (sha256={actual_sha}), restarting...", exe_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_kernel_manager_does_not_preload_stale_applied_revision() {
+        let dir = std::env::temp_dir().join(format!("panel-agent-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("applied_revision"), "sha256:stale-rev").unwrap();
+
+        let mgr = KernelManager::new(dir.clone());
+        assert!(mgr.applied_revision.is_empty());
+        assert!(mgr.running_statuses.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -381,7 +381,15 @@ async fn process_agent_envelope(
                     )
                     .await;
 
-                if let Ok(cfg) = build_sync_if_needed(state, node_id, &hello.arch, &hello.applied_revision).await {
+                if let Ok(cfg) = build_sync_if_needed(
+                    state,
+                    node_id,
+                    &hello.arch,
+                    &hello.applied_revision,
+                    &hello.running_kernels,
+                )
+                .await
+                {
                     if let Some(sync) = cfg {
                         let _ = tx
                             .send(Envelope::new(
@@ -562,11 +570,25 @@ async fn enforce_concurrent_ip_limits(state: &AppState) {
     }
 }
 
+fn should_push_sync(
+    cfg: &SyncConfigPayload,
+    applied_rev: &str,
+    running_kernels: &BTreeMap<String, String>,
+) -> bool {
+    if cfg.revision != applied_rev {
+        return true;
+    }
+    !cfg.configs
+        .keys()
+        .all(|k| running_kernels.get(k).map(|s| s.as_str()) == Some("running"))
+}
+
 async fn build_sync_if_needed(
     state: &AppState,
     node_id: &str,
     arch: &str,
     applied_rev: &str,
+    running_kernels: &BTreeMap<String, String>,
 ) -> anyhow::Result<Option<SyncConfigPayload>> {
     let base_url = resolve_public_http_base_url(state).await;
     let cfg = crate::compiler::compile_node_sync_config(
@@ -577,10 +599,10 @@ async fn build_sync_if_needed(
         arch,
     )
     .await?;
-    if cfg.revision == applied_rev {
-        Ok(None)
-    } else {
+    if should_push_sync(&cfg, applied_rev, running_kernels) {
         Ok(Some(cfg))
+    } else {
+        Ok(None)
     }
 }
 
@@ -655,6 +677,7 @@ pub async fn agent_pull_sync_handler(
         &node.id,
         &req.hello.arch,
         &req.hello.applied_revision,
+        &req.hello.running_kernels,
     )
     .await
     .ok()
@@ -775,4 +798,54 @@ pub async fn probe_ws_proxy_handler(
             _ = u2c => {}
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_sync(rev: &str, kernels: &[&str]) -> SyncConfigPayload {
+        let mut configs = BTreeMap::new();
+        for k in kernels {
+            configs.insert((*k).to_string(), serde_json::json!({}));
+        }
+        SyncConfigPayload {
+            revision: rev.to_string(),
+            kernels: vec![],
+            configs,
+            certificates: vec![],
+            forward_rules: vec![],
+            sni_mux_rules: vec![],
+            stats_endpoints: BTreeMap::new(),
+            blocked_user_ips: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn should_push_sync_when_revision_matches_but_kernel_not_running() {
+        let cfg = sample_sync("sha256:abc", &["xray"]);
+        let empty = BTreeMap::new();
+        assert!(should_push_sync(&cfg, "sha256:abc", &empty));
+
+        let mut errored = BTreeMap::new();
+        errored.insert("xray".to_string(), "error".to_string());
+        assert!(should_push_sync(&cfg, "sha256:abc", &errored));
+    }
+
+    #[test]
+    fn should_skip_sync_when_revision_matches_and_all_kernels_running() {
+        let cfg = sample_sync("sha256:abc", &["xray", "sing-box"]);
+        let mut running = BTreeMap::new();
+        running.insert("xray".to_string(), "running".to_string());
+        running.insert("sing-box".to_string(), "running".to_string());
+        assert!(!should_push_sync(&cfg, "sha256:abc", &running));
+    }
+
+    #[test]
+    fn should_push_sync_when_revision_differs() {
+        let cfg = sample_sync("sha256:new", &["xray"]);
+        let mut running = BTreeMap::new();
+        running.insert("xray".to_string(), "running".to_string());
+        assert!(should_push_sync(&cfg, "sha256:old", &running));
+    }
 }
