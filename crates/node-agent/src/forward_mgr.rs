@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
@@ -223,16 +224,18 @@ impl RateLimiter {
     }
 }
 
-async fn copy_limited<R, W>(
+const HALF_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn copy_one_way<R, W>(
     reader: &mut R,
     writer: &mut W,
-    limiter: &RateLimiter,
+    limiter: Option<&RateLimiter>,
 ) -> std::io::Result<u64>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    use tokio::io::AsyncReadExt;
     let mut buf = [0u8; 16 * 1024];
     let mut total = 0u64;
     loop {
@@ -241,9 +244,51 @@ where
             let _ = writer.shutdown().await;
             return Ok(total);
         }
-        limiter.consume(n).await;
+        if let Some(lim) = limiter {
+            lim.consume(n).await;
+        }
         writer.write_all(&buf[..n]).await?;
         total += n as u64;
+    }
+}
+
+async fn copy_bidirectional_with_timeout<A, B>(
+    a: &mut A,
+    b: &mut B,
+    limiter: Option<&RateLimiter>,
+    half_close_timeout: Duration,
+) -> std::io::Result<(u64, u64)>
+where
+    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let (mut ar, mut aw) = tokio::io::split(a);
+    let (mut br, mut bw) = tokio::io::split(b);
+
+    let a_to_b = copy_one_way(&mut ar, &mut bw, limiter);
+    let b_to_a = copy_one_way(&mut br, &mut aw, limiter);
+    tokio::pin!(a_to_b);
+    tokio::pin!(b_to_a);
+
+    tokio::select! {
+        res_ab = &mut a_to_b => {
+            let up = res_ab?;
+            let down = tokio::time::timeout(half_close_timeout, &mut b_to_a)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or(0);
+            Ok((up, down))
+        }
+        res_ba = &mut b_to_a => {
+            let down = res_ba?;
+            let up = tokio::time::timeout(half_close_timeout, &mut a_to_b)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or(0);
+            Ok((up, down))
+        }
     }
 }
 
@@ -256,16 +301,7 @@ where
     A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let Some(lim) = limiter else {
-        return tokio::io::copy_bidirectional(a, b).await;
-    };
-    let (mut ar, mut aw) = tokio::io::split(a);
-    let (mut br, mut bw) = tokio::io::split(b);
-    let (up, down) = tokio::join!(
-        copy_limited(&mut ar, &mut bw, lim),
-        copy_limited(&mut br, &mut aw, lim),
-    );
-    Ok((up.unwrap_or(0), down.unwrap_or(0)))
+    copy_bidirectional_with_timeout(a, b, limiter, HALF_CLOSE_TIMEOUT).await
 }
 
 async fn run_tcp_forward(
@@ -288,13 +324,17 @@ async fn run_tcp_forward(
         let Ok((mut inbound, peer)) = listener.accept().await else {
             continue;
         };
+        let _ = inbound.set_nodelay(true);
         let target = format!("{target_host}:{target_port}");
         let c = counters.clone();
         let lim = limiter.clone();
         tokio::spawn(async move {
-            let Ok(mut outbound) = TcpStream::connect(&target).await else {
+            let Ok(Ok(mut outbound)) =
+                tokio::time::timeout(TCP_CONNECT_TIMEOUT, TcpStream::connect(&target)).await
+            else {
                 return;
             };
+            let _ = outbound.set_nodelay(true);
             if proxy_protocol && write_proxy_protocol_v1(&mut outbound, peer, listen_port).await.is_err() {
                 return;
             }
@@ -698,4 +738,40 @@ async fn clear_nftables_rules() {
         .args(["delete", "table", "inet", "panel_probe"])
         .status()
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn copy_bidirectional_terminates_after_half_close_timeout() {
+        let (mut client_end, mut proxy_in) = tokio::io::duplex(1024);
+        let (mut proxy_out, mut server_end) = tokio::io::duplex(1024);
+
+        let relay = tokio::spawn(async move {
+            copy_bidirectional_with_timeout(
+                &mut proxy_in,
+                &mut proxy_out,
+                None,
+                Duration::from_millis(80),
+            )
+            .await
+        });
+
+        // Server sends data and closes its write half, while client stays silent (never sends FIN).
+        server_end.write_all(b"hello").await.unwrap();
+        server_end.shutdown().await.unwrap();
+
+        let mut buf = [0u8; 16];
+        let n = client_end.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"hello");
+
+        let res = tokio::time::timeout(Duration::from_secs(1), relay)
+            .await
+            .expect("relay should not hang forever on half-closed peer")
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.1, 5);
+    }
 }
